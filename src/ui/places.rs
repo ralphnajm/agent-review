@@ -52,7 +52,7 @@ impl WorkspaceView {
         let mut sidebar = self.sidebar.clone();
         sidebar.bot_worker = self.open_worker.as_ref().map(|thread| (thread.project.clone(), thread.id.clone()));
         self.note_repos(&mut sidebar, cx);
-        self.documents.read(cx).note(&mut sidebar);
+        self.documents.read(cx).note(&mut sidebar, cx);
         store().update_debounced(|state| {
             state.chat = chat;
             for (project, files) in opened {
@@ -64,7 +64,7 @@ impl WorkspaceView {
             state.projects.retain(|project, entry| {
                 self.workspace.has_chats(project) && *entry != ui_state::ProjectState::default()
             });
-            state.task = self.board.selected.map(|id| id.0);
+            state.task = self.board.page.selected.map(|id| id.0);
             state.bot.clone_from(&self.open_bot_id);
             state.bot_settings_open = self.bot_settings.is_some();
             note_board(&self.board, state);

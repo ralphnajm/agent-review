@@ -121,6 +121,18 @@ fn renaming_changes_the_title_but_not_the_versions() {
 }
 
 #[test]
+fn a_folder_is_named_by_its_path() {
+    let hub = Hub::in_memory().unwrap();
+    let one = folder(&hub, "Guides", None);
+    let nested = folder(&hub, "Release", Some(one));
+    let path = |at| hub.read(|read| folder_path(read, at)).unwrap();
+    assert_eq!(path(None), "Library");
+    assert_eq!(path(Some(one)), "Guides");
+    assert_eq!(path(Some(nested)), "Guides / Release");
+    assert_eq!(path(Some(FolderId(99))), "Library");
+}
+
+#[test]
 fn folders_move_in_sibling_order_and_only_empty_folders_can_go() {
     let hub = Hub::in_memory().unwrap();
     let one = folder(&hub, "One", None);

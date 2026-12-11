@@ -37,6 +37,7 @@ use super::workspace::WorkspaceView;
 use ar_agents::AgentKind;
 use ar_repo::files::FileChange;
 use ar_store::threads::{ThreadState, relative_time};
+use ar_tasks::documents::DocId;
 use ar_tasks::model::ReviewState;
 use ar_tasks::{AgentSpec, Assignee, Priority, ReviewOn, ReviewRef, Status, TaskId, Tasks, ThreadRef};
 
@@ -59,6 +60,8 @@ pub enum Target {
     Ticket(TaskId),
     /// A review, by its id or a task id it had when reviews were tasks.
     Review(ReviewRef),
+    /// A document of the library.
+    Document(DocId),
     Thread(ThreadRef),
     /// A file of the workspace folder `folder`.
     File {
@@ -299,20 +302,17 @@ pub fn workspace(cx: &App) -> Option<Entity<WorkspaceView>> {
     HoverCards::global(cx)?.read(cx).workspace.upgrade()
 }
 
-/// Opens what `target` points at: a ticket's page, a review's screen, a thread.
+/// Opens what `target` points at: a ticket, a review or a document, a thread.
 pub fn open(target: &Target, window: &mut Window, cx: &mut App) {
     let Some(workspace) = workspace(cx) else { return };
-    if let Target::Review(name) = target {
-        // Beside the chat on screen, else on its own page.
-        super::chat::open_review_here(&workspace, *name, window, cx);
+    // A ticket, review or document opens beside the chat on screen, else on its own page.
+    if super::chat::open_target_here(&workspace, target, window, cx) {
         return;
     }
-    workspace.update(cx, |workspace, cx| match target {
-        Target::Ticket(id) => workspace.select_task(*id, window, cx),
-        Target::Thread(thread) => {
+    workspace.update(cx, |workspace, cx| {
+        if let Target::Thread(thread) = target {
             workspace.open_linked_thread(thread.clone(), window, cx);
         }
-        Target::Review(_) | Target::File { .. } => {}
     });
 }
 
@@ -425,6 +425,7 @@ pub struct Card {
 pub enum Kind {
     Ticket,
     Review,
+    Document,
     Thread(Option<AgentKind>),
     File,
 }
@@ -459,6 +460,7 @@ impl Card {
         let kind = match self.kind {
             Kind::Ticket => "Ticket",
             Kind::Review => "Review",
+            Kind::Document => "Document",
             Kind::Thread(_) => "Thread",
             Kind::File => "File",
         };
@@ -715,6 +717,22 @@ pub fn thread_card(facts: Option<&ThreadFacts>, now: i64) -> Card {
     }
 }
 
+/// The card of document `key`, from what the library shows of it: its title, where it is, and
+/// whether it's archived. `None` for a document that isn't there.
+pub fn document_card(key: DocId, found: Option<(&str, &str, bool)>) -> Card {
+    let Some((title, place, archived)) = found else { return deleted(Kind::Document, Some(key.to_string()), None) };
+    Card {
+        kind: Kind::Document,
+        id: Some(key.to_string()),
+        title: title.to_owned(),
+        state: archived.then(|| state("Archived", Tone::Warning)),
+        facts: vec![fact("Folder", place)],
+        excerpt: None,
+        lines: None,
+        footer: None,
+    }
+}
+
 /// The card of the file `path`, with how it changed when it's in the folder's changes.
 pub fn file_card(path: &str, line: Option<u32>, change: Option<&FileChange>) -> Card {
     let mut facts = Vec::new();
@@ -779,6 +797,13 @@ impl WorkspaceView {
                     .map(|meta| meta.agent.name().to_owned());
                 review_card(*name, tasks, &names, &ReviewFacts { requester }, now)
             }
+            Target::Document(key) => {
+                let found = self.documents.read(cx).summary(*key);
+                document_card(
+                    *key,
+                    found.as_ref().map(|(title, place, archived)| (title.as_str(), place.as_str(), *archived)),
+                )
+            }
             Target::Thread(thread) => thread_card(self.thread_facts(thread, cx).as_ref(), now),
             Target::File { folder, path, line } => {
                 let folder = self.folders.get(folder).map(|folder| folder.read(cx));
@@ -831,6 +856,7 @@ fn render_card(card: &Card, window: &Window, cx: &App) -> AnyElement {
             icon(IconName::SquareKanban, IconSize::Md).text_color(theme.muted_foreground).into_any_element()
         }
         Kind::Review => icon(IconName::Eye, IconSize::Md).text_color(theme.primary).into_any_element(),
+        Kind::Document => icon(IconName::FileText, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
         Kind::Thread(Some(agent)) => agent_icon(agent).size(IconSize::Md.px()).into_any_element(),
         Kind::Thread(None) => {
             icon(IconName::MessagesSquare, IconSize::Md).text_color(theme.muted_foreground).into_any_element()

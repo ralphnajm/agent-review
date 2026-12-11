@@ -489,8 +489,9 @@ pub enum Pane {
     DiffColumns,
     /// A bot's Upcoming, beside its thread.
     BotUpcoming,
-    /// A review beside a chat.
-    ReviewSide,
+    /// A review, ticket or document beside a chat.
+    #[serde(rename = "review_side")]
+    ChatSide,
 }
 
 /// The sidebar's state: the section it shows, how it's laid out, what's open in it.

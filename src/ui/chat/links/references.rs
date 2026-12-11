@@ -1,5 +1,5 @@
-//! Ticket and review references in chat: a ticket by its key (`AH-12`), a
-//! review by its key (`CR-3`). The forms from before keys still link, as old
+//! Ticket, review and document references in chat: a ticket by its key (`AH-12`), a
+//! review by its key (`CR-3`), a document by its key (`DOC-4`). The forms from before keys still link, as old
 //! threads and agents' transcripts keep them: a ticket's `t12`, a review's
 //! `Review r3`, and `Review t71` for the task id it had when reviews were
 //! tasks, which still names it. No other key (`WW-9512`, another tracker's)
@@ -10,6 +10,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::Link;
+use crate::ui::documents::Documents;
+use ar_tasks::documents::DocId;
 use ar_tasks::{ReviewId, ReviewRef, TaskId, Tasks};
 
 const SCHEME: &str = "agent-hub:";
@@ -18,6 +20,7 @@ const SCHEME: &str = "agent-hub:";
 pub(super) enum Reference {
     Ticket(TaskId),
     Review(ReviewRef),
+    Document(DocId),
 }
 
 impl Reference {
@@ -29,6 +32,7 @@ impl Reference {
         };
         match kind {
             "ticket" if digits(TaskId::PREFIX) || digits("t") => Some(Self::Ticket(id.parse().ok()?)),
+            "document" if digits(DocId::PREFIX) => Some(Self::Document(id.parse().ok()?)),
             "review" if digits(ReviewId::PREFIX) || digits("r") || digits("t") => Some(Self::Review(id.parse().ok()?)),
             _ => None,
         }
@@ -42,14 +46,16 @@ impl Reference {
         match self {
             Self::Ticket(id) => format!("agent-hub://ticket/{id}"),
             Self::Review(id) => format!("agent-hub://review/{id}"),
+            Self::Document(key) => format!("agent-hub://document/{key}"),
         }
     }
 
-    /// Whether what it names is among `tasks`.
-    pub(super) fn exists(self, tasks: &Tasks) -> bool {
+    /// Whether what it names is among `tasks` or the library `documents` shows.
+    pub(super) fn exists(self, tasks: &Tasks, documents: &Documents) -> bool {
         match self {
             Self::Ticket(id) => tasks.get(id).is_some(),
             Self::Review(name) => tasks.review_named(name).is_some(),
+            Self::Document(key) => documents.has(key),
         }
     }
 }
@@ -86,6 +92,7 @@ pub(super) fn find(text: &str) -> impl Iterator<Item = Link> + '_ {
             match prefix {
                 "AH" => Reference::Ticket(key.as_str().parse().ok()?),
                 "CR" => Reference::Review(ReviewRef::Id(key.as_str().parse().ok()?)),
+                "DOC" => Reference::Document(key.as_str().parse().ok()?),
                 _ => return None,
             }
         } else {
@@ -104,9 +111,9 @@ mod tests {
     }
 
     #[test]
-    fn links_ticket_and_review_keys_and_no_other_tracker_keys() {
+    fn links_ticket_review_and_document_keys_and_no_other_tracker_keys() {
         let text = "AH-155 and CR-9, for WW-9512 and LIN-12; X-AH-12, AH-12-3, ah-4 and cr-5 don't. \
-                    Review CR-10. AH-7.rs src/AH-8 https://host/CR-9 `AH-11` (AH-12), AH-13.";
+                    Review CR-10. AH-7.rs src/AH-8 https://host/CR-9 `AH-11` (AH-12), AH-13, DOC-2, doc-3, DOC-0.";
         assert_eq!(
             found(text),
             [
@@ -116,6 +123,7 @@ mod tests {
                 ("AH-11", Some(Reference::Ticket(TaskId(11)))),
                 ("AH-12", Some(Reference::Ticket(TaskId(12)))),
                 ("AH-13", Some(Reference::Ticket(TaskId(13)))),
+                ("DOC-2", Some(Reference::Document(DocId(2)))),
             ]
         );
         // New links are written with the keys.
@@ -154,6 +162,7 @@ mod tests {
             Reference::from_url("agent-hub://review/CR-12"),
             Some(Reference::Review(ReviewRef::Id(ReviewId(12))))
         );
+        assert_eq!(Reference::from_url("agent-hub://document/DOC-4"), Some(Reference::Document(DocId(4))));
         // As they were written before keys.
         assert_eq!(Reference::from_url("agent-hub://ticket/t12"), Some(Reference::Ticket(TaskId(12))));
         assert_eq!(Reference::from_url("agent-hub://review/r12"), Some(Reference::Review(ReviewRef::Id(ReviewId(12)))));
@@ -168,6 +177,9 @@ mod tests {
             "agent-hub://ticket/WW-12",
             "agent-hub://ticket/ah-12",
             "agent-hub://review/t+12",
+            "agent-hub://document/4",
+            "agent-hub://document/AH-4",
+            "agent-hub://ticket/DOC-4",
             "agent-hub://thread/t12",
             "https://review/t12",
         ] {

@@ -20,6 +20,7 @@ use gpui_component::text::{InlineElement, InlineRenderContext, MarkdownNode, Mar
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use markdown::mdast;
 
+use super::board::PageHost;
 use super::workspace::WorkspaceView;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -180,12 +181,17 @@ impl WorkspaceView {
     }
 
     /// Opens, follows or closes the `@` picker as the comment box changes.
-    pub(super) fn update_party_picker(&mut self, input: &Entity<TextareaState>, cx: &mut Context<Self>) {
+    pub(super) fn update_party_picker(
+        &mut self,
+        host: PageHost,
+        input: &Entity<TextareaState>,
+        cx: &mut Context<Self>,
+    ) {
         let input = input.read(cx);
         let text = input.value();
         let tokens: Vec<Range<usize>> = input.tokens().iter().map(InlineTokenSpan::range).collect();
         let Some((start, query)) = query_at(&text, input.cursor(), &tokens) else {
-            if self.board.party_picker.take().is_some() {
+            if self.page_mut(host).party_picker.take().is_some() {
                 cx.notify();
             }
             return;
@@ -193,20 +199,23 @@ impl WorkspaceView {
         let found = matching(query, &self.mentionable());
         // A space after a name that matches nothing closes it.
         if found.is_empty() && query.ends_with(' ') {
-            self.board.party_picker = None;
+            self.page_mut(host).party_picker = None;
         } else {
             let selected =
-                self.board.party_picker.as_ref().filter(|picker| picker.start == start).map_or(0, |picker| {
+                self.page(host).party_picker.as_ref().filter(|picker| picker.start == start).map_or(0, |picker| {
                     if picker.query == query { picker.selected.min(found.len().saturating_sub(1)) } else { 0 }
                 });
-            self.board.party_picker = Some(PartyPicker { start, query: query.to_owned(), found, selected });
+            self.page_mut(host).party_picker = Some(PartyPicker { start, query: query.to_owned(), found, selected });
         }
         cx.notify();
     }
 
     /// Puts the picked party in place of what was typed, as a chip.
-    fn accept_party(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(picker), Some(input)) = (self.board.party_picker.take(), self.board.comment.clone()) else { return };
+    fn accept_party(&mut self, host: PageHost, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(picker), Some(input)) = (self.page_mut(host).party_picker.take(), self.page(host).comment.clone())
+        else {
+            return;
+        };
         let Some(party) = picker.found.get(index) else { return };
         let name = self.party_name(&party.party);
         let token = token(&party.party, &name);
@@ -220,16 +229,16 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn party_up(&mut self, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_party_selection(-1, cx);
+    fn party_up(&mut self, host: PageHost, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_party_selection(host, -1, cx);
     }
 
-    fn party_down(&mut self, _: &MoveDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_party_selection(1, cx);
+    fn party_down(&mut self, host: PageHost, _: &MoveDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_party_selection(host, 1, cx);
     }
 
-    fn move_party_selection(&mut self, by: isize, cx: &mut Context<Self>) {
-        let Some(picker) = &mut self.board.party_picker else { return };
+    fn move_party_selection(&mut self, host: PageHost, by: isize, cx: &mut Context<Self>) {
+        let Some(picker) = &mut self.page_mut(host).party_picker else { return };
         if !picker.found.is_empty() {
             picker.selected = picker.selected.saturating_add_signed(by).min(picker.found.len() - 1);
         }
@@ -237,25 +246,27 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn party_enter(&mut self, enter: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+    fn party_enter(&mut self, host: PageHost, enter: &Enter, window: &mut Window, cx: &mut Context<Self>) {
         // Shift-Enter starts a new line, and Ctrl+Enter sends.
         if !enter.shift && !enter.secondary {
-            self.accept_selected_party(window, cx);
+            self.accept_selected_party(host, window, cx);
         }
     }
 
-    fn party_tab(&mut self, _: &IndentInline, window: &mut Window, cx: &mut Context<Self>) {
-        self.accept_selected_party(window, cx);
+    fn party_tab(&mut self, host: PageHost, _: &IndentInline, window: &mut Window, cx: &mut Context<Self>) {
+        self.accept_selected_party(host, window, cx);
     }
 
-    fn accept_selected_party(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(picker) = self.board.party_picker.as_ref().filter(|picker| !picker.found.is_empty()) else { return };
+    fn accept_selected_party(&mut self, host: PageHost, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.page(host).party_picker.as_ref().filter(|picker| !picker.found.is_empty()) else {
+            return;
+        };
         cx.stop_propagation();
-        self.accept_party(picker.selected, window, cx);
+        self.accept_party(host, picker.selected, window, cx);
     }
 
-    fn party_escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
-        if self.board.party_picker.take().is_some() {
+    fn party_escape(&mut self, host: PageHost, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+        if self.page_mut(host).party_picker.take().is_some() {
             cx.stop_propagation();
             cx.notify();
         }
@@ -263,20 +274,31 @@ impl WorkspaceView {
 
     /// `comment_box` taking the keys that move through the `@` picker while it's open.
     pub(super) fn takes_picker_keys(
+        host: PageHost,
         comment_box: gpui::Stateful<gpui::Div>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         comment_box
-            .capture_action(cx.listener(Self::party_up))
-            .capture_action(cx.listener(Self::party_down))
-            .capture_action(cx.listener(Self::party_enter))
-            .capture_action(cx.listener(Self::party_tab))
-            .capture_action(cx.listener(Self::party_escape))
+            .capture_action(
+                cx.listener(move |this, action: &MoveUp, window, cx| this.party_up(host, action, window, cx)),
+            )
+            .capture_action(
+                cx.listener(move |this, action: &MoveDown, window, cx| this.party_down(host, action, window, cx)),
+            )
+            .capture_action(
+                cx.listener(move |this, action: &Enter, window, cx| this.party_enter(host, action, window, cx)),
+            )
+            .capture_action(
+                cx.listener(move |this, action: &IndentInline, window, cx| this.party_tab(host, action, window, cx)),
+            )
+            .capture_action(
+                cx.listener(move |this, action: &Escape, window, cx| this.party_escape(host, action, window, cx)),
+            )
     }
 
     /// The `@` picker under the comment box, while a name is being typed.
-    pub(super) fn render_party_picker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let picker = self.board.party_picker.as_ref()?;
+    pub(super) fn render_party_picker(&self, host: PageHost, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let picker = self.page(host).party_picker.as_ref()?;
         let theme = cx.theme().clone();
         let mut list = v_flex().gap_0p5();
         if picker.found.is_empty() {
@@ -304,7 +326,7 @@ impl WorkspaceView {
                     .cursor_pointer()
                     .when(selected, |this| this.bg(theme.accent))
                     .hover(|style| style.bg(theme.accent))
-                    .on_click(cx.listener(move |this, _, window, cx| this.accept_party(index, window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.accept_party(host, index, window, cx)))
                     .child(self.party_mark(&party.party, IconSize::Md, cx))
                     .child(div().flex_none().child(name))
                     .child(
@@ -338,13 +360,14 @@ impl WorkspaceView {
     /// Opens task `id`'s page with its comment box asking someone, `@` ready:
     /// sending it blocks the task on whoever it mentions.
     pub(super) fn start_blocking(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+        let host = PageHost::Board;
         if self.tasks.tasks().get(id).is_none_or(|task| task.status == Status::Blocked) {
             return;
         }
         self.show_rail(super::board::Rail::Tasks, cx);
         self.open_task_detail(id, window, cx);
-        self.board.blocking = Some(id);
-        let Some(input) = self.board.comment.clone() else { return };
+        self.page_mut(host).blocking = Some(id);
+        let Some(input) = self.page(host).comment.clone() else { return };
         input.update(cx, |input, cx| {
             let text = input.value();
             let at_start = text.trim().is_empty();
@@ -359,15 +382,15 @@ impl WorkspaceView {
             input.insert("@", window, cx);
             input.focus(window, cx);
         });
-        self.update_party_picker(&input, cx);
+        self.update_party_picker(host, &input, cx);
         // The comment box is the page's last part: bring it, and the picker under it, into view.
-        self.board.page_scroll.scroll_to_bottom();
+        self.page(host).page_scroll.scroll_to_bottom();
         cx.notify();
     }
 
     /// Leaves the comment box as it was before blocking was asked for.
-    pub(super) fn cancel_blocking(&mut self, cx: &mut Context<Self>) {
-        self.board.blocking = None;
+    pub(super) fn cancel_blocking(&mut self, host: PageHost, cx: &mut Context<Self>) {
+        self.page_mut(host).blocking = None;
         cx.notify();
     }
 

@@ -32,10 +32,13 @@ click 946 317
 text Open full
 key Escape
 notext Open full
-# The ticket reference opens the ticket page.
+# The ticket reference opens the ticket beside the chat; Open full is its own page.
 click 638 395
+text Close ticket
 text Open review
-notext Open full
+click Open full
+notext Close ticket
+text Open review
 # A link with custom Markdown text in a message sent from another thread.
 click 25 65
 click Start a chat

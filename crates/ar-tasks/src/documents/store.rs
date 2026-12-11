@@ -57,6 +57,24 @@ pub fn folders(read: &Reader<'_>) -> Result<Vec<Folder>, Error> {
     Ok(folders)
 }
 
+/// Where a folder is: its name after its parents', such as `Guides / Release`, and `Library` for
+/// the top level (no folder).
+pub fn folder_path(read: &Reader<'_>, folder: Option<FolderId>) -> Result<String, Error> {
+    let all = read.all::<Folder>()?;
+    let mut names = Vec::new();
+    let mut at = folder;
+    while let Some(current) = at {
+        let Some(found) = all.iter().find(|candidate| candidate.id == current) else { break };
+        names.push(found.name.clone());
+        at = found.parent;
+        if names.len() > all.len() {
+            break;
+        }
+    }
+    names.reverse();
+    Ok(if names.is_empty() { "Library".to_owned() } else { names.join(" / ") })
+}
+
 /// The plan kept in document `key`, if it's some ticket's.
 pub fn plan_of(read: &Reader<'_>, key: DocId) -> Result<Option<PlanRecord>, Error> {
     Ok(read.filter::<PlanRecord>("json_extract(body, '$.document') = ?2", &[&key.key()])?.into_iter().next())

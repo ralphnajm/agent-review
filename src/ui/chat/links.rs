@@ -142,7 +142,7 @@ fn chat_links_with_images(text: TextView, view: &gpui::Entity<ChatView>, gallery
         let url = &link.url;
         if Reference::is_internal(url) {
             let workspace = workspace.upgrade()?.read(cx).workspace.as_ref()?.upgrade()?;
-            return is_live(url, workspace.read(cx)).then(|| link.clone());
+            return is_live(url, workspace.read(cx), cx).then(|| link.clone());
         }
         Some(link.clone())
     })
@@ -172,21 +172,30 @@ fn open_url(url: &str, view: &gpui::Entity<ChatView>, gallery: &[Picture], windo
     }
 }
 
+impl Reference {
+    /// What the card of this reference shows.
+    fn target(self) -> Target {
+        match self {
+            Self::Ticket(id) => Target::Ticket(id),
+            Self::Review(id) => Target::Review(id),
+            Self::Document(key) => Target::Document(key),
+        }
+    }
+}
+
 /// What the link to `url` in a chat of the folder `folder` shows a card of.
 fn hover_target(url: &str, folder: &Path) -> Option<Target> {
     if Reference::is_internal(url) {
-        return Some(match Reference::from_url(url)? {
-            Reference::Ticket(id) => Target::Ticket(id),
-            Reference::Review(id) => Target::Review(id),
-        });
+        return Some(Reference::from_url(url)?.target());
     }
     let (path, line) = parse_url(url)?;
     Some(Target::File { folder: folder.to_path_buf(), path, line })
 }
 
-/// Whether the internal link to `url` points at a ticket or review there is.
-fn is_live(url: &str, workspace: &WorkspaceView) -> bool {
-    Reference::from_url(url).is_some_and(|reference| reference.exists(workspace.tasks.tasks()))
+/// Whether the internal link to `url` points at a ticket, review or document there is.
+fn is_live(url: &str, workspace: &WorkspaceView, cx: &App) -> bool {
+    Reference::from_url(url)
+        .is_some_and(|reference| reference.exists(workspace.tasks.tasks(), workspace.documents.read(cx)))
 }
 
 /// `markdown` (a ticket's text, say) with its ticket and review references made links.
@@ -198,62 +207,79 @@ pub(crate) fn link_references(markdown: &str) -> String {
 /// what they point at is there (plain text otherwise), with its hover card.
 /// They open with [`open_internal`].
 pub(crate) fn task_text_links(text: TextView) -> TextView {
-    text.link_tooltip(|url, _, cx| {
-        let target = Reference::from_url(url).map(|reference| match reference {
-            Reference::Ticket(id) => Target::Ticket(id),
-            Reference::Review(id) => Target::Review(id),
-        });
-        hover_card::text_link_probe(target, cx)
-    })
-    .link(|link, cx| {
-        if !Reference::is_internal(&link.url) {
-            return Some(link.clone());
-        }
-        let workspace = hover_card::workspace(cx)?;
-        is_live(&link.url, workspace.read(cx)).then(|| link.clone())
-    })
+    text.link_tooltip(|url, _, cx| hover_card::text_link_probe(Reference::from_url(url).map(Reference::target), cx))
+        .link(|link, cx| {
+            if !Reference::is_internal(&link.url) {
+                return Some(link.clone());
+            }
+            let workspace = hover_card::workspace(cx)?;
+            is_live(&link.url, workspace.read(cx), cx).then(|| link.clone())
+        })
 }
 
-/// Opens the ticket or review an internal link points at; whether `url` is one.
+/// Opens the ticket, review or document an internal link points at; whether `url` is one.
 pub(crate) fn open_internal(url: &str, window: &mut Window, cx: &mut App) -> bool {
     if !Reference::is_internal(url) {
         return false;
     }
-    if let (Some(reference), Some(workspace)) = (Reference::from_url(url), hover_card::workspace(cx)) {
-        if !is_live(url, workspace.read(cx)) {
-            return true;
-        }
-        match reference {
-            Reference::Ticket(id) => workspace.update(cx, |workspace, cx| workspace.select_task(id, window, cx)),
-            Reference::Review(name) => open_review_here(&workspace, name, window, cx),
-        }
+    if let (Some(reference), Some(workspace)) = (Reference::from_url(url), hover_card::workspace(cx))
+        && is_live(url, workspace.read(cx), cx)
+    {
+        open_here(&workspace, reference, window, cx);
     }
     true
 }
 
-/// Opens review `name` where the user is: beside the chat on screen, else on its own page.
-pub(crate) fn open_review_here(
+/// Opens what `target` points at where the user is: beside the chat on screen, else on its own page.
+pub(crate) fn open_target_here(
     workspace: &gpui::Entity<WorkspaceView>,
-    name: ar_tasks::ReviewRef,
+    target: &Target,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let reference = match target {
+        Target::Ticket(id) => Reference::Ticket(*id),
+        Target::Review(name) => Reference::Review(*name),
+        Target::Document(key) => Reference::Document(*key),
+        Target::Thread(_) | Target::File { .. } => return false,
+    };
+    open_here(workspace, reference, window, cx);
+    true
+}
+
+fn open_here(workspace: &gpui::Entity<WorkspaceView>, reference: Reference, window: &mut Window, cx: &mut App) {
+    let chat = workspace.read(cx).visible_chat().cloned();
+    open_in(workspace, chat.as_ref(), reference, window, cx);
+}
+
+/// Opens `reference` beside `chat` when there is one, else on its own page.
+fn open_in(
+    workspace: &gpui::Entity<WorkspaceView>,
+    chat: Option<&gpui::Entity<ChatView>>,
+    reference: Reference,
     window: &mut Window,
     cx: &mut App,
 ) {
-    match workspace.read(cx).visible_chat().cloned() {
-        Some(chat) => ChatView::open_review(&chat, name, window, cx),
-        None => workspace.update(cx, |workspace, cx| workspace.open_review(name, window, cx)),
+    match (reference, chat) {
+        (Reference::Ticket(id), Some(chat)) => {
+            ChatView::open_ticket(chat, id, window, cx);
+        }
+        (Reference::Ticket(id), None) => workspace.update(cx, |workspace, cx| workspace.select_task(id, window, cx)),
+        (Reference::Review(name), Some(chat)) => ChatView::open_review(chat, name, window, cx),
+        (Reference::Review(name), None) => {
+            workspace.update(cx, |workspace, cx| workspace.open_review(name, window, cx));
+        }
+        (Reference::Document(key), Some(chat)) => ChatView::open_document(chat, key, window, cx),
+        (Reference::Document(key), None) => workspace.update(cx, |workspace, cx| workspace.show_document(key, cx)),
     }
 }
 
+/// A link clicked in a chat: opens beside that chat.
 fn open_reference(reference: Reference, view: &gpui::Entity<ChatView>, window: &mut Window, cx: &mut App) {
     if let Some(workspace) = view.read(cx).workspace.as_ref().and_then(gpui::WeakEntity::upgrade) {
-        let exists = workspace.read(cx).tasks.tasks();
-        if !reference.exists(exists) {
-            return;
-        }
-        match reference {
-            Reference::Ticket(id) => workspace.update(cx, |workspace, cx| workspace.select_task(id, window, cx)),
-            // A review opens beside the chat it was clicked in.
-            Reference::Review(name) => ChatView::open_review(view, name, window, cx),
+        let exists = reference.exists(workspace.read(cx).tasks.tasks(), workspace.read(cx).documents.read(cx));
+        if exists {
+            open_in(&workspace, Some(view), reference, window, cx);
         }
     }
 }
@@ -283,7 +309,7 @@ pub(super) fn extensions() -> MarkdownExtensions {
     MarkdownExtensions::default().parser_revision(2).plugin(ReferencePlugin)
 }
 
-/// Draws each link to a ticket or review as an object of its own, named as it
+/// Draws each link to a ticket, review or document as an object of its own, named as it
 /// reads (`Review CR-1`, `AH-1`) so assistive tools find it, with the face,
 /// click and hover card of the other links; plain text while what it points
 /// at isn't there. Only a link of plain text: one with a find mark or code
@@ -313,7 +339,7 @@ impl MarkdownPlugin for ReferencePlugin {
         let target = hover_target(&url, Path::new(""))?;
         let shown = SharedString::from(node.as_text().to_owned());
         let style = context.text_style();
-        let live = hover_card::workspace(cx).is_some_and(|workspace| is_live(&url, workspace.read(cx)));
+        let live = hover_card::workspace(cx).is_some_and(|workspace| is_live(&url, workspace.read(cx), cx));
         if !live {
             return Some(InlineElement::new(StyledText::new(shown).with_default_highlights(style, [])));
         }

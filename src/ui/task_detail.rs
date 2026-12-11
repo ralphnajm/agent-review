@@ -20,7 +20,7 @@ use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_f
 use jiff::tz::TimeZone;
 
 use super::attachments;
-use super::board::{Editing, Rail, Scope, idle_mark, status_icon};
+use super::board::{Editing, PageHost, Rail, Scope, idle_mark, status_icon};
 use super::copy_button::CopyFeedback;
 use super::hover_card::{self, HoverCardExt as _, Target as Link};
 use super::places;
@@ -177,7 +177,7 @@ impl WorkspaceView {
 
     /// Whether a task's page fills the main area.
     pub(super) fn task_page_open(&self) -> Option<TaskId> {
-        self.board.selected.filter(|id| {
+        self.board.page.selected.filter(|id| {
             self.tasks
                 .tasks()
                 .get_including_deleted(*id)
@@ -186,13 +186,70 @@ impl WorkspaceView {
     }
 
     pub(super) fn clear_task_page(&mut self) {
-        self.board.selected = None;
-        self.board.editing = None;
-        self.board.comment = None;
-        self.board.subtask = None;
+        self.board.page.selected = None;
+        self.board.page.editing = None;
+        self.board.page.comment = None;
+        self.board.page.subtask = None;
         self.board.picker = None;
-        self.board.party_picker = None;
-        self.board.blocking = None;
+        self.board.page.party_picker = None;
+        self.board.page.blocking = None;
+    }
+
+    /// Opens ticket `id` where the page at `host` is: its own page in the main area, or beside
+    /// the chat the page is beside. Done after the click that asked, as it's the page's own handler.
+    pub(super) fn open_ticket_at(&mut self, host: PageHost, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+        let PageHost::Side(chat) = host else {
+            self.select_task(id, window, cx);
+            return;
+        };
+        let Some(chat) = self.side_pages.get(&chat).and_then(|side| side.chat.upgrade()) else { return };
+        window.defer(cx, move |window, cx| super::chat::ChatView::open_ticket(&chat, id, window, cx));
+    }
+
+    /// Opens review `id` where the page at `host` is: its own page, or beside the chat.
+    pub(super) fn open_review_at(
+        &mut self,
+        host: PageHost,
+        id: ar_tasks::ReviewId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let PageHost::Side(chat) = host else {
+            self.open_review(id, window, cx);
+            return;
+        };
+        let Some(chat) = self.side_pages.get(&chat).and_then(|side| side.chat.upgrade()) else { return };
+        window.defer(cx, move |window, cx| super::chat::ChatView::open_review(&chat, id, window, cx));
+    }
+
+    /// Opens ticket `id`'s page beside `chat`: its state, kept apart from the main area's page.
+    /// Whether it's there to open.
+    pub(super) fn open_side_ticket(
+        &mut self,
+        chat: &gpui::Entity<super::chat::ChatView>,
+        id: TaskId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(deleted) = self.tasks.tasks().get_including_deleted(id).map(|task| task.deleted) else {
+            return false;
+        };
+        let host = PageHost::Side(chat.entity_id());
+        let fresh = self
+            .side_pages
+            .get(&chat.entity_id())
+            .is_none_or(|side| side.page.selected != Some(id) || (!deleted && side.page.comment.is_none()));
+        let comment = (fresh && !deleted).then(|| Self::comment_box(host, id, window, cx));
+        let side = self.side_pages.entry(chat.entity_id()).or_insert_with(|| super::board::SidePage {
+            chat: chat.downgrade(),
+            page: super::board::TaskPage::default(),
+        });
+        if fresh {
+            side.page = super::board::TaskPage { comment, ..super::board::TaskPage::default() };
+        }
+        side.page.selected = Some(id);
+        cx.notify();
+        true
     }
 
     /// Goes back from a task's page to the board.
@@ -209,20 +266,20 @@ impl WorkspaceView {
     }
 
     /// Turns the task's title into a field, in place.
-    pub(super) fn start_editing(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_editing(&mut self, host: PageHost, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(task) = self.tasks.tasks().get(id).cloned() else { return };
         let title = cx.new(|cx| {
             let mut input = InputState::new(window, cx).placeholder("Task title");
             input.set_value(task.title.clone(), window, cx);
             input
         });
-        cx.subscribe_in(&title, window, |this, _, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { .. } | InputEvent::Blur => this.save_title(window, cx),
+        cx.subscribe_in(&title, window, move |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } | InputEvent::Blur => this.save_title(host, window, cx),
             _ => {}
         })
         .detach();
         title.update(cx, |title, cx| title.focus(window, cx));
-        let editing = self.board.editing.get_or_insert_with(|| Editing { id, title: None, purpose: None });
+        let editing = self.page_mut(host).editing.get_or_insert_with(|| Editing { id, title: None, purpose: None });
         if editing.id != id {
             *editing = Editing { id, title: None, purpose: None };
         }
@@ -231,7 +288,13 @@ impl WorkspaceView {
     }
 
     /// Turns the task's description into a field, in place.
-    pub(super) fn start_editing_purpose(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_editing_purpose(
+        &mut self,
+        host: PageHost,
+        id: TaskId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(task) = self.tasks.tasks().get(id).cloned() else { return };
         let dirs = Editor::Purpose(id).dirs(&FileStore::app());
         let purpose = cx.new(|cx| {
@@ -241,13 +304,13 @@ impl WorkspaceView {
             attachments::cursor_to_end(&mut input, window, cx);
             input
         });
-        cx.subscribe_in(&purpose, window, |this, _, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { secondary: true, .. } | InputEvent::Blur => this.save_purpose(window, cx),
+        cx.subscribe_in(&purpose, window, move |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { secondary: true, .. } | InputEvent::Blur => this.save_purpose(host, window, cx),
             _ => {}
         })
         .detach();
         purpose.update(cx, |purpose, cx| purpose.focus(window, cx));
-        let editing = self.board.editing.get_or_insert_with(|| Editing { id, title: None, purpose: None });
+        let editing = self.page_mut(host).editing.get_or_insert_with(|| Editing { id, title: None, purpose: None });
         if editing.id != id {
             *editing = Editing { id, title: None, purpose: None };
         }
@@ -255,8 +318,8 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn save_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editing) = self.board.editing.as_mut() else { return };
+    fn save_title(&mut self, host: PageHost, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editing) = self.page_mut(host).editing.as_mut() else { return };
         let (id, Some(input)) = (editing.id, editing.title.take()) else { return };
         let title = input.read(cx).value().trim().to_owned();
         let changed = self.tasks.tasks().get(id).is_some_and(|task| task.title != title);
@@ -264,7 +327,7 @@ impl WorkspaceView {
             let edit = Edit { title: Some(title), ..Edit::default() };
             if self.task_op(Op::Edit { id, edit }, cx).is_none() {
                 // Keep what was typed when the change was refused.
-                if let Some(editing) = self.board.editing.as_mut() {
+                if let Some(editing) = self.page_mut(host).editing.as_mut() {
                     editing.title = Some(input);
                 }
             }
@@ -273,8 +336,8 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn save_purpose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editing) = self.board.editing.as_mut() else { return };
+    fn save_purpose(&mut self, host: PageHost, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editing) = self.page_mut(host).editing.as_mut() else { return };
         let (id, Some(input)) = (editing.id, editing.purpose.take()) else { return };
         let purpose = input.read(cx).value().trim_end().to_owned();
         let (editor, store) = (Editor::Purpose(id), FileStore::app());
@@ -290,7 +353,7 @@ impl WorkspaceView {
         }
         if saved {
             editor.adopt(&store, id, &files);
-        } else if let Some(editing) = self.board.editing.as_mut() {
+        } else if let Some(editing) = self.page_mut(host).editing.as_mut() {
             editing.purpose = Some(input);
         }
         self.focus_board(window, cx);
@@ -298,8 +361,8 @@ impl WorkspaceView {
     }
 
     /// Drops the title or description being edited, unsaved.
-    fn cancel_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editing) = self.board.editing.as_mut() {
+    fn cancel_editing(&mut self, host: PageHost, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editing) = self.page_mut(host).editing.as_mut() {
             editing.title = None;
             if editing.purpose.take().is_some() {
                 Editor::Purpose(editing.id).discard(&FileStore::app());
@@ -310,7 +373,12 @@ impl WorkspaceView {
     }
 
     /// The comment box of task `id`, with its unsent draft.
-    pub(super) fn comment_box(id: TaskId, window: &mut Window, cx: &mut Context<Self>) -> gpui::Entity<TextareaState> {
+    pub(super) fn comment_box(
+        host: PageHost,
+        id: TaskId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Entity<TextareaState> {
         let draft = places::store().read(|state| state.board_drafts.comments.get(&id.0).cloned()).unwrap_or_default();
         let dirs = Editor::Comment(id).dirs(&FileStore::app());
         let comment = cx.new(|cx| {
@@ -319,10 +387,10 @@ impl WorkspaceView {
             input
         });
         cx.subscribe_in(&comment, window, move |this, input, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { secondary: true, .. } => this.add_comment(window, cx),
+            InputEvent::PressEnter { secondary: true, .. } => this.add_comment(host, window, cx),
             InputEvent::Change => {
                 super::board::keep_comment(id, &input.read(cx).value());
-                this.update_party_picker(input, cx);
+                this.update_party_picker(host, input, cx);
             }
             _ => {}
         })
@@ -330,11 +398,11 @@ impl WorkspaceView {
         comment
     }
 
-    pub(super) fn add_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(id), Some(input)) = (self.board.selected, self.board.comment.clone()) else { return };
+    pub(super) fn add_comment(&mut self, host: PageHost, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(id), Some(input)) = (self.page(host).selected, self.page(host).comment.clone()) else { return };
         // Names typed without the picker count as mentions too.
         let text = ar_tasks::mentions::resolve(input.read(cx).value().trim(), &self.mentionable());
-        let blocking = self.board.blocking == Some(id);
+        let blocking = self.page(host).blocking == Some(id);
         if text.is_empty() && !blocking {
             return;
         }
@@ -353,35 +421,35 @@ impl WorkspaceView {
             self.task_op(Op::AddFiles { id, files: files.clone(), comment: Some(text) }, cx).is_some()
         };
         if posted {
-            self.board.blocking = None;
-            self.board.party_picker = None;
+            self.page_mut(host).blocking = None;
+            self.page_mut(host).party_picker = None;
             editor.adopt(&store, id, &files);
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
     }
 
     /// Opens the box for a subtask's title under the subtasks.
-    fn open_subtask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_subtask(&mut self, host: PageHost, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Subtask title"));
-        cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { .. } => this.add_subtask(window, cx),
+        cx.subscribe_in(&input, window, move |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.add_subtask(host, window, cx),
             InputEvent::Blur
-                if this.board.subtask.as_ref().is_some_and(|input| input.read(cx).value().trim().is_empty()) =>
+                if this.page(host).subtask.as_ref().is_some_and(|input| input.read(cx).value().trim().is_empty()) =>
             {
-                this.board.subtask = None;
+                this.page_mut(host).subtask = None;
                 cx.notify();
             }
             _ => {}
         })
         .detach();
         input.update(cx, |input, cx| input.focus(window, cx));
-        self.board.subtask = Some(input);
+        self.page_mut(host).subtask = Some(input);
         cx.notify();
     }
 
     /// Makes the subtask named in its box, and keeps the box for the next.
-    fn add_subtask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(parent), Some(input)) = (self.board.selected, self.board.subtask.clone()) else { return };
+    fn add_subtask(&mut self, host: PageHost, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(parent), Some(input)) = (self.page(host).selected, self.page(host).subtask.clone()) else { return };
         let title = input.read(cx).value().trim().to_owned();
         if title.is_empty() {
             return;
@@ -449,7 +517,7 @@ impl WorkspaceView {
                                 .min_h_7()
                                 .accessibility_label(if deleted { "Back to Recently deleted" } else { "Back to tasks" })
                                 .tooltip("Back to tasks (Esc)")
-                                .on_click(cx.listener(|this, _, window, cx| this.close_task_page(window, cx))),
+                                .on_click(cx.listener(move |this, _, window, cx| this.close_task_page(window, cx))),
                         )
                         .child(icon(IconName::ChevronRight, IconSize::Sm))
                         .child(div().text_color(theme.foreground).child(SharedString::from(id.to_string())))
@@ -493,16 +561,17 @@ impl WorkspaceView {
     /// Task `id`'s page: its text and activity, and its properties beside them.
     pub(super) fn render_task_page(
         &mut self,
+        host: PageHost,
         id: TaskId,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let task = self.tasks.tasks().get_including_deleted(id)?.clone();
         if task.deleted {
-            return Some(self.render_deleted_task_page(&task, cx));
+            return Some(self.render_deleted_task_page(host, &task, cx));
         }
         let theme = cx.theme().clone();
-        let editing = self.board.editing.as_ref().filter(|editing| editing.id == id);
+        let editing = self.page(host).editing.as_ref().filter(|editing| editing.id == id);
         let title_input = editing.and_then(|editing| editing.title.clone());
         let purpose_input = editing.and_then(|editing| editing.purpose.clone());
 
@@ -513,7 +582,7 @@ impl WorkspaceView {
                 .text(Text::Xl, cx)
                 .font_weight(FontWeight::SEMIBOLD)
                 .cursor_text()
-                .on_click(cx.listener(move |this, _, window, cx| this.start_editing(id, window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.start_editing(host, id, window, cx)))
                 .child(SharedString::from(task.title.clone()))
                 .into_any_element(),
         };
@@ -537,13 +606,13 @@ impl WorkspaceView {
                 .id("task-purpose")
                 .cursor_text()
                 .text_color(theme.muted_foreground)
-                .on_click(cx.listener(move |this, _, window, cx| this.start_editing_purpose(id, window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.start_editing_purpose(host, id, window, cx)))
                 .child("Add description…")
                 .into_any_element(),
             None => div()
                 .id("task-purpose")
                 .cursor_text()
-                .on_click(cx.listener(move |this, _, window, cx| this.start_editing_purpose(id, window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.start_editing_purpose(host, id, window, cx)))
                 .child(attachments::task_text(
                     "task-purpose-text",
                     &task.purpose,
@@ -557,8 +626,9 @@ impl WorkspaceView {
         let parent = task.parent.and_then(|parent| self.tasks.tasks().get(parent).cloned());
         let children: Vec<Task> = self.tasks.tasks().children(id).cloned().collect();
         let (done, total) = self.tasks.tasks().progress(id);
-        let subtasks: Vec<AnyElement> = children.iter().map(|child| self.task_row(child, "sub", None, cx)).collect();
-        let subtask_box = self.board.subtask.as_ref().map(|input| {
+        let subtasks: Vec<AnyElement> =
+            children.iter().map(|child| self.task_row(host, child, "sub", None, cx)).collect();
+        let subtask_box = self.page(host).subtask.as_ref().map(|input| {
             h_flex()
                 .gap_2()
                 .px_2()
@@ -566,12 +636,12 @@ impl WorkspaceView {
                 .child(div().flex_1().child(Input::new(input).small()))
         });
         let threads = self.thread_rows(&task, cx);
-        let activity = self.render_activity(&task, cx);
-        let review = self.review_section(&task, cx);
+        let activity = self.render_activity(host, &task, cx);
+        let review = self.review_section(host, &task, cx);
         let files = self.render_attachments(&task, cx);
         // Without files, Attach files sits beside Add subtask.
         let attach = files.is_none().then(|| Self::attach_files_button(task.id, cx));
-        let add_plan = self.add_plan_button(task.id, cx);
+        let add_plan = self.add_plan_button(host, task.id, cx);
 
         let text = v_flex()
             .w_full()
@@ -584,17 +654,17 @@ impl WorkspaceView {
             .text(Text::Base, cx)
             .capture_action(cx.listener(move |this, _: &Escape, window, cx| {
                 if this
-                    .board
+                    .page(host)
                     .editing
                     .as_ref()
                     .is_some_and(|editing| editing.title.is_some() || editing.purpose.is_some())
                 {
                     cx.stop_propagation();
-                    this.cancel_editing(window, cx);
-                } else if this.plan_open(id) {
+                    this.cancel_editing(host, window, cx);
+                } else if this.plan_open(host, id) {
                     cx.stop_propagation();
-                    this.close_plan(id, window, cx);
-                } else if this.board.subtask.take().is_some() {
+                    this.close_plan(host, id, window, cx);
+                } else if this.page_mut(host).subtask.take().is_some() {
                     cx.stop_propagation();
                     this.focus_board(window, cx);
                     cx.notify();
@@ -610,7 +680,7 @@ impl WorkspaceView {
                     .text_color(theme.muted_foreground)
                     .cursor_pointer()
                     .hover(|style| style.text_color(theme.foreground))
-                    .on_click(cx.listener(move |this, _, window, cx| this.select_task(other, window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_ticket_at(host, other, window, cx)))
                     .child("Subtask of")
                     .child(SharedString::from(format!("{other} {}", parent.title)))
             }))
@@ -625,7 +695,7 @@ impl WorkspaceView {
                     .children(review)
                     .child(purpose),
             )
-            .children(self.plan_section(&task, cx))
+            .children(self.plan_section(host, &task, cx))
             .children(files)
             .child(
                 v_flex()
@@ -635,18 +705,20 @@ impl WorkspaceView {
                         this.child(section_heading(format!("Subtasks {done}/{total}"), cx)).children(subtasks)
                     })
                     .children(subtask_box)
-                    .when(self.board.subtask.is_none() || attach.is_some() || add_plan.is_some(), |this| {
+                    .when(self.page(host).subtask.is_none() || attach.is_some() || add_plan.is_some(), |this| {
                         this.child(
                             h_flex()
                                 .gap_1()
-                                .when(self.board.subtask.is_none(), |row| {
+                                .when(self.page(host).subtask.is_none(), |row| {
                                     row.child(
                                         Button::new("add-subtask")
                                             .icon(icon(IconName::Plus, IconSize::Sm))
                                             .label("Add subtask")
                                             .ghost()
                                             .small()
-                                            .on_click(cx.listener(|this, _, window, cx| this.open_subtask(window, cx))),
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_subtask(host, window, cx);
+                                            })),
                                     )
                                 })
                                 .children(add_plan)
@@ -670,6 +742,22 @@ impl WorkspaceView {
             .child(div().h(px(1.)).bg(theme.border))
             .child(activity);
 
+        if let PageHost::Side(_) = host {
+            // Beside a chat there's one column: the properties come under the activity.
+            let scroll = self.page(host).page_scroll.clone();
+            let properties = self.render_properties(host, &task, cx).w_full().px_10().pb_8();
+            return Some(
+                div()
+                    .id("task-page")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    .vertical_scrollbar(&scroll)
+                    .child(text.pb_4())
+                    .child(properties)
+                    .into_any_element(),
+            );
+        }
         let split = Split::panel(Pane::TaskProperties, px(280.), workspace_width(window, cx), window, cx);
         Some(
             h_flex()
@@ -685,13 +773,13 @@ impl WorkspaceView {
                         .min_w_0()
                         .h_full()
                         .overflow_y_scroll()
-                        .track_scroll(&self.board.page_scroll)
-                        .vertical_scrollbar(&self.board.page_scroll)
+                        .track_scroll(&self.page(host).page_scroll)
+                        .vertical_scrollbar(&self.page(host).page_scroll)
                         .child(text),
                 )
                 .when(pane_visible(Pane::TaskProperties), |row| {
                     row.child(
-                        self.render_properties(&task, cx)
+                        self.render_properties(host, &task, cx)
                             .id("task-properties")
                             .w(split.width)
                             .flex_none()
@@ -739,7 +827,7 @@ impl WorkspaceView {
         )
     }
 
-    fn render_deleted_task_page(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
+    fn render_deleted_task_page(&self, host: PageHost, task: &Task, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("deleted-task-page")
             .flex_1()
@@ -772,7 +860,7 @@ impl WorkspaceView {
                         ))
                     })
                     .children(self.render_attachments(task, cx))
-                    .child(self.render_activity(task, cx)),
+                    .child(self.render_activity(host, task, cx)),
             )
             .into_any_element()
     }
@@ -782,7 +870,7 @@ impl WorkspaceView {
     /// separate reviews it had before are folded under "Earlier reviews",
     /// in the same rows. Completed without a review, a word to look at its
     /// outcome and changes.
-    fn review_section(&self, task: &Task, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn review_section(&self, host: PageHost, task: &Task, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
         let tasks = self.tasks.tasks();
         let section = v_flex().gap_1().text(Text::Sm, cx);
@@ -795,11 +883,11 @@ impl WorkspaceView {
             });
         };
         let now = now();
-        let mut section = section.child(Self::review_row(review, now, cx));
+        let mut section = section.child(Self::review_row(host, review, now, cx));
         let earlier = tasks.earlier_reviews_of(task.id);
         if !earlier.is_empty() {
             let ticket = task.id;
-            let shown = self.board.earlier_reviews == Some(ticket);
+            let shown = self.page(host).earlier_reviews == Some(ticket);
             section = section.child(
                 h_flex()
                     .id("earlier-reviews")
@@ -811,14 +899,14 @@ impl WorkspaceView {
                     .text_color(theme.muted_foreground)
                     .hover(|style| style.bg(theme.secondary))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.board.earlier_reviews = (!shown).then_some(ticket);
+                        this.page_mut(host).earlier_reviews = (!shown).then_some(ticket);
                         cx.notify();
                     }))
                     .child(icon(if shown { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm))
                     .child(SharedString::from(format!("Earlier reviews · {}", earlier.len()))),
             );
             if shown {
-                section = section.children(earlier.into_iter().map(|review| Self::review_row(review, now, cx)));
+                section = section.children(earlier.into_iter().map(|review| Self::review_row(host, review, now, cx)));
             }
         }
         Some(section.into_any_element())
@@ -826,7 +914,7 @@ impl WorkspaceView {
 
     /// A review as a row that opens it, alike whatever its state: its
     /// state shows once, in the colour of its icon and in a few muted words.
-    fn review_row(review: &CodeReview, now: i64, cx: &mut Context<Self>) -> AnyElement {
+    fn review_row(host: PageHost, review: &CodeReview, now: i64, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = review.id;
         let (glyph, color) = crate::ui::review::state_icon(review, cx);
@@ -844,7 +932,7 @@ impl WorkspaceView {
             .rounded_md()
             .cursor_pointer()
             .hover(|style| style.bg(theme.secondary))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_review(id, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_review_at(host, id, window, cx)))
             .child(icon(glyph, IconSize::Sm).text_color(color))
             .child(
                 div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(SharedString::from(id.to_string())),
@@ -873,6 +961,7 @@ impl WorkspaceView {
     /// (muted) when the row says how it relates to the open task.
     fn task_row(
         &self,
+        host: PageHost,
         task: &Task,
         prefix: &'static str,
         relation: Option<IconName>,
@@ -887,7 +976,7 @@ impl WorkspaceView {
             .hover_card(Link::Ticket(other))
             .cursor_pointer()
             .hover(|style| style.bg(theme.secondary))
-            .on_click(cx.listener(move |this, _, window, cx| this.select_task(other, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_ticket_at(host, other, window, cx)))
             .child(
                 div()
                     .text(Text::Xs, cx)
@@ -977,12 +1066,12 @@ impl WorkspaceView {
     }
 
     /// The task's history in words and its comments, oldest first, then the comment box.
-    fn render_activity(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
+    fn render_activity(&self, host: PageHost, task: &Task, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let history = self.tasks.history(task.id);
         let entries: Vec<AnyElement> =
             history.iter().enumerate().map(|(index, entry)| self.render_entry(task, index, entry, cx)).collect();
-        let comment = self.board.comment.clone();
+        let comment = self.page(host).comment.clone();
         let editor = Editor::Comment(task.id);
         v_flex()
             .gap_3()
@@ -990,9 +1079,9 @@ impl WorkspaceView {
             .child(div().text(Text::Base, cx).font_weight(FontWeight::SEMIBOLD).child("Activity"))
             .child(v_flex().gap_3().children(entries))
             .children(comment.map(|comment| {
-                let blocking = self.board.blocking == Some(task.id);
+                let blocking = self.page(host).blocking == Some(task.id);
                 let comment_box = Self::takes_files(v_flex().id("comment-box"), editor, cx);
-                Self::takes_picker_keys(comment_box, cx)
+                Self::takes_picker_keys(host, comment_box, cx)
                     .mt_2()
                     .p_3()
                     .gap_2()
@@ -1014,12 +1103,12 @@ impl WorkspaceView {
                                         .ghost()
                                         .small()
                                         .tooltip("Don't block")
-                                        .on_click(cx.listener(|this, _, _, cx| this.cancel_blocking(cx))),
+                                        .on_click(cx.listener(move |this, _, _, cx| this.cancel_blocking(host, cx))),
                                 ),
                         )
                     })
                     .child(task_files::textarea(&comment).appearance(false))
-                    .children(self.render_party_picker(cx))
+                    .children(self.render_party_picker(host, cx))
                     .child(
                         h_flex()
                             .gap_2()
@@ -1032,14 +1121,18 @@ impl WorkspaceView {
                                     .label("Block")
                                     .danger()
                                     .small()
-                                    .on_click(cx.listener(|this, _, window, cx| this.add_comment(window, cx)))
+                                    .on_click(
+                                        cx.listener(move |this, _, window, cx| this.add_comment(host, window, cx)),
+                                    )
                             } else {
                                 Button::new("send-comment")
                                     .icon(icon(IconName::ArrowUp, IconSize::Sm))
                                     .primary()
                                     .small()
                                     .tooltip("Comment")
-                                    .on_click(cx.listener(|this, _, window, cx| this.add_comment(window, cx)))
+                                    .on_click(
+                                        cx.listener(move |this, _, window, cx| this.add_comment(host, window, cx)),
+                                    )
                             }),
                     )
             }))
@@ -1202,7 +1295,7 @@ impl WorkspaceView {
 
     /// The column of the task's properties: sections of rows of one height,
     /// each led by its mark in one slot, so every label starts at one edge.
-    fn render_properties(&mut self, task: &Task, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_properties(&mut self, host: PageHost, task: &Task, cx: &mut Context<Self>) -> gpui::Div {
         let theme = cx.theme().clone();
         let id = task.id;
         let target = Target::Task(id);
@@ -1263,10 +1356,14 @@ impl WorkspaceView {
             self.tasks.tasks().all().filter(|other| other.blocked_by.contains(&id)).cloned().collect();
         // Each related task is led by its relation's icon, and each relation's
         // muted row to add one comes after its tasks.
-        let blocker_rows: Vec<AnyElement> =
-            blockers.iter().map(|other| self.task_row(other, "blocker", Some(IconName::OctagonPause), cx)).collect();
-        let blocking_rows: Vec<AnyElement> =
-            blocking.iter().map(|other| self.task_row(other, "blocking", Some(IconName::CircleSlash), cx)).collect();
+        let blocker_rows: Vec<AnyElement> = blockers
+            .iter()
+            .map(|other| self.task_row(host, other, "blocker", Some(IconName::OctagonPause), cx))
+            .collect();
+        let blocking_rows: Vec<AnyElement> = blocking
+            .iter()
+            .map(|other| self.task_row(host, other, "blocking", Some(IconName::CircleSlash), cx))
+            .collect();
         let add_blocker =
             chip(self, Field::BlockedBy, muted_icon(IconName::OctagonPause), "Blocked by…".to_owned(), true, cx);
         let add_blocking =

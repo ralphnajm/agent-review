@@ -19,6 +19,7 @@ mod prompt;
 mod questions;
 mod queue;
 mod review_card;
+mod side;
 mod subagent;
 mod tool;
 mod tool_diff;
@@ -29,7 +30,7 @@ mod workspace_picker;
 
 pub use items::activity_orb;
 use items::{render_activity, render_carry_on, render_item};
-pub(crate) use links::{link_references, open_internal, open_review_here, task_text_links};
+pub(crate) use links::{link_references, open_internal, open_target_here, task_text_links};
 pub(super) use picker::effort_label;
 pub(crate) use voice::Source as VoiceSource;
 
@@ -85,8 +86,10 @@ pub struct ChatView {
     /// The process whose log shows in the conversation's place, if one does.
     log: Option<(Entity<ProcessLog>, Subscription)>,
     show_panel: bool,
-    /// A review read beside the chat, in the files panel's place, and its events.
-    review: Option<(Entity<crate::ui::review::ReviewScreen>, Subscription)>,
+    /// A review, ticket or document read beside the chat, in the files panel's place.
+    side: Option<side::Side>,
+    /// Held by the side view's column, to tell whether the keys are in it.
+    side_focus: gpui::FocusHandle,
     /// Whether a file shows in the conversation's place, and how many of the
     /// agent's messages there were when it opened, to tell how many came since.
     file_open: bool,
@@ -288,7 +291,8 @@ impl ChatView {
             processes,
             log: None,
             show_panel: false,
-            review: None,
+            side: None,
+            side_focus: cx.focus_handle(),
             file_open: false,
             seen_messages: 0,
             refocus_input: false,
@@ -440,11 +444,11 @@ impl ChatView {
         }
     }
 
-    /// Dragging the right column narrower than it goes closes it: the review
+    /// Dragging the right column narrower than it goes closes it: what's read
     /// beside the chat, else the files.
     fn hide_panel(&mut self, cx: &mut Context<Self>) {
-        if self.review.take().is_some() {
-            cx.notify();
+        if self.side.is_some() {
+            self.close_side(cx);
         } else {
             self.set_panel_open(false, cx);
         }
@@ -547,38 +551,9 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Opens review `name` beside the chat, where it's read while the chat
-    /// goes on; another review opened meanwhile takes its place.
-    pub fn open_review(this: &Entity<Self>, name: impl Into<ar_tasks::ReviewRef>, window: &mut Window, cx: &mut App) {
-        let Some(workspace) = this.read(cx).workspace.as_ref().and_then(gpui::WeakEntity::upgrade) else { return };
-        let Some(screen) = workspace.update(cx, |workspace, cx| workspace.new_review_screen(name, window, cx)) else {
-            return;
-        };
-        let shown = this.read(cx).review.as_ref().map(|(shown, _)| shown.clone());
-        if let Some(shown) = shown.filter(|shown| shown.read(cx).id == screen.read(cx).id) {
-            shown.update(cx, |shown, cx| shown.focus(window, cx));
-            return;
-        }
-        screen.update(cx, crate::ui::review::ReviewScreen::set_pane);
-        this.update(cx, |chat, cx| {
-            let events =
-                cx.subscribe_in(&screen, window, |chat, _, event: &crate::ui::review::ScreenEvent, window, cx| {
-                    chat.review_event(event, window, cx);
-                });
-            screen.update(cx, |screen, cx| screen.focus(window, cx));
-            chat.review = Some((screen, events));
-            cx.notify();
-        });
-    }
-
-    /// The review shown beside the chat, if any.
-    pub fn review(&self) -> Option<&Entity<crate::ui::review::ReviewScreen>> {
-        self.review.as_ref().map(|(screen, _)| screen)
-    }
-
     fn review_event(&mut self, event: &crate::ui::review::ScreenEvent, window: &mut Window, cx: &mut Context<Self>) {
         use crate::ui::review::ScreenEvent;
-        let Some((screen, _)) = self.review.take() else { return };
+        let Some(side::Side::Review { screen, .. }) = self.side.take() else { return };
         let id = screen.read(cx).id;
         let workspace = self.workspace.as_ref().and_then(gpui::WeakEntity::upgrade);
         cx.notify();
@@ -849,13 +824,13 @@ impl Render for ChatView {
 
         // A bot's own thread has no project, so no files beside it (its processes are in its column).
         // A review read beside the chat takes the place of that column.
-        let review = self.review.as_ref().map(|(screen, _)| screen.clone());
-        let split = (review.is_some() || (self.show_panel && self.runner.read(cx).bot.is_none())).then(|| {
+        let side = self.side.is_some().then(|| self.side.as_ref().map(|side| self.render_side(side, cx))).flatten();
+        let split = (side.is_some() || (self.show_panel && self.runner.read(cx).bot.is_none())).then(|| {
             use crate::ui::resize_handle::{Split, workspace_width};
             use ar_store::ui_state::Pane;
 
-            if review.is_some() {
-                Split::panel(Pane::ReviewSide, px(560.), workspace_width(window, cx), window, cx)
+            if side.is_some() {
+                Split::panel(Pane::ChatSide, px(560.), workspace_width(window, cx), window, cx)
             } else {
                 Split::panel(Pane::ChatPanel, px(420.), workspace_width(window, cx), window, cx)
             }
@@ -869,7 +844,7 @@ impl Render for ChatView {
                 .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(body))
                 .when_some(split, |row, split| {
                     let handle = split.handle(window, cx, Some(Self::hide_panel));
-                    if let Some(review) = review {
+                    if let Some(side) = side {
                         return row
                             .child(
                                 div()
@@ -879,7 +854,7 @@ impl Render for ChatView {
                                     .flex()
                                     .border_l_1()
                                     .border_color(border)
-                                    .child(review),
+                                    .child(side),
                             )
                             .child(handle);
                     }

@@ -3,7 +3,8 @@
 mod store;
 
 pub use store::{
-    Applied, DocAction, Op, Written, backlinks, document, folders, keep_plan_document, list, plan_of, version, versions,
+    Applied, DocAction, Op, Written, backlinks, document, folder_path, folders, keep_plan_document, list, plan_of,
+    version, versions,
 };
 pub(crate) use store::{link_plan, new_plan_document, put_plan_version};
 

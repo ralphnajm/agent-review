@@ -203,6 +203,10 @@ pub struct WorkspaceView {
     pub(super) repo_facts: HashMap<PathBuf, super::repos::RepoFacts>,
     /// The document library: its tree in the sidebar and the document open.
     pub(super) documents: Entity<super::documents::Documents>,
+    /// The ticket pages open beside chats, by chat.
+    pub(super) side_pages: HashMap<gpui::EntityId, super::board::SidePage>,
+    /// What a page that isn't there reads and writes.
+    pub(super) no_page: super::board::TaskPage,
     /// Where the agents' tool server reaches the app, while it listens.
     app_socket: Option<(PathBuf, ipc::Listener)>,
     /// What each thread and chat is listened to with, by thread id.
@@ -277,6 +281,22 @@ enum Added {
 impl WorkspaceView {
     /// `detected` are the agents installed, of which the settings say which
     /// the user enabled; `project` is the folder the app was opened on, if any.
+    /// Writes what a document pane has typed in a ticket's plan through the ticket's rules.
+    pub(super) fn watch_doc_pane(
+        pane: &Entity<super::documents::DocPane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.subscribe_in(pane, window, |this, pane, event: &super::documents::DocPaneEvent, _, cx| {
+            let super::documents::DocPaneEvent::WritePlan { task, text } = event;
+            let op = ar_tasks::Op::WritePlan { id: *task, text: text.clone(), request: None, note: None };
+            if this.task_op(op, cx).is_none() {
+                pane.update(cx, super::documents::DocPane::plan_refused);
+            }
+        })
+        .detach();
+    }
+
     pub fn new(
         detected: Vec<DetectedAgent>,
         settings: Settings,
@@ -384,25 +404,23 @@ impl WorkspaceView {
         let hover_cards = HoverCards::install(cx.entity().downgrade(), cx);
         let documents = cx.new(|cx| super::documents::Documents::new(&sidebar, window, cx));
         cx.observe(&documents, |_, _, cx| cx.notify()).detach();
-        cx.subscribe_in(
-            &documents,
-            window,
-            |this, _, event: &super::documents::DocumentsEvent, window, cx| match event {
-                super::documents::DocumentsEvent::OpenTicket(id) => this.select_task(*id, window, cx),
-                super::documents::DocumentsEvent::WritePlan { task, text } => {
-                    let op = ar_tasks::Op::WritePlan { id: *task, text: text.clone(), request: None, note: None };
-                    if this.task_op(op, cx).is_none() {
-                        this.documents.update(cx, super::documents::Documents::plan_refused);
-                    }
-                }
-            },
-        )
+        cx.subscribe_in(&documents, window, |this, _, event: &super::documents::DocumentsEvent, window, cx| {
+            let super::documents::DocumentsEvent::OpenTicket(id) = event;
+            this.select_task(*id, window, cx);
+        })
         .detach();
         let quick_open = cx.new(|cx| super::quick_open::QuickOpen::new(window, cx));
         cx.subscribe_in(&quick_open, window, |this, _, event: &super::quick_open::QuickOpenEvent, window, cx| {
             this.open_found(event, window, cx);
         })
         .detach();
+        let pane = documents.read(cx).pane.clone();
+        Self::watch_doc_pane(&pane, window, cx);
+        // What's typed in a document is saved before the window goes (the app quitting does the same).
+        window.on_window_should_close(cx, |_, cx| {
+            super::documents::flush_all(cx);
+            true
+        });
         let mut this = Self {
             status_bar,
             terminals,
@@ -447,6 +465,8 @@ impl WorkspaceView {
             repo_files: HashMap::new(),
             repo_facts: HashMap::new(),
             documents,
+            side_pages: HashMap::new(),
+            no_page: super::board::TaskPage::default(),
             app_socket: None,
             subscriptions: HashMap::new(),
             project_settings: None,
@@ -1710,10 +1730,11 @@ impl Render for WorkspaceView {
                 }
             }))
             .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
-                let beside = this
-                    .visible_chat()
-                    .and_then(|chat| chat.read(cx).review().cloned())
-                    .is_some_and(|review| review.read(cx).has_focus(window, cx));
+                let beside = this.visible_chat().is_some_and(|chat| {
+                    let chat = chat.read(cx);
+                    chat.typing_beside(window, cx)
+                        || chat.review().is_some_and(|review| review.read(cx).has_focus(window, cx))
+                });
                 if this.review_screen.is_some() || beside || this.reviews_screen_focused(window, cx) {
                     // The global Stop Turn binding matches Escape before the review's key handler.
                     cx.propagate();

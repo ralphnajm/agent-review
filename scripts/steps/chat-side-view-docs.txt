@@ -1,0 +1,69 @@
+# A DOC link and a ticket link in a chat open beside it: the document is typed into and saved as a
+# version, Open full lands in Documents (the ticket's page for a ticket), and Close or Esc go back.
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e00000031-1-0 "Doc links" "" idle "Ready."
+# env: AR_TEST_THREAD=19e00000031-1-0
+item Ready.
+sh python3 scripts/mcp-call.py "Doc links" task_create '{"title":"Check the greeting"}' AH-1
+sh python3 scripts/mcp-call.py "Doc links" folder_create '{"name":"Guides"}' '"id": 1'
+sh python3 scripts/mcp-call.py "Doc links" doc_create '{"title":"Release guide","folder":1,"text":"First draft"}' DOC-1
+click Message Claude Code
+type Look at DOC-1 and AH-1
+key Return
+item OK: Look at DOC-1 and AH-1
+# The card of a document: its title and folder.
+move 588 395
+text Document DOC-1 Release guide
+shot card
+move 800 600
+notext Document DOC-1 Release guide
+# Clicking it opens it beside the chat, which stays.
+click last DOC-1
+text Open full
+text Close document
+text Archive
+text Message Claude Code
+shot beside
+# What's typed is saved once the typing pauses, as one more version.
+click Document
+type More text
+within 9000 sql SELECT count(*) FROM entities WHERE kind = 'doc_version' AND json_extract(body, '$.document') = 'DOC-1' => 2
+sql SELECT json_extract(body, '$.text') LIKE '%More text%' FROM entities WHERE kind = 'doc_version' AND id = 'DOC-1.0000000002' => 1
+# Open full is the Documents screen, with the document's history.
+click Open full
+text Version 2
+notext Close document
+shot full
+# Back in the chat, the ticket opens beside it, in one column.
+click Conversations
+click Doc links
+click last AH-1
+text Close ticket
+text Open full
+text Leave a comment…
+text Add subtask
+shot ticket
+# Open full is the ticket's own page.
+click Open full
+notext Close ticket
+text Leave a comment…
+click Conversations
+click Doc links
+# Close, and Esc, give the chat its width back.
+click last DOC-1
+text Close document
+click Close document
+notext Close document
+text Message Claude Code
+click last AH-1
+text Close ticket
+key Escape
+notext Close ticket
+text Message Claude Code
+# Esc closes a document beside the chat too (once the link's card, which Esc closes first, is gone).
+click last DOC-1
+text Close document
+move 1000 700
+notext Document DOC-1 Release guide
+key Escape
+notext Close document
+text Message Claude Code

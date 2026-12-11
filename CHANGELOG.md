@@ -121,6 +121,7 @@ same on Linux, macOS and Windows.
 - Ticket and review links in a conversation, such as AH-12 or Review CR-3, are links a screen reader can find and follow by their name.
 
 ### Fixed
+- What you type in a document is saved when you quit the app or close its window, even when the typing hadn't paused yet.
 - A resolved review thread whose lines aren't in the diff anymore no longer shows under its file; it stays in the Overview.
 - In a bot's chat, your message shows just what you typed; the updates sent along with it show apart, after it.
 
@@ -135,6 +136,7 @@ same on Linux, macOS and Windows.
 - The Bots and automations tab in Settings and the limit on how many tasks a bot can run at once. The new bot form preselects the first enabled agent and uses that agent’s own model. Manage automations in each bot’s settings.
 
 ### Added
+- `DOC-4` in a chat, a ticket or a review is a link with a hover card (title, folder, archived). In a chat, a ticket or document link opens beside the chat, like a review: the ticket with its page, the document edited in place and saved as versions, each with **Open full** and Close or Escape.
 - **Documents** in the rail, after Repos: the library's folders in the sidebar (make, rename, move by dragging or Move to…, delete empty ones), each document edited in place as rich text and saved as a version when you pause, its history with Restore, Archive and Restore, and the tickets that link it. Agents can rename documents too.
 - Agents can create and organize Markdown documents in a shared library, save and read versions, and link documents to tickets by their DOC keys. Archived documents stay readable and keep their ticket links.
 - A ticket's agent starts with the comments already written on it, under its description (and its approved plan), each with its author and date, so notes and clarifications left before it started aren't missed. When there are many, it gets the newest and is told how many older ones to read. While it works, comments from the bot the ticket is assigned to reach it, as yours do.

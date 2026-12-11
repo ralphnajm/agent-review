@@ -272,7 +272,9 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
             tracing::warn!("Stopped {} {agents} an earlier run left running", reaped.len());
         }
         supervisor::record_in(record);
-        cx.on_app_quit(|_| {
+        cx.on_app_quit(|cx| {
+            // What's typed in a document and not yet saved.
+            documents::flush_all(cx);
             crate::data::recover_running(crate::data::database());
             crate::processes::quit(crate::data::database());
             terminal::quit();

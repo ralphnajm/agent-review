@@ -372,7 +372,7 @@ impl Documents {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let key = doc.id;
-        let selected = self.open == Some(key);
+        let selected = self.open(cx) == Some(key);
         let archived = doc.state == DocState::Archived;
         let view = cx.weak_entity();
         let destinations = self.destinations(|_| true);
@@ -428,7 +428,7 @@ impl Documents {
                         move |_, window, cx| {
                             let _ = rename.update(cx, |this, cx| {
                                 this.open_document(key, cx);
-                                this.start_title(window, cx);
+                                this.pane.update(cx, |pane, cx| pane.start_title(window, cx));
                             });
                         },
                     ))

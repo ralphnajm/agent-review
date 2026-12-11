@@ -1,0 +1,27 @@
+# What's typed in a document is saved when the app quits, though the typing hasn't paused: on the
+# Documents screen, and in a document beside a chat.
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e00000032-1-0 "Quit saves" "" idle "Keep it."
+# env: AR_TEST_THREAD=19e00000032-1-0
+item Keep it.
+sh python3 scripts/mcp-call.py "Quit saves" doc_create '{"title":"Release guide","text":"First draft"}' DOC-1
+click Documents
+within 9000 click DOC-1 Release guide
+click Document
+type Typed on the screen
+restart
+sql SELECT count(*) FROM entities WHERE kind = 'doc_version' AND json_extract(body, '$.document') = 'DOC-1' => 2
+sql SELECT json_extract(body, '$.text') LIKE '%Typed on the screen%' FROM entities WHERE kind = 'doc_version' AND id = 'DOC-1.0000000002' => 1
+# Beside a chat.
+click Conversations
+click Quit saves
+click Message Claude Code
+type See DOC-1
+key Return
+item OK: See DOC-1
+click last DOC-1
+text Close document
+click Document
+type Typed beside the chat
+restart
+sql SELECT count(*) FROM entities WHERE kind = 'doc_version' AND json_extract(body, '$.document') = 'DOC-1' => 3
+sql SELECT json_extract(body, '$.text') LIKE '%Typed beside the chat%' FROM entities WHERE kind = 'doc_version' AND id = 'DOC-1.0000000003' => 1

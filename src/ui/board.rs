@@ -73,33 +73,17 @@ pub struct Board {
     /// The Tasks section's quick filters.
     pub quick: QuickFilters,
     pub filter_menu: Option<Entity<FilterMenu>>,
-    /// The task whose detail is open.
-    pub selected: Option<TaskId>,
+    /// The task page open in the main area.
+    pub page: TaskPage,
     /// Focus follows the selection so card and page shortcuts work after a click.
     focus: Option<FocusHandle>,
-    /// The task page's comment box, for the selected task.
-    pub comment: Option<Entity<gpui_component::input::TextareaState>>,
-    /// The selected task's title or description, while being edited.
-    pub editing: Option<Editing>,
     /// Where the board and the list are scrolled to.
     pub board_scroll: gpui::ScrollHandle,
     pub list_scroll: gpui::ScrollHandle,
-    /// Where the task page is scrolled to.
-    pub page_scroll: gpui::ScrollHandle,
-    /// The box for a new subtask's title, on the task page.
-    pub subtask: Option<Entity<InputState>>,
     /// The property picker open, on the task page or in the new task dialog.
     pub picker: Option<super::task_picker::Picker>,
     /// The new task dialog.
     pub new_task: Option<super::new_task::NewTaskForm>,
-    /// The ticket whose earlier reviews are unfolded, on its page.
-    pub earlier_reviews: Option<TaskId>,
-    /// The `@` picker of the comment box, while a name is typed.
-    pub party_picker: Option<super::mentions::PartyPicker>,
-    /// The ticket whose comment box blocks it on whoever it mentions.
-    pub blocking: Option<TaskId>,
-    /// The Plan on the task page: the version shown, and what's being written.
-    pub plan: super::task_plan::PlanView,
 }
 
 impl Board {
@@ -111,6 +95,68 @@ impl Board {
     /// The handle the Tasks side's shortcuts listen on.
     pub fn focus_handle(&mut self, cx: &mut App) -> &FocusHandle {
         self.focus.get_or_insert_with(|| cx.focus_handle())
+    }
+}
+
+/// One ticket page's state: the one in the main area, or one beside a chat.
+#[derive(Default)]
+pub struct TaskPage {
+    /// The task whose detail is open.
+    pub selected: Option<TaskId>,
+    /// The task page's comment box, for the selected task.
+    pub comment: Option<Entity<gpui_component::input::TextareaState>>,
+    /// The selected task's title or description, while being edited.
+    pub editing: Option<Editing>,
+    /// Where the task page is scrolled to.
+    pub page_scroll: gpui::ScrollHandle,
+    /// The box for a new subtask's title, on the task page.
+    pub subtask: Option<Entity<InputState>>,
+    /// The ticket whose earlier reviews are unfolded, on its page.
+    pub earlier_reviews: Option<TaskId>,
+    /// The `@` picker of the comment box, while a name is typed.
+    pub party_picker: Option<super::mentions::PartyPicker>,
+    /// The ticket whose comment box blocks it on whoever it mentions.
+    pub blocking: Option<TaskId>,
+    /// The Plan on the task page: the version shown, and what's being written.
+    pub plan: super::task_plan::PlanView,
+}
+
+/// Where a ticket page is: the main area's, or the side view of the chat with this id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PageHost {
+    Board,
+    Side(gpui::EntityId),
+}
+
+/// A ticket page beside a chat.
+pub struct SidePage {
+    pub chat: gpui::WeakEntity<super::chat::ChatView>,
+    pub page: TaskPage,
+}
+
+impl WorkspaceView {
+    /// The state of the ticket page at `host`.
+    pub(super) fn page(&self, host: PageHost) -> &TaskPage {
+        match host {
+            PageHost::Board => &self.board.page,
+            PageHost::Side(chat) => self.side_pages.get(&chat).map_or(&self.no_page, |side| &side.page),
+        }
+    }
+
+    /// The state of the ticket page at `host`, to change.
+    pub(super) fn page_mut(&mut self, host: PageHost) -> &mut TaskPage {
+        match host {
+            PageHost::Side(chat) if self.side_pages.contains_key(&chat) => {
+                self.side_pages.get_mut(&chat).map(|side| &mut side.page).unwrap_or(&mut self.no_page)
+            }
+            PageHost::Board => &mut self.board.page,
+            PageHost::Side(_) => &mut self.no_page,
+        }
+    }
+
+    /// Every ticket page there is: the main area's and those beside chats.
+    pub(super) fn pages(&self) -> impl Iterator<Item = &TaskPage> {
+        std::iter::once(&self.board.page).chain(self.side_pages.values().map(|side| &side.page))
     }
 }
 
@@ -455,13 +501,13 @@ impl WorkspaceView {
         if self.board.scope != scope {
             self.set_scope(scope);
         }
-        if self.board.selected != Some(id) || (!deleted && self.board.comment.is_none()) {
-            self.board.editing = None;
-            self.board.subtask = None;
+        if self.board.page.selected != Some(id) || (!deleted && self.board.page.comment.is_none()) {
+            self.board.page.editing = None;
+            self.board.page.subtask = None;
             self.board.picker = None;
-            self.board.comment = (!deleted).then(|| Self::comment_box(id, window, cx));
+            self.board.page.comment = (!deleted).then(|| Self::comment_box(PageHost::Board, id, window, cx));
         }
-        self.board.selected = Some(id);
+        self.board.page.selected = Some(id);
         self.focus_board(window, cx);
         self.save_settings();
         cx.notify();
@@ -575,7 +621,7 @@ impl WorkspaceView {
         }
         self.show_rail(Rail::Tasks, cx);
         self.board.layout = Layout::List;
-        self.board.selected = None;
+        self.board.page.selected = None;
         let mut board = FilterSet::default();
         board.toggle("assignee", "me");
         board.toggle("assignee", "agents");
@@ -968,9 +1014,9 @@ impl WorkspaceView {
         // A task's page, or the new task dialog expanded, takes the board's place.
         let page = self
             .render_new_task_page(cx)
-            .or_else(|| self.task_page_open().and_then(|id| self.render_task_page(id, window, cx)));
+            .or_else(|| self.task_page_open().and_then(|id| self.render_task_page(PageHost::Board, id, window, cx)));
         let chips = if deleted || page.is_some() { None } else { self.render_filter_chips(cx) };
-        let selected_is_shown = page.is_none() && tasks.iter().any(|task| self.board.selected == Some(task.id));
+        let selected_is_shown = page.is_none() && tasks.iter().any(|task| self.board.page.selected == Some(task.id));
         let body = match (page, self.board.layout) {
             // The tasks from before aren't in: say why rather than show none.
             _ if self.tasks.import_problem().is_some() => self.render_tasks_unimported(cx),
@@ -992,7 +1038,7 @@ impl WorkspaceView {
                 }
                 let key = event.keystroke.key.as_str();
                 let handled = match key {
-                    "delete" if this.board.scope != Scope::Deleted => this.board.selected.is_some_and(|id| {
+                    "delete" if this.board.scope != Scope::Deleted => this.board.page.selected.is_some_and(|id| {
                         this.confirm_task_delete(id, false, window, cx);
                         true
                     }),
@@ -1213,7 +1259,7 @@ impl WorkspaceView {
     fn render_card(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = task.id;
-        let selected = self.board.selected == Some(id);
+        let selected = self.board.page.selected == Some(id);
         let (done, total) = self.tasks.tasks().progress(id);
         let running = task
             .threads
@@ -1351,7 +1397,7 @@ impl WorkspaceView {
     fn render_list_row(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = task.id;
-        let selected = self.board.selected == Some(id);
+        let selected = self.board.page.selected == Some(id);
         let review = self.tasks.tasks().open_review_of(id).cloned();
         h_flex()
             .id(SharedString::from(format!("row-{id}")))
@@ -1528,4 +1574,17 @@ pub(super) fn keep_comment(id: TaskId, text: &str) {
             state.board_drafts.comments.insert(id.0, text.to_owned());
         }
     });
+}
+
+impl WorkspaceView {
+    /// The host of the page showing ticket `id`: the main area's, else the first beside a chat.
+    pub(super) fn host_showing(&self, id: TaskId) -> PageHost {
+        if self.board.page.selected == Some(id) {
+            return PageHost::Board;
+        }
+        self.side_pages
+            .iter()
+            .find(|(_, side)| side.page.selected == Some(id))
+            .map_or(PageHost::Board, |(chat, _)| PageHost::Side(*chat))
+    }
 }
