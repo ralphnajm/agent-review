@@ -164,9 +164,9 @@ fn repo_guidance(role: ToolRole) -> String {
 /// ([`ar_tasks::widgets`]), with one short example.
 const CARDS_GUIDANCE: &str = r#"## Cards in your messages
 To show tickets and reviews as cards the user can act on (a status, say), put a fenced block with the language agent-hub-cards in your message, holding JSON. The app reads each ticket's title and status and each review's state live: give only what it doesn't know, such as facts (a label and a value, such as a preview's URL; one without a value is left out) and a note, and up to 3 actions an item.
-An action's "do" is open (its ticket or review, or a "url" or "thread"), start or continue (a ticket), approve or request_changes (a review), or reply (a "message" the user sends you by clicking it). Actions on an item act on its ticket or review.
+An action's "do" is open (its ticket or review, or a "url" or "thread"), start or continue (a ticket), or reply (a "message" the user sends you by clicking it). Actions on an item act on its ticket or review.
 ```agent-hub-cards
-{"kind": "work-items", "items": [{"ticket": "AH-154", "review": "CR-12", "facts": [{"label": "Preview", "value": "https://ah-154.example.com"}], "actions": [{"do": "approve"}]}, {"ticket": "AH-160", "note": "not deployed", "actions": [{"do": "start"}]}], "actions": [{"do": "reply", "label": "Start the rest", "message": "Start AH-157 and AH-159"}]}
+{"kind": "work-items", "items": [{"ticket": "AH-154", "review": "CR-12", "facts": [{"label": "Preview", "value": "https://ah-154.example.com"}], "actions": [{"do": "open"}]}, {"ticket": "AH-160", "note": "not deployed", "actions": [{"do": "start"}]}], "actions": [{"do": "reply", "label": "Start the rest", "message": "Start AH-157 and AH-159"}]}
 ```"#;
 
 /// What the app adds to every session's system prompt: context only (where

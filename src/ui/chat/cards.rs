@@ -16,7 +16,6 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::dialog::{Confirm, DialogFooter};
 use gpui_component::notification::Notification;
 use gpui_component::text::{MarkdownNode, MarkdownParseContext, MarkdownPlugin, TextView};
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
@@ -28,7 +27,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::delivery::Origin;
 use ar_agents::transcript::Item;
-use ar_tasks::model::{Status, Verdict};
+use ar_tasks::model::Status;
 use ar_tasks::widgets::{
     self, Action, ActionKind, ActionState, Block, Fact, LANGUAGE, Open, Widget, WorkItem, WorkItems,
 };
@@ -429,8 +428,7 @@ impl Cards<'_> {
                     ActionKind::Open(Open::Url(_)) => Some(IconName::ExternalLink),
                     ActionKind::Reply(_) => Some(IconName::CornerDownRight),
                     ActionKind::Start(_) | ActionKind::Continue(_) => Some(IconName::Play),
-                    ActionKind::Approve(_) => Some(IconName::Check),
-                    _ => None,
+                    ActionKind::Open(_) => None,
                 };
                 let message: Arc<str> = self.message.into();
                 Button::new(self.element_id("action", number))
@@ -440,7 +438,7 @@ impl Cards<'_> {
                     .small()
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
-                        take(&view, &message, &action, window, cx);
+                        carry_out(&view, &message, &action, window, cx);
                     })
                     .into_any_element()
             }
@@ -471,9 +469,8 @@ fn done_word(kind: &ActionKind) -> &'static str {
     match kind {
         ActionKind::Start(_) => "Started",
         ActionKind::Continue(_) => "Continued",
-        ActionKind::Approve(_) => "Approved",
         ActionKind::Reply(_) => "Sent",
-        ActionKind::Open(_) | ActionKind::RequestChanges(_) => "Opened",
+        ActionKind::Open(_) => "Opened",
     }
 }
 
@@ -514,69 +511,12 @@ fn open(view: &Entity<ChatView>, target: &Open, window: &mut Window, cx: &mut Ap
     }
 }
 
-/// Takes `action` from the agent's message `message` as the operator: asking
-/// first when it can't be taken back.
-fn take(view: &Entity<ChatView>, message: &Arc<str>, action: &Action, window: &mut Window, cx: &mut App) {
-    if action.kind.asks_first() {
-        confirm(view, message, action, window, cx);
-    } else {
-        carry_out(view, message, action, window, cx);
-    }
-}
-
-fn confirm(view: &Entity<ChatView>, message: &Arc<str>, action: &Action, window: &mut Window, cx: &mut App) {
-    let Some(workspace) = view.read(cx).workspace.as_ref().and_then(gpui::WeakEntity::upgrade) else { return };
-    let tasks = workspace.read(cx).tasks.tasks();
-    let (title, text) = match &action.kind {
-        ActionKind::Approve(of) => match of.review(tasks) {
-            Some(review) => (format!("Approve {}?", review.id), review.title.clone()),
-            None => return,
-        },
-        _ => (format!("{}?", action.label), String::new()),
-    };
-    let (view, message, action) = (view.clone(), message.clone(), action.clone());
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let (view, message, action) = (view.clone(), message.clone(), action.clone());
-        dialog
-            .title(SharedString::from(title.clone()))
-            .centered()
-            .close_button(false)
-            .on_ok(move |_, window, cx| {
-                carry_out(&view, &message, &action, window, cx);
-                true
-            })
-            .child(
-                div()
-                    .id("card-action-message")
-                    .role(gpui::Role::Label)
-                    .aria_value(SharedString::from(text.clone()))
-                    .text(Text::Sm, cx)
-                    .child(SharedString::from(text.clone())),
-            )
-            .footer(
-                DialogFooter::new()
-                    .child(
-                        Button::new("cancel-card-action")
-                            .label("Cancel")
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(Button::new("confirm-card-action").label("Approve").primary().on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
-                    })),
-            )
-    });
-}
-
 /// Does what `action` says, through the same paths as the rest of the app.
 fn carry_out(view: &Entity<ChatView>, message: &str, action: &Action, window: &mut Window, cx: &mut App) {
     let Some(workspace) = view.read(cx).workspace.as_ref().and_then(gpui::WeakEntity::upgrade) else { return };
     let result: Result<(), String> = match &action.kind {
         ActionKind::Open(target) => {
             open(view, target, window, cx);
-            Ok(())
-        }
-        ActionKind::RequestChanges(of) => {
-            open(view, &Open::Review(*of), window, cx);
             Ok(())
         }
         ActionKind::Start(id) => workspace.update(cx, |workspace, cx| {
@@ -592,17 +532,6 @@ fn carry_out(view: &Entity<ChatView>, message: &str, action: &Action, window: &m
                 workspace.apply_task(&Role::Operator, op, cx).map(drop).map_err(|err| err.to_string())
             }
         }),
-        ActionKind::Approve(of) => {
-            let id = of.review(workspace.read(cx).tasks.tasks()).map(|review| review.id);
-            match id {
-                Some(id) => {
-                    let reviews = view.read(cx).runner.read(cx).reviews.clone();
-                    reviews.update(cx, |reviews, cx| reviews.answer(id, Verdict::Approved, cx));
-                    Ok(())
-                }
-                None => Err("That review isn't there anymore".to_owned()),
-            }
-        }
         ActionKind::Reply(text) => {
             let text = text.clone();
             view.update(cx, |chat, cx| {

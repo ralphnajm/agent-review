@@ -17,6 +17,7 @@ same on Linux, macOS and Windows.
 - A Reviews screen in the rail lists every review, those waiting on you on top, then those waiting on others, then the ones done, with a repo filter and a search; the review opens beside the list, J/K and Enter move through it, and Ctrl+Shift+R jumps to the next one waiting on you.
 
 ### Changed
+- Cards in chat no longer offer Approve or Request changes; open the review to answer it.
 - The tools agents and bots use name a repo's folder `repo` instead of `project` (`task_list`, `task_create`, `task_update`, `review_list` and an automation's task). A `project` that is a folder still works for one release; your tickets, reviews, filters and settings move over on their own.
 - A ticket's plan is now a document in the Plans folder, linked to the ticket as its Implementation plan: its versions are the document's history, editing the document writes a new version of the plan (approved or proposed as before), and existing plans move over with every version.
 - While a tool call runs, its row alone says "Running": the line under the conversation no longer repeats it (its space stays, so nothing moves between calls). The work's heading, its calls and a subagent's tool count share one text size, and a subagent with no calls yet no longer shows "0 tools".

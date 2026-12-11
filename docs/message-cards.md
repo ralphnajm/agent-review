@@ -22,7 +22,7 @@ Following [Local first](architecture.md#local-first):
   naming a ticket but no review shows the ticket's review. A ticket or review that isn't there
   shows the agent's title, muted.
 - **Actions are local operations or messages**, never calls to a provider: the same operations
-  as the app's own buttons (moving a ticket into development, answering a review, sending a
+  as the app's own buttons (moving a ticket into development, sending a
   message as the operator).
 
 ## Format
@@ -34,7 +34,7 @@ Following [Local first](architecture.md#local-first):
   "items": [
     {"ticket": "AH-154", "review": "CR-12",
      "facts": [{"label": "Preview", "value": "https://t154.example.com"}],
-     "actions": [{"do": "approve"}, {"do": "open", "url": "https://t154.example.com", "label": "Try it"}]},
+     "actions": [{"do": "open", "url": "https://t154.example.com", "label": "Try it"}]},
     {"ticket": "AH-160", "facts": [{"label": "Env", "value": "vault"}], "note": "not deployed",
      "actions": [{"do": "start"}]}
   ],
@@ -61,15 +61,16 @@ item's ticket or review unless it names its own (`ticket`, `review`). `label` is
 | `open` | `url` (http or https), `thread`, `review` or `ticket` | opens it | no |
 | `start` | a ticket | moves it into development, which starts its agent | no |
 | `continue` | a ticket | has its agent go on in the thread working on it (or starts it) | no |
-| `approve` | a review (or a ticket's) | approves it, as the review screen's Approve | yes |
-| `request_changes` | a review (or a ticket's) | opens the review to say what to change | no |
 | `reply` | `message` | sends the message to the agent as the operator | no |
 
-An action that changed something shows as done ("Started", "Approved", "Sent") once clicked.
+An action that changed something shows as done ("Started", "Continued", "Sent") once clicked.
 Where the store or the conversation says so, it shows done without being clicked, also after a
-restart: a ticket that started, an approved review, a reply the operator already sent after
+restart: a ticket that started, a reply the operator already sent after
 the message. An action that can't be taken (the ticket is gone, the review is closed) is
 disabled, saying why.
+
+There are no verdict actions: a review is answered on its own screen, and a card's review chip opens
+it. Saved messages that still hold `approve` or `request_changes` render without them.
 
 ## Where cards don't show
 

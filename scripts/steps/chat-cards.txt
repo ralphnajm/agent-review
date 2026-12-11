@@ -1,6 +1,6 @@
 # Cards in an agent's message: a work-item list whose tickets and review
-# read where they stand from the tasks, live; a hover card on an id; Approve
-# asks first; and a reply action sends its message as the user.
+# read where they stand from the tasks, live; a hover card on an id; no
+# Approve or Request changes; and a reply action sends its message as the user.
 # The operator's name comes from git, which the fixture's repo doesn't set.
 # setup: git -C "$PROJECT" config user.name "Alex Morgan" && git -C "$PROJECT" config user.email alex@example.com && printf 'fn main() { println!("changed"); }\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT" && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000d-1-0 "Where things stand" "" idle "$(cat "$ROOT/scripts/steps/chat-cards.md")"
 # env: AR_TEST_THREAD=19e0000000d-1-0
@@ -26,13 +26,9 @@ text Ticket AH-2 Greet by name · To do
 shot hover
 move 1000 720
 notext Ticket AH-2 Greet by name · To do
-# Approve can't be taken back, so it asks first; Cancel leaves the review as it was.
-click 1068 294
-text Approve CR-1?
-shot approve
-key Escape
-notext Approve CR-1?
-text Work item AH-1 Check the greeting · In review · Review CR-1 Waiting on you
+# A review's card offers no verdict: it's answered on its own screen.
+notext Approve
+notext Request changes
 # A reply sends its message to the agent as the user, and the card says it's sent.
 click 1117 561
 item OK: Start AH-2, AH-3 and AH-5

@@ -109,9 +109,6 @@ pub enum ActionKind {
     Start(TaskId),
     /// Has a ticket's agent go on in the thread that works on it, or starts it.
     Continue(TaskId),
-    Approve(ReviewOf),
-    /// Opens the review to say what to change.
-    RequestChanges(ReviewOf),
     /// Sends this message to the agent as the operator.
     Reply(String),
 }
@@ -156,18 +153,12 @@ pub enum ActionState {
 impl ActionKind {
     /// Whether it changes something, rather than only showing it.
     pub fn changes(&self) -> bool {
-        !matches!(self, Self::Open(_) | Self::RequestChanges(_))
-    }
-
-    /// Whether it can't be taken back once done, so it asks first.
-    pub fn asks_first(&self) -> bool {
-        matches!(self, Self::Approve(_))
+        !matches!(self, Self::Open(_))
     }
 
     /// Where it stands with the tasks as they are now. A reply's is the
     /// conversation's to say, so it's always ready here.
     pub fn state(&self, tasks: &Tasks) -> ActionState {
-        let open_review = |of: &ReviewOf| of.review(tasks).filter(|review| review.state().is_open());
         match self {
             Self::Open(Open::Ticket(id)) if tasks.get(*id).is_none() => ActionState::Unavailable("Not there"),
             Self::Open(Open::Review(of)) if of.review(tasks).is_none() => ActionState::Unavailable("Not there"),
@@ -183,26 +174,6 @@ impl ActionKind {
                 Some(task) if !task.status.is_open() => ActionState::Unavailable(task.status.label()),
                 Some(_) => ActionState::Ready,
             },
-            Self::Approve(of) => match of.review(tasks) {
-                None => ActionState::Unavailable("No review"),
-                Some(review) if review.state() == crate::model::ReviewState::Approved => ActionState::Done("Approved"),
-                Some(review) if review.request.merged.is_some() => ActionState::Done("Merged"),
-                Some(_) if open_review(of).is_none() => ActionState::Unavailable("Review closed"),
-                // Not before what it shows is pinned: until then there's no telling what approving merges.
-                Some(review) if review.request.pin_error().is_some() => {
-                    ActionState::Unavailable("Couldn't pin the diff")
-                }
-                Some(review) if review.request.unpinned() => ActionState::Unavailable("Pinning the diff…"),
-                Some(_) => ActionState::Ready,
-            },
-            Self::RequestChanges(of) => match of.review(tasks) {
-                None => ActionState::Unavailable("No review"),
-                Some(review) if review.state() == crate::model::ReviewState::ChangesRequested => {
-                    ActionState::Done("Changes requested")
-                }
-                Some(_) if open_review(of).is_none() => ActionState::Unavailable("Review closed"),
-                Some(_) => ActionState::Ready,
-            },
         }
     }
 
@@ -215,8 +186,6 @@ impl ActionKind {
             Self::Open(Open::Url(url)) => format!("open:{url}"),
             Self::Start(id) => format!("start:{id}"),
             Self::Continue(id) => format!("continue:{id}"),
-            Self::Approve(of) => format!("approve:{}", review_key(*of)),
-            Self::RequestChanges(of) => format!("request_changes:{}", review_key(*of)),
             Self::Reply(message) => format!("reply:{message}"),
         }
     }
@@ -418,7 +387,12 @@ fn work_items(value: Value) -> Result<WorkItems, String> {
         .enumerate()
         .map(|(number, item)| work_item(item).map_err(|err| format!("Item {}: {err}", number + 1)))
         .collect::<Result<Vec<_>, _>>()?;
-    let actions = raw.actions.into_iter().map(|action| action_of(action, None, None)).collect::<Result<_, _>>()?;
+    let actions = raw
+        .actions
+        .into_iter()
+        .map(|action| action_of(action, None, None))
+        .filter_map(Result::transpose)
+        .collect::<Result<_, _>>()?;
     Ok(WorkItems { title: text(raw.title), items, actions, fallback: text(raw.fallback) })
 }
 
@@ -443,23 +417,17 @@ fn work_item(raw: RawItem) -> Result<WorkItem, String> {
         .into_iter()
         .take(MOST_ACTIONS)
         .map(|action| action_of(action, ticket, review))
+        .filter_map(Result::transpose)
         .collect::<Result<_, _>>()?;
     Ok(WorkItem { ticket, review, title, facts, note: text(raw.note), actions })
 }
 
 /// An action, on the item's ticket or review unless it names its own.
-fn action_of(raw: RawAction, ticket: Option<TaskId>, review: Option<ReviewRef>) -> Result<Action, String> {
+fn action_of(raw: RawAction, ticket: Option<TaskId>, review: Option<ReviewRef>) -> Result<Option<Action>, String> {
     let own_ticket = raw.ticket.as_deref().map(ticket_id).transpose()?;
     let own_review = raw.review.as_deref().map(review_name).transpose()?;
     let ticket_of = |what: &str| own_ticket.or(ticket).ok_or_else(|| format!("{what} needs a ticket"));
-    let review_of = |what: &str| {
-        own_review
-            .map(ReviewOf::Named)
-            .or_else(|| own_ticket.map(ReviewOf::Ticket))
-            .or_else(|| review.map(ReviewOf::Named))
-            .or_else(|| ticket.map(ReviewOf::Ticket))
-            .ok_or_else(|| format!("{what} needs a review"))
-    };
+
     let kind = match raw.action.trim() {
         "open" => {
             if let Some(url) = text(raw.url) {
@@ -481,22 +449,20 @@ fn action_of(raw: RawAction, ticket: Option<TaskId>, review: Option<ReviewRef>) 
         }
         "start" => ActionKind::Start(ticket_of("start")?),
         "continue" => ActionKind::Continue(ticket_of("continue")?),
-        "approve" => ActionKind::Approve(review_of("approve")?),
-        "request_changes" | "request-changes" => ActionKind::RequestChanges(review_of("request_changes")?),
+        // Saved messages may still hold these; a review is answered on its own screen.
+        "approve" | "request_changes" | "request-changes" => return Ok(None),
         "reply" => ActionKind::Reply(text(raw.message).ok_or("reply needs a message")?),
         other => {
-            return Err(format!("{other} isn't an action (open, start, continue, approve, request_changes or reply)"));
+            return Err(format!("{other} isn't an action (open, start, continue or reply)"));
         }
     };
     let label = text(raw.label).unwrap_or_else(|| match &kind {
         ActionKind::Open(_) => "Open".to_owned(),
         ActionKind::Start(_) => "Start".to_owned(),
         ActionKind::Continue(_) => "Continue".to_owned(),
-        ActionKind::Approve(_) => "Approve".to_owned(),
-        ActionKind::RequestChanges(_) => "Request changes".to_owned(),
         ActionKind::Reply(message) => message.clone(),
     });
-    Ok(Action { label, kind })
+    Ok(Some(Action { label, kind }))
 }
 
 fn ticket_id(text: &str) -> Result<TaskId, String> {
@@ -617,21 +583,17 @@ mod tests {
         assert_eq!(first.review, Some(ReviewRef::Id(crate::ReviewId(12))));
         assert_eq!(first.facts[0].link(), Some("https://t1.example.com"));
         // An item's actions are on its ticket and review unless they name their own.
-        assert_eq!(first.actions[0].kind, ActionKind::Approve(ReviewOf::Named(ReviewRef::Id(crate::ReviewId(12)))));
-        assert_eq!(first.actions[0].label, "Approve");
-        assert_eq!(first.actions[1].kind, ActionKind::Open(Open::Url("https://t1.example.com".into())));
+        // The saved approve is dropped quietly, leaving the rest of the card.
+        assert_eq!(first.actions.len(), 1);
+        assert_eq!(first.actions[0].kind, ActionKind::Open(Open::Url("https://t1.example.com".into())));
         let second = &list.items[1];
         // A fact with nothing to say (a dash) is left out.
         assert_eq!(second.facts, vec![Fact { label: "Env".into(), value: "vault".into() }]);
         assert_eq!(second.note.as_deref(), Some("not deployed"));
-        // Three actions at most.
+        // Three actions at most, a dropped verdict among them.
         assert_eq!(
             second.actions.iter().map(|action| action.kind.clone()).collect::<Vec<_>>(),
-            vec![
-                ActionKind::Start(TaskId(2)),
-                ActionKind::Continue(TaskId(2)),
-                ActionKind::RequestChanges(ReviewOf::Ticket(TaskId(2)))
-            ]
+            vec![ActionKind::Start(TaskId(2)), ActionKind::Continue(TaskId(2))]
         );
         assert_eq!(list.items[2].title.as_deref(), Some("Nightly report"));
         assert_eq!(list.actions[0].kind, ActionKind::Reply("Start t160, t157 and t159".into()));
@@ -666,10 +628,13 @@ mod tests {
             malformed(r#"{"kind": "work-items", "items": [{"title": "x"}], "actions": [{"do": "reply"}]}"#)
                 .contains("needs a message")
         );
-        assert!(
-            malformed(r#"{"kind": "work-items", "items": [{"title": "x", "actions": [{"do": "approve"}]}]}"#)
-                .contains("needs a review")
-        );
+        // Verdicts were once actions: old messages drop them rather than fail.
+        for old in ["approve", "request_changes", "request-changes"] {
+            let body =
+                format!(r#"{{"kind": "work-items", "items": [{{"title": "x", "actions": [{{"do": "{old}"}}]}}]}}"#);
+            let list = list(parse(&body));
+            assert!(list.items[0].actions.is_empty(), "{old}");
+        }
     }
 
     #[test]
@@ -745,55 +710,16 @@ mod tests {
         let id = ticket(&mut tasks, "Fix login");
         let start = ActionKind::Start(id);
         assert_eq!(start.state(&tasks), ActionState::Ready);
-        assert!(start.changes() && !start.asks_first());
+        assert!(start.changes());
         let thread = ThreadRef { repo: PathBuf::from("/work/app"), id: "a".into() };
         tasks.apply(&Role::Operator, Op::Start { id, thread }, 2).unwrap();
         // Started since, by anyone: it says so.
         assert_eq!(start.state(&tasks), ActionState::Done("Started"));
         assert_eq!(ActionKind::Continue(id).state(&tasks), ActionState::Ready);
         assert_eq!(ActionKind::Start(TaskId(9)).state(&tasks), ActionState::Unavailable("Not there"));
-        let approve = ActionKind::Approve(ReviewOf::Ticket(id));
-        assert_eq!(approve.state(&tasks), ActionState::Unavailable("No review"));
-        assert!(approve.asks_first());
         assert!(!ActionKind::Open(Open::Ticket(id)).changes());
         assert_eq!(ActionKind::Open(Open::Ticket(id)).state(&tasks), ActionState::Ready);
         tasks.apply(&Role::Operator, Op::SetStatus { id, status: Status::Done, comment: None }, 3).unwrap();
         assert_eq!(ActionKind::Continue(id).state(&tasks), ActionState::Unavailable("Done"));
-    }
-
-    #[test]
-    fn approve_waits_for_the_pin() {
-        let mut tasks = Tasks::default();
-        let id = ticket(&mut tasks, "Fix login");
-        let thread = ThreadRef { repo: PathBuf::from("/work/app"), id: "a".into() };
-        tasks.apply(&Role::Operator, Op::Start { id, thread: thread.clone() }, 2).unwrap();
-        let ask = |tasks: &mut Tasks| {
-            let pin = crate::review_git::PinAsk {
-                folder: thread.repo.clone(),
-                target: Some("main".into()),
-                threads: 0,
-                ask: 0,
-            };
-            let review = crate::NewReview { title: "Fix login".into(), pin: Some(pin), ..crate::NewReview::default() };
-            let op = Op::RequestReview { review, texts: crate::review_threads::Texts::new() };
-            tasks.apply(&Role::Agent { thread: thread.clone() }, op, 3).unwrap().review.unwrap()
-        };
-        let review = ask(&mut tasks);
-        let approve = ActionKind::Approve(ReviewOf::Ticket(id));
-        assert_eq!(approve.state(&tasks), ActionState::Unavailable("Pinning the diff…"));
-        let failed = Op::ReviewPinFailed { id: review, ask: 1, error: "No branch named main".into() };
-        tasks.apply(&Role::App, failed, 4).unwrap();
-        assert_eq!(approve.state(&tasks), ActionState::Unavailable("Couldn't pin the diff"));
-        ask(&mut tasks);
-        let snapshot = crate::model::ReviewSnapshot {
-            branch: Some("work".into()),
-            base_branch: Some("main".into()),
-            ..crate::model::ReviewSnapshot::default()
-        };
-        let version = crate::model::ReviewVersion { target_tip: "t".into(), merge_base: "b".into(), head: "h".into() };
-        let texts = crate::review_threads::Texts::new();
-        let pinned = Op::ReviewPinned { id: review, ask: 2, snapshot, version, texts, threads: 0 };
-        tasks.apply(&Role::App, pinned, 5).unwrap();
-        assert_eq!(approve.state(&tasks), ActionState::Ready);
     }
 }
