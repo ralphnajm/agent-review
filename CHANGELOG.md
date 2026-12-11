@@ -106,6 +106,8 @@ same on Linux, macOS and Windows.
 - An agent's thoughts and tool calls fold into **Worked** rows, such as "Worked for 40s · 3 tools", one for each stretch of work between the things it says to you. Everything the agent says stays in the conversation, between the rows and as its reply after the last, close enough to them that a turn reads as one block. Click a row to see its steps in order, and again to fold them; rows you open stay open when you come back to the thread or restart. While the agent works, the last row says "Working… · 3 tools" with its latest step under it, and it folds once the agent says something or the turn ends. Thoughts without tool calls show as their own "Thought for 3s" line. Questions, permission requests and review cards still show on their own.
 - Ticket and review links in a conversation, such as AH-12 or Review CR-3, are links a screen reader can find and follow by their name.
 
+### Fixed
+- In a bot's chat, your message shows just what you typed; the updates sent along with it show apart, after it.
 
 ### Removed
 - Removed **Any agent**, the usage-based agent choice at ticket startup and its wait comments and cooldown. Tickets saved with **Any agent** use the default assignment.

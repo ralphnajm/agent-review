@@ -124,8 +124,7 @@ impl ChatView {
         if self.thread(cx).is_done() || !self.box_is_empty(cx) {
             return;
         }
-        let items = &self.transcript(cx).items;
-        let Some(index) = items.iter().rposition(|item| matches!(item, Item::User { .. })) else { return };
+        let Some(index) = self.transcript(cx).last_message_index() else { return };
         // Taken back from the agent's conversation too, when it can go back to before it.
         let message = if let Some(message) = self.runner.update(cx, |runner, cx| runner.rewind(index, cx)) {
             message

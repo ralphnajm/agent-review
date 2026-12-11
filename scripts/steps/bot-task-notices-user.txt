@@ -1,0 +1,44 @@
+# A message to a bot sent while updates wait shows as exactly what the user
+# typed, with the updates apart after it: on a new turn (the bot idle) and
+# steered into a running one, and after a restart. The agent gets both in one prompt.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click 25 65
+text Start a chat
+click Watcher
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
+text Message Claude Code
+click 835 444
+type hello watcher
+key Return
+item OK: hello watcher
+entity thread "title=hello watcher" state=idle
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Check the index\", \"purpose\": \"Work slowly.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
+entity thread "title=Task AH-1: Check the index" state=running
+sh python3 scripts/mcp-call.py "Task AH-1: Check the index" task_comment '{"text": "The index is ready to inspect"}'
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' AND json_extract(body, '$.notices') IS NOT NULL => 1
+# Idle: the message starts a turn that takes the update along.
+click 835 795
+type hello
+key Return
+within 20 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'agent' AND json_extract(body, '$.text') LIKE 'OK: hello%The index is ready to inspect%' => 1
+sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') = 'hello' => 1
+sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') LIKE '%Updates%' AND json_extract(body, '$.origin') IS NOT 'task' => 0
+sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE 'Updates%The index is ready to inspect%' => 1
+# Busy: a message steered into a running turn, with a second update waiting.
+click 835 795
+type keep busy please
+key Return
+item sleep 20
+sh python3 scripts/mcp-call.py "Task AH-1: Check the index" task_comment '{"text": "The index is now rebuilt"}'
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' AND json_extract(body, '$.notices') IS NOT NULL => 1
+click 835 795
+type steered hello
+key Return
+within 40 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'agent' AND json_extract(body, '$.text') LIKE '%Noted:%steered hello%The index is now rebuilt%' => 1
+sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') = 'steered hello' => 1
+sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE 'Updates%The index is now rebuilt%' => 1
+sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') LIKE '%Updates%' AND json_extract(body, '$.origin') IS NOT 'task' => 0
+restart
+sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') IN ('hello', 'steered hello') => 2
+sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') LIKE '%Updates%' AND json_extract(body, '$.origin') IS NOT 'task' => 0

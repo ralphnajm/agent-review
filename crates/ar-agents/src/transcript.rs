@@ -372,6 +372,15 @@ impl Transcript {
         Some(rewind)
     }
 
+    /// The last message of the user's own, which updates sent with it
+    /// (shown as an item right after it) don't take the place of.
+    pub fn last_message_index(&self) -> Option<usize> {
+        use crate::delivery::Origin;
+        let last = self.items.iter().rposition(|item| matches!(item, Item::User { .. }))?;
+        let own = |index: usize| matches!(self.items.get(index), Some(Item::User { origin: Origin::User, .. }));
+        Some(if !own(last) && last > 0 && own(last - 1) { last - 1 } else { last })
+    }
+
     pub fn push_user(
         &mut self,
         text: String,
@@ -1155,6 +1164,24 @@ mod tests {
                 Item::Agent { text: "Again".into(), at: Some(replied(2)) }
             ]
         );
+    }
+
+    #[test]
+    fn the_last_message_is_the_users_even_with_updates_sent_along() {
+        use crate::delivery::Origin;
+        let mut chat = Transcript::default();
+        assert_eq!(chat.last_message_index(), None);
+        chat.push_user("hello".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
+        assert_eq!(chat.last_message_index(), Some(0));
+        chat.push_steered("Updates".into(), Vec::new(), Vec::new(), Origin::Task, Vec::new());
+        assert_eq!(chat.last_message_index(), Some(0));
+        // Updates that came after the agent replied are not part of the message.
+        chat.apply(Event::TextStarted);
+        chat.apply(Event::TextDelta("Hi".into()));
+        chat.push_steered("Updates".into(), Vec::new(), Vec::new(), Origin::Task, Vec::new());
+        assert_eq!(chat.last_message_index(), Some(3));
+        chat.push_user("again".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
+        assert_eq!(chat.last_message_index(), Some(4));
     }
 
     #[test]

@@ -323,6 +323,13 @@ mod tests {
         assert_eq!(message.id, user.id);
         assert_eq!(message.text, "Hello\n\nUpdates\n\nt1\n- News one");
         assert_eq!(delivery.original_message(message), Some(&user));
+        // The transcript shows exactly what the user typed, then the updates as a batch alone shows.
+        let (shown, updates) = delivery.shown(message);
+        assert_eq!(shown, &user);
+        let updates = updates.expect("the updates went along");
+        assert_eq!(updates.origin, Origin::Task);
+        assert_eq!(updates.text, "Updates\n\nt1\n- News one");
+        assert_eq!(updates.cards.len(), 1);
         delivery.finish_notices(true);
 
         delivery.queue_notice(|| "batch".into(), 1, update("t2", "News two"));
@@ -333,6 +340,38 @@ mod tests {
             panic!("the user and both updates should share a turn");
         };
         assert_eq!(message.text, "Hello\n\nUpdates\n\nt2\n- News two\n\nt3\n- News three");
+    }
+
+    #[test]
+    fn a_steered_user_message_is_shown_apart_from_the_updates_sent_with_it() {
+        let user = Queued {
+            id: "user".into(),
+            origin: Origin::User,
+            text: "Hello".into(),
+            attachments: Vec::new(),
+            images: Vec::new(),
+            cards: Vec::new(),
+            pauses: Vec::new(),
+        };
+        for steering in [crate::delivery::Steering::NextPoint, crate::delivery::Steering::AtOnce] {
+            let mut delivery = Delivery::default();
+            delivery.set_steering(steering);
+            assert_eq!(delivery.deliver_first(user.clone()).len(), 2);
+            delivery.queue_notice(|| "batch".into(), 0, update("t1", "News"));
+            let steps = delivery.deliver(Queued { id: "second".into(), ..user.clone() });
+            let [Step::Steer(message)] = steps.as_slice() else { panic!("expected immediate steering") };
+            // The agent gets one prompt; the transcript gets two items.
+            assert_eq!(message.text, "Hello\n\nUpdates\n\nt1\n- News");
+            let taken = delivery.observe(&Event::Steered { id: "second".into(), taken: true });
+            let [Step::Taken(first), Step::Taken(updates)] = taken.as_slice() else {
+                panic!("expected the message and the updates apart")
+            };
+            assert_eq!(first.text, "Hello");
+            assert_eq!(first.cards.len(), 0);
+            assert_eq!(updates.origin, Origin::Task);
+            assert_eq!(updates.text, "Updates\n\nt1\n- News");
+            assert_eq!(updates.cards.len(), 1);
+        }
     }
 
     #[test]

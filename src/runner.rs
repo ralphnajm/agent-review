@@ -1660,10 +1660,9 @@ impl ThreadRunner {
     /// The user's last message, with its files when it was sent in this run
     /// of the app, else with its images.
     pub fn last_message(&self) -> Option<Queued> {
-        let (text, images) = self.transcript.items.iter().rev().find_map(|item| match item {
-            Item::User { text, images, .. } => Some((text, images)),
-            _ => None,
-        })?;
+        let Item::User { text, images, .. } = &self.transcript.items[self.transcript.last_message_index()?] else {
+            return None;
+        };
         if let Some(sent) = self.last_sent.as_ref().filter(|sent| &sent.text == text) {
             return Some(sent.clone());
         }
@@ -1977,7 +1976,7 @@ impl ThreadRunner {
             match step {
                 Step::Start => {
                     let first = match steps.front() {
-                        Some(Step::Send(message)) => message.text.clone(),
+                        Some(Step::Send(message)) => self.delivery.shown(message).0.text.clone(),
                         _ => String::new(),
                     };
                     if !self.start_session(&first, cx) {
@@ -2003,7 +2002,7 @@ impl ThreadRunner {
                     }
                 }
                 Step::Send(message) => {
-                    let sent = self.send_now(message, cx);
+                    let sent = self.send_now(&message, cx);
                     self.delivery.finish_notices(sent);
                 }
                 Step::Steer(message) => {
@@ -2050,7 +2049,7 @@ impl ThreadRunner {
         cx.emit(SaveThread);
     }
 
-    fn send_now(&mut self, message: Queued, cx: &mut Context<Self>) -> bool {
+    fn send_now(&mut self, message: &Queued, cx: &mut Context<Self>) -> bool {
         self.follow_permission_mode();
         let Some(session) = &self.session else { return false };
         self.restart_message = None;
@@ -2058,8 +2057,11 @@ impl ThreadRunner {
         self.interrupted = false;
         self.handoff_put_off = message.origin == Origin::Handoff;
         if message.origin == Origin::User {
-            self.last_sent = self.delivery.original_message(&message).cloned();
+            self.last_sent = self.delivery.original_message(message).cloned();
         }
+        // The transcript shows what the user typed, and the updates that went with it apart.
+        let (shown, updates) = self.delivery.shown(message);
+        let (shown, updates) = (shown.clone(), updates.cloned());
         let files = message.attachments.iter().cloned().map(Attachment::Path);
         let attachments: Vec<Attachment> = files.chain(message.images.iter().map(|path| image(path))).collect();
         let note_reset = self.limit_reset_note && !self.delivery.has_deliverable_notices();
@@ -2079,15 +2081,18 @@ impl ThreadRunner {
             // without showing as a message: the (hidden) fresh session item holds it.
             self.transcript.busy = true;
         } else {
-            let labels = message.attachments.iter().cloned().map(|path| Attachment::Path(path).label()).collect();
+            let labels = shown.attachments.iter().cloned().map(|path| Attachment::Path(path).label()).collect();
             // Recovery can include tool inputs the agent needs to reissue requests.
             // Show the short notice alongside the actual request cards.
-            let text = if message.origin == Origin::App && message.text.starts_with(RESTART_MESSAGE) {
+            let text = if shown.origin == Origin::App && shown.text.starts_with(RESTART_MESSAGE) {
                 RESTART_MESSAGE.to_owned()
             } else {
-                message.text
+                shown.text
             };
-            self.transcript.push_user(text, labels, message.images, message.origin, message.cards);
+            self.transcript.push_user(text, labels, shown.images, shown.origin, shown.cards);
+            if let Some(updates) = updates {
+                self.transcript.push_steered(updates.text, Vec::new(), Vec::new(), updates.origin, updates.cards);
+            }
         }
         let accepted = sent.is_ok();
         match sent {
@@ -3303,6 +3308,13 @@ fn restart_message(items: &[Item], has_session: bool) -> String {
         && !has_session
         && let Item::User { text, .. } = &items[index]
     {
+        // Updates sent with the user's message came to the agent in the same prompt.
+        let own = |item: &Item| matches!(item, Item::User { origin: Origin::User, .. });
+        let before = index.checked_sub(1).map(|before| &items[before]).filter(|item| own(item) && !own(&items[index]));
+        let text = match before {
+            Some(Item::User { text: first, .. }) => format!("{first}\n\n{text}"),
+            _ => text.clone(),
+        };
         let _ = write!(message, "\n\nThe interrupted message was:\n{text}");
     }
     let mut requests = items[turn.map_or(0, |index| index + 1)..]

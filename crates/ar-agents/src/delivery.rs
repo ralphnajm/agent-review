@@ -204,6 +204,8 @@ struct Sent {
 struct SteeredNotices {
     batch: NoticeBatch,
     combined: Queued,
+    /// The batch's own message, shown after the user's.
+    rendered: Queued,
 }
 
 #[derive(Debug)]
@@ -211,6 +213,8 @@ struct SendingNotices {
     batch: NoticeBatch,
     /// The user or review message before the batch was appended.
     original: Option<Queued>,
+    /// The batch's own message, shown after the user's when it rode along.
+    rendered: Queued,
 }
 
 /// A thread's messages on their way to its agent.
@@ -336,6 +340,15 @@ impl Delivery {
     /// The message before notices were added, for retry and draft recovery.
     pub fn original_message<'a>(&'a self, message: &'a Queued) -> Option<&'a Queued> {
         self.sending_notices.as_ref().map_or(Some(message), |sending| sending.original.as_ref())
+    }
+
+    /// What the transcript shows for `message`, the one being sent: the user's
+    /// own message, and the updates that went along with it, if any.
+    pub fn shown<'a>(&'a self, message: &'a Queued) -> (&'a Queued, Option<&'a Queued>) {
+        match &self.sending_notices {
+            Some(SendingNotices { original: Some(original), rendered, .. }) => (original, Some(rendered)),
+            _ => (message, None),
+        }
     }
 
     /// Keep a batch waiting if the session couldn't take the turn.
@@ -626,7 +639,10 @@ impl Delivery {
             if self.session == Session::Carried {
                 self.session = Session::Busy;
             }
-            return vec![Step::Taken(notices.map_or(message, |notices| notices.combined))];
+            return match notices {
+                Some(notices) => vec![Step::Taken(message), Step::Taken(notices.rendered)],
+                None => vec![Step::Taken(message)],
+            };
         }
         self.return_steered_notices(notices);
         match recall {
@@ -675,7 +691,8 @@ impl Delivery {
                 let notices = if next.origin.is_user() {
                     self.render_notices().map(|(batch, rendered)| SteeredNotices {
                         batch,
-                        combined: with_notices(next.clone(), rendered),
+                        combined: with_notices(next.clone(), rendered.clone()),
+                        rendered,
                     })
                 } else {
                     None
@@ -694,8 +711,8 @@ impl Delivery {
                 if next.origin.is_user()
                     && let Some((batch, rendered)) = self.render_notices()
                 {
-                    let combined = with_notices(next.clone(), rendered);
-                    self.sending_notices = Some(SendingNotices { batch, original: Some(next) });
+                    let combined = with_notices(next.clone(), rendered.clone());
+                    self.sending_notices = Some(SendingNotices { batch, original: Some(next), rendered });
                     return Some(combined);
                 }
                 return Some(next);
@@ -716,7 +733,7 @@ impl Delivery {
         if self.notices_ready
             && let Some((batch, message)) = self.render_notices()
         {
-            self.sending_notices = Some(SendingNotices { batch, original: None });
+            self.sending_notices = Some(SendingNotices { batch, original: None, rendered: message.clone() });
             return Some(message);
         }
         None
