@@ -94,6 +94,20 @@ fn ask(
     ask_as(tasks, &worker(), summary, snapshot, texts, at)
 }
 
+/// A review of `work`'s work, asked (or asked again) by `role`: a bot
+/// (an agent working for a bot has no `request_review`).
+fn ask_work_as(
+    tasks: &mut Tasks,
+    role: &Role,
+    work: TaskId,
+    summary: &str,
+    snapshot: Option<ReviewSnapshot>,
+    at: i64,
+) -> ReviewId {
+    let new = NewReview { ticket: Some(work), ..request(summary, snapshot) };
+    tasks.apply(role, Op::RequestReview { review: new, texts: Texts::new() }, at).unwrap().review.expect("a review")
+}
+
 fn on_line(path: &str, line: u32, code: &str, text: &str) -> LineComment {
     LineComment {
         path: path.into(),
@@ -551,9 +565,10 @@ fn an_agent_records_the_answer_the_user_gave_in_its_conversation() {
 fn a_bot_can_answer_a_review_requested_from_another_bot() {
     let mut tasks = Tasks::default();
     let reviewer = vec![Reviewer::first(Party::Bot { id: "owner".into() })];
-    let other = Role::Bot { id: "planner".into() };
+    let other = Role::Bot { id: "reviewer".into() };
+    let asker = Role::Bot { id: "planner".into() };
     let work = ticket_for(&mut tasks, Assignee::Bot { id: "owner".into() });
-    let id = ask(&mut tasks, "Fixed", Some(snapshot("h1", &[("a.rs", "a1")])), &[], 3);
+    let id = ask_work_as(&mut tasks, &asker, work, "Fixed", Some(snapshot("h1", &[("a.rs", "a1")])), 3);
     // The review waits on the bot whose ticket it is, not on the operator.
     assert_eq!(the(&tasks, id).reviewers, reviewer);
     assert_eq!(tasks.waiting_on_operator(|_| false), Vec::<&Task>::new());
@@ -563,7 +578,7 @@ fn a_bot_can_answer_a_review_requested_from_another_bot() {
     tasks.apply(&worker(), say(id, Some(1), Some("Named"), None), 5).unwrap();
     tasks.apply(&other, say(id, Some(1), None, Some(true)), 6).unwrap();
     assert!(review(&tasks, id).thread(1).unwrap().resolved);
-    ask(&mut tasks, "Named it", Some(snapshot("h2", &[("a.rs", "a2")])), &[], 7);
+    ask_work_as(&mut tasks, &asker, work, "Named it", Some(snapshot("h2", &[("a.rs", "a2")])), 7);
     assert_eq!(the(&tasks, id).reviewers, reviewer);
     tasks.apply(&other, Op::Answer { id, answer: answer(Verdict::Approved, None, vec![]) }, 8).unwrap();
     assert!(review(&tasks, id).awaits_merge());
@@ -575,14 +590,15 @@ fn a_reviewer_who_isnt_its_owner_still_moves_the_ticket_through_the_review() {
     let mut tasks = Tasks::default();
     let work = ticket_for(&mut tasks, Assignee::Bot { id: "owner".into() });
     let reviewer = Role::Bot { id: "reviewer".into() };
-    let id = ask(&mut tasks, "Fixed", None, &[], 3);
+    let asker = Role::Bot { id: "planner".into() };
+    let id = ask_work_as(&mut tasks, &asker, work, "Fixed", None, 3);
     assert_eq!(tasks.get(work).unwrap().status, Status::InReview);
     // The review integration moves it: changes requested take it back into development…
     let changes = answer(Verdict::ChangesRequested, Some("Nearly"), vec![]);
     tasks.apply(&reviewer, Op::Answer { id, answer: changes }, 4).unwrap();
     assert_eq!(tasks.get(work).unwrap().status, Status::InDevelopment);
     // …and approving it finishes it.
-    ask(&mut tasks, "Done now", None, &[], 5);
+    ask_work_as(&mut tasks, &asker, work, "Done now", None, 5);
     tasks.apply(&reviewer, Op::Answer { id, answer: answer(Verdict::Approved, None, vec![]) }, 6).unwrap();
     assert_eq!(tasks.get(work).unwrap().status, Status::Done);
 }
@@ -620,11 +636,12 @@ fn add_reviewer(id: ReviewId, party: Party, note: Option<&str>) -> Op {
 }
 
 #[test]
-fn a_bots_workers_review_waits_on_the_bot_until_it_adds_the_operator() {
+fn a_review_of_a_bots_ticket_asked_by_another_bot_waits_on_the_bot_until_it_adds_the_operator() {
     let mut tasks = Tasks::default();
     let hubie = Party::Bot { id: "hubie".into() };
     let work = ticket_for(&mut tasks, Assignee::Bot { id: "hubie".into() });
-    let id = ask(&mut tasks, "Fixed", Some(snapshot("h1", &[("a.rs", "a1")])), &[], 3);
+    let asker = Role::Bot { id: "planner".into() };
+    let id = ask_work_as(&mut tasks, &asker, work, "Fixed", Some(snapshot("h1", &[("a.rs", "a1")])), 3);
     // It waits on the bot, whose ticket it is, and not on the operator.
     assert_eq!(the(&tasks, id).reviewers, [Reviewer::first(hubie.clone())]);
     assert!(the(&tasks, id).awaits(&hubie));
@@ -649,8 +666,8 @@ fn a_bots_workers_review_waits_on_the_bot_until_it_adds_the_operator() {
 #[test]
 fn the_author_cant_add_reviewers_to_its_own_review() {
     let mut tasks = Tasks::default();
-    ticket_for(&mut tasks, Assignee::Bot { id: "hubie".into() });
-    let id = ask(&mut tasks, "Fixed", None, &[], 3);
+    let work = ticket_for(&mut tasks, Assignee::Bot { id: "hubie".into() });
+    let id = ask_work_as(&mut tasks, &Role::Bot { id: "planner".into() }, work, "Fixed", None, 3);
     let refused = tasks.apply(&worker(), add_reviewer(id, Party::operator(), Some("Look now")), 4);
     assert!(matches!(refused, Err(Refused::NotAllowed(_))), "{refused:?}");
     assert!(!the(&tasks, id).awaits_operator());

@@ -108,10 +108,19 @@ impl WorkspaceView {
         target: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
-        let folder = self.thread_folder(caller, cx);
         new.thread.get_or_insert_with(|| caller.clone());
         // A review from a thread that executes a task is on that task, else on the thread.
         let executed = self.tasks.tasks().executed_by(caller).map(|task| task.id);
+        // A bot asks about the work its agent did on a ticket: the branch is the one that
+        // agent's folder has checked out.
+        let worked_on = match new.ticket.filter(|ticket| Some(*ticket) != executed) {
+            Some(ticket) => {
+                let agent = self.tasks.tasks().get(ticket).and_then(|task| task.threads.executing.clone());
+                Some(agent.ok_or_else(|| format!("No agent works on {ticket}, so there's no branch of it to review"))?)
+            }
+            None => None,
+        };
+        let folder = self.thread_folder(worked_on.as_ref().unwrap_or(caller), cx);
         let on = match new.ticket.or(executed) {
             Some(ticket) => ReviewOn::Ticket { ticket },
             None => ReviewOn::Thread { thread: caller.clone() },

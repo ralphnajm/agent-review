@@ -850,11 +850,28 @@ pub fn answer_message(id: ReviewId, request: &ReviewRequest) -> String {
             let _ = write!(text, "\n- {} (thread {}): {}{lines}", thread.place(), thread.id, body(thread));
         }
     }
+    // A bot that asked has its own agent do the work, and learns from what it's told.
+    let by_bot = request
+        .timeline
+        .iter()
+        .rev()
+        .find(|event| matches!(event.what, ReviewChange::Requested { .. } | ReviewChange::Updated { .. }))
+        .is_some_and(|event| matches!(event.by, Actor::Bot { .. }));
+    if by_bot {
+        let _ = write!(text, "\n\n{BOT_LEARNS}");
+    }
     if verdict.merges()
         && request.merged.is_none()
         && let Some((branch, base)) = request.merges()
     {
-        let _ = write!(text, "\n\n{}", merge_instructions(id, branch, base));
+        let hand_over = if by_bot { "Have your agent do this (thread_send):\n" } else { "" };
+        let _ = write!(text, "\n\n{hand_over}{}", merge_instructions(id, branch, base));
+    } else if !verdict.ends() && by_bot {
+        let _ = write!(
+            text,
+            "\n\nPass it on with thread_send to its thread; when it completes again, call request_review with the \
+             ticket to ask again."
+        );
     } else if !verdict.ends() {
         let _ = write!(
             text,
@@ -865,6 +882,10 @@ pub fn answer_message(id: ReviewId, request: &ReviewRequest) -> String {
     }
     text
 }
+
+/// What a bot is told along with the answer to a review it asked for.
+const BOT_LEARNS: &str = "Note in your memory anything this shows about how they want work done, then hand what \
+                          needs doing to your worker.";
 
 /// How the agent merges the approved work of review `id`: `branch` into `base`, as one commit.
 pub fn merge_instructions(id: ReviewId, branch: &str, base: &str) -> String {
@@ -1744,11 +1765,17 @@ mod tests {
     #[test]
     fn a_bot_reviewer_hears_that_the_review_is_ready_and_was_updated() {
         let mut tasks = Tasks::default();
-        // The bot's ticket: its worker's review waits on the bot.
+        // The reviewer bot's ticket, whose work another bot asks about: it waits on the reviewer.
         let for_bot = NewTask { assignee: Assignee::Bot { id: "reviewer".into() }, ..new("Fix login") };
-        started(&mut tasks, &Role::Operator, for_bot, "a");
-        let agent = Role::Agent { thread: thread("a") };
-        let applied = tasks.apply(&agent, review("Login fix"), 3).unwrap();
+        let work = started(&mut tasks, &Role::Operator, for_bot, "a");
+        let agent = Role::Bot { id: "planner".into() };
+        let for_ticket = |title| {
+            let mut op = review(title);
+            let Op::RequestReview { review, .. } = &mut op else { unreachable!() };
+            review.ticket = Some(work);
+            op
+        };
+        let applied = tasks.apply(&agent, for_ticket("Login fix"), 3).unwrap();
         let id = applied.review.unwrap();
         assert!(effects_of(&tasks, &applied).contains(&Effect::ReviewNotify {
             review: id,
@@ -1759,7 +1786,7 @@ mod tests {
         let changes =
             ReviewAnswer { verdict: Verdict::ChangesRequested, comment: Some("Test it".into()), ..approval() };
         tasks.apply(&bot, Op::Answer { id, answer: changes }, 4).unwrap();
-        let mut again = review("Login fix");
+        let mut again = for_ticket("Login fix");
         let Op::RequestReview { review: new, .. } = &mut again else { unreachable!() };
         new.request.summary = "Tested".into();
         let applied = tasks.apply(&agent, again, 5).unwrap();
@@ -1781,6 +1808,101 @@ mod tests {
                     .into()
             }]
         );
+    }
+
+    /// Whether any of `effects` reaches `thread`.
+    fn reaches(effects: &[Effect], thread: &ThreadRef) -> bool {
+        effects.iter().any(|effect| match effect {
+            Effect::ReviewDeliver { thread: to, .. }
+            | Effect::ReviewRound { thread: to, .. }
+            | Effect::ReviewBatch { thread: to, .. }
+            | Effect::ReviewNotify { to: Actor::Agent { thread: to }, .. } => to == thread,
+            _ => false,
+        })
+    }
+
+    #[test]
+    fn a_bots_worker_completes_and_the_bot_hears_the_operators_answers_as_the_requester() {
+        let mut tasks = Tasks::default();
+        let for_bot = NewTask { assignee: Assignee::Bot { id: "hubie".into() }, ..new("Fix login") };
+        let work = started(&mut tasks, &Role::Operator, for_bot, "worker");
+        let worker = Role::Agent { thread: thread("worker") };
+        // The worker has no request_review: it completes, and the bot opens the review.
+        let refused = tasks.apply(&worker, review("Login fix"), 3);
+        let Err(crate::Refused::NotAllowed(said)) = refused else { panic!("{refused:?}") };
+        assert_eq!(said, "You work for hubie: finish with task_complete; hubie opens the review.");
+        tasks.apply(&worker, Op::Complete { id: work, outcome: "On the branch fix".into() }, 4).unwrap();
+        assert_eq!(tasks.get(work).unwrap().status, Status::InReview);
+
+        let bot = Role::Bot { id: "hubie".into() };
+        let as_bot = |mut op: Op| {
+            let Op::RequestReview { review, .. } = &mut op else { unreachable!() };
+            review.ticket = Some(work);
+            review.thread = Some(thread("hubie"));
+            op
+        };
+        let id = tasks.apply(&bot, as_bot(review_of_branch("Login fix")), 5).unwrap().review.unwrap();
+        // It waits on the operator, and the bot is who asked: it hears the answers.
+        assert!(tasks.review(id).unwrap().awaits_operator());
+        assert_eq!(tasks.requester(id), Some(thread("hubie")));
+
+        // A line comment, a reply and a comment on the conversation reach the bot, not the worker.
+        let comment = |thread: Option<u64>, text: &str, path: Option<&str>| Op::ReviewComment {
+            id,
+            thread,
+            text: Some(text.into()),
+            resolve: None,
+            path: path.map(Into::into),
+            lines: path.map(|_| LineRange::new(false, 3, false, 3)),
+            code: None,
+        };
+        let operator = &Role::Operator;
+        let applied = tasks.apply(operator, comment(None, "Name it better", Some("a.rs")), 6).unwrap();
+        let effects = effects_of(&tasks, &applied);
+        assert!(reaches(&effects, &thread("hubie")) && !reaches(&effects, &thread("worker")), "{effects:?}");
+        let applied = tasks.apply(operator, comment(Some(1), "Still unclear", None), 7).unwrap();
+        let effects = effects_of(&tasks, &applied);
+        assert!(reaches(&effects, &thread("hubie")) && !reaches(&effects, &thread("worker")), "{effects:?}");
+        let applied = tasks.apply(operator, comment(None, "Overall fine", None), 8).unwrap();
+        let effects = effects_of(&tasks, &applied);
+        assert!(reaches(&effects, &thread("hubie")) && !reaches(&effects, &thread("worker")), "{effects:?}");
+
+        // Requesting changes goes to the bot with what to do with it; the ticket goes back to development.
+        let answer = ReviewAnswer { verdict: Verdict::ChangesRequested, comment: Some("Nearly".into()), ..approval() };
+        let applied = tasks.apply(operator, Op::Answer { id, answer }, 9).unwrap();
+        let effects = effects_of(&tasks, &applied);
+        assert!(reaches(&effects, &thread("hubie")) && !reaches(&effects, &thread("worker")), "{effects:?}");
+        let text = effects.iter().find_map(|effect| match effect {
+            Effect::ReviewRound { text, .. } => Some(text.clone()),
+            _ => None,
+        });
+        let text = text.unwrap();
+        assert!(text.contains("Review CR-1: changes requested") && text.contains("Nearly"), "{text}");
+        assert!(text.contains("Note in your memory anything this shows about how they want work done"), "{text}");
+        assert!(text.contains("thread_send") && !text.contains("resolve its thread"), "{text}");
+        assert_eq!(tasks.get(work).unwrap().status, Status::InDevelopment);
+
+        // The worker completes again, and whoever asks again hears the answers: the same review.
+        tasks.apply(&worker, Op::Complete { id: work, outcome: "Renamed".into() }, 10).unwrap();
+        let again = tasks.apply(&Role::Bot { id: "hubie".into() }, as_bot(review("Login fix")), 11).unwrap();
+        assert_eq!(again.review, Some(id));
+        assert!(!again.review_opened);
+        assert!(tasks.review(id).unwrap().awaits_operator());
+    }
+
+    #[test]
+    fn an_update_by_another_thread_makes_it_the_requester() {
+        let mut tasks = Tasks::default();
+        let work = started(&mut tasks, &Role::Operator, new("Fix login"), "a");
+        let agent = Role::Agent { thread: thread("a") };
+        let id = tasks.apply(&agent, review("Login fix"), 3).unwrap().review.unwrap();
+        assert_eq!(tasks.requester(id), Some(thread("a")));
+        let mut again = review("Login fix");
+        let Op::RequestReview { review: new, .. } = &mut again else { unreachable!() };
+        new.ticket = Some(work);
+        new.thread = Some(thread("b"));
+        tasks.apply(&Role::Bot { id: "hubie".into() }, again, 4).unwrap();
+        assert_eq!(tasks.requester(id), Some(thread("b")));
     }
 
     #[test]

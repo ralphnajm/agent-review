@@ -32,6 +32,9 @@ use ar_tasks::{
 pub enum ToolRole {
     /// An agent working in a thread.
     Agent,
+    /// An agent working for a bot: an agent's tools without `request_review`,
+    /// since the bot opens the review of its work.
+    Worker,
     /// A bot, which plans as tasks and hands them to agents.
     Bot,
 }
@@ -40,6 +43,7 @@ impl ToolRole {
     pub fn name(self) -> &'static str {
         match self {
             Self::Agent => "agent",
+            Self::Worker => "worker",
             Self::Bot => "bot",
         }
     }
@@ -47,6 +51,7 @@ impl ToolRole {
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "agent" => Some(Self::Agent),
+            "worker" => Some(Self::Worker),
             "bot" => Some(Self::Bot),
             _ => None,
         }
@@ -56,6 +61,7 @@ impl ToolRole {
     pub fn tools(self) -> &'static [&'static str] {
         match self {
             Self::Agent => AGENT_TOOLS,
+            Self::Worker => WORKER_TOOLS,
             Self::Bot => BOT_TOOLS,
         }
     }
@@ -76,6 +82,42 @@ const AGENT_TOOLS: &[&str] = &[
     "task_pause",
     "task_resume",
     "request_review",
+    "review_list",
+    "review_get",
+    "review_comment",
+    "review_answer",
+    "review_add_reviewer",
+    "thread_list",
+    "thread_read",
+    "thread_send",
+    "thread_stop",
+    "thread_watch",
+    "thread_answer",
+    "thread_permit",
+    "thread_plan",
+    "thread_continue_with",
+    "process_start",
+    "process_list",
+    "process_logs",
+    "process_stop",
+    "task_assign",
+];
+/// An agent working for a bot has no `request_review`: it finishes with
+/// `task_complete`, and the bot opens the review.
+const WORKER_TOOLS: &[&str] = &[
+    "task_get",
+    "task_list",
+    "task_create",
+    "task_plan",
+    "task_update",
+    "task_comment",
+    "task_add_file",
+    "task_complete",
+    "task_attach",
+    "task_delete",
+    "task_restore",
+    "task_pause",
+    "task_resume",
     "review_list",
     "review_get",
     "review_comment",
@@ -911,6 +953,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             Call::Review {
                 new: Box::new(NewReview {
                     title: args.text("title").context("title is missing")?.to_owned(),
+                    ticket: args.task("ticket")?,
                     request,
                     ..NewReview::default()
                 }),
@@ -1635,7 +1678,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         json!({
             "name": "task_create",
             "description": match role {
-                ToolRole::Agent => "Makes a task in Agent Hub's task list. Use it for a separate piece of work that should be done apart from yours (by another agent, or by the operator, such as a decision or an account only they have), as a subtask of your own task unless you give it another parent; or, when you have no task, for something you noticed that's out of your scope, such as a bug, for the operator to triage. Don't use it for the steps of your own work: that's set_plan.",
+                ToolRole::Agent | ToolRole::Worker => "Makes a task in Agent Hub's task list. Use it for a separate piece of work that should be done apart from yours (by another agent, or by the operator, such as a decision or an account only they have), as a subtask of your own task unless you give it another parent; or, when you have no task, for something you noticed that's out of your scope, such as a bug, for the operator to triage. Don't use it for the steps of your own work: that's set_plan.",
                 ToolRole::Bot => "Makes a task: one piece of work for the operator or a bot, with what to do and why, and for work an agent does, its agent (claude or codex, or omit it to use the default). Use it to plan work by giving subtasks a parent and recording dependencies with blocked_by. Move a task to in_development when it's ready to start.",
             }.to_owned() + " " + &embeds("its purpose"),
             "inputSchema": {
@@ -1654,7 +1697,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "ready": { "type": "boolean", "description": "Ready to start (to do) rather than in the backlog; true by default." },
                     "watch": { "type": "boolean", "default": false, "description": "For bots and task threads. Watch only if you need to act when it changes. Set true to subscribe to status notices and comments (a task thread hears the operator's)." },
                     "project": id(match role {
-                        ToolRole::Agent => "The folder of the repo to file this in. Defaults to your own repo.",
+                        ToolRole::Agent | ToolRole::Worker => "The folder of the repo to file this in. Defaults to your own repo.",
                         ToolRole::Bot => "The repo's folder; none by default.",
                     }),
                     "review": id("Deprecated: an agent's finished work goes to the task's assignee, waiting in review on them. A party given here (operator or bot:<name>) is added as a watcher instead; none adds nobody."),
@@ -1723,7 +1766,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_complete",
-            "description": "Completes a task with a short summary of its outcome: what was done, where (branch, files), and anything left. When someone else is its assignee (task_get says who), it's then in review, waiting on them; otherwise it's done. Complete your own task, the one you work on: a ticket's status is usually its owner's to move: its assignee's, or the agent's working on it for them. Anyone may still move it when it makes sense, such as when your answer to a blocked ticket's question settles it and you move it back; otherwise, on a ticket that isn't yours, comment or @-mention its owner rather than moving it. Nothing moves a ticket on its own but its code review and its own agent's work. Its owner, or the review integration, moves a task in review to done. While it's in review, the operator's comments on it come to you as messages: answer them with task_comment, and if they ask for more, do it and call task_complete again. When the operator tells you to skip the review, merge the work yourself where they say and complete the ticket: with an outcome saying where it landed, or, for a squash merge of your worktree's branch into its base, its id and the squash commit instead, which Agent Hub verifies. Ending your turn doesn't complete your task: it stays in development, and whoever runs it hears that you stopped. Use it when the work of your task is finished, as the last thing you do (or request_review, when the operator should look at it first). While you wait for something running in the background, such as a test run, just end your turn: you're woken when it ends.",
+            "description": "Completes a task with a short summary of its outcome: what was done, where (branch, files), and anything left. When someone else is its assignee (task_get says who), it's then in review, waiting on them; otherwise it's done. Complete your own task, the one you work on: a ticket's status is usually its owner's to move: its assignee's, or the agent's working on it for them. Anyone may still move it when it makes sense, such as when your answer to a blocked ticket's question settles it and you move it back; otherwise, on a ticket that isn't yours, comment or @-mention its owner rather than moving it. Nothing moves a ticket on its own but its code review and its own agent's work. Its owner, or the review integration, moves a task in review to done. While it's in review, the operator's comments on it come to you as messages: answer them with task_comment, and if they ask for more, do it and call task_complete again. When the operator tells you to skip the review, merge the work yourself where they say and complete the ticket: with an outcome saying where it landed, or, for a squash merge of your worktree's branch into its base, its id and the squash commit instead, which Agent Hub verifies. Ending your turn doesn't complete your task: it stays in development, and whoever runs it hears that you stopped. Use it when the work of your task is finished, as the last thing you do (or request_review, when the operator should look at it first). If you work for a bot, you have no request_review: complete when the work is committed on its branch and name the branch in outcome; the bot opens the review and passes on what comes back, and if it asks for changes, do them and complete again. While you wait for something running in the background, such as a test run, just end your turn: you're woken when it ends.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1740,7 +1783,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         json!({
             "name": "task_attach",
             "description": match role {
-                ToolRole::Agent => "Links this conversation to a task for context, or unlinks it with detach. Use it with executing: true and no thread to pick up an open ticket. It moves to In development and this conversation works on it. Finish with task_complete.",
+                ToolRole::Agent | ToolRole::Worker => "Links this conversation to a task for context, or unlinks it with detach. Use it with executing: true and no thread to pick up an open ticket. It moves to In development and this conversation works on it. Finish with task_complete.",
                 ToolRole::Bot => "Links a thread to a task for context, or unlinks it with detach. Use it with executing: true and no thread to pick up an open ticket in this conversation and move it to In development. Give a thread with executing: true to link another thread as the one working on the task.",
             },
             "inputSchema": {
@@ -1800,15 +1843,17 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
             "properties": { "id": id(own) },
         },
     }));
-    tools.push(json!({
+    if role != ToolRole::Worker {
+        tools.push(json!({
         "name": "request_review",
-        "description": "Use it to open or update the code review of your ticket's work (or of this thread's, when you have no ticket), like a pull request. Commit your work on its branch, fetch the target branch if needed, and rebase onto the latest target before requesting review. On the first request, set target to the branch to merge into, such as main. Updates keep the stored target and can omit it; after a failed pin, give the target again. Each request records the target tip, merge base, head and time. The review compares the committed head branch to the target from their shared ancestor and shows new commits as the head moves. It answers at once with the review's id while Agent Hub pins the diff at the head's last commit; if that fails, you hear why in a message. Call again to ask the reviewers to look again. Give one update of a few lines summarizing the round without repeating each thread. It waits on whom your work is for: your ticket's assignee (a bot's ticket goes to the bot, which decides whether the operator should look too), or, without a ticket, whoever started this thread. You don't pick the reviewer and can't add reviewers to your own review. End your turn after calling. The answer comes as your next message, with comments or instructions for squash-merging approved work.",
+        "description": "Use it to open or update the code review of your ticket's work (or of this thread's, when you have no ticket), like a pull request. Commit your work on its branch, fetch the target branch if needed, and rebase onto the latest target before requesting review. On the first request, set target to the branch to merge into, such as main. Updates keep the stored target and can omit it; after a failed pin, give the target again. Each request records the target tip, merge base, head and time. The review compares the committed head branch to the target from their shared ancestor and shows new commits as the head moves. It answers at once with the review's id while Agent Hub pins the diff at the head's last commit; if that fails, you hear why in a message. Call again to ask the reviewers to look again. Give one update of a few lines summarizing the round without repeating each thread. It waits on whom your work is for: your ticket's assignee, or, without a ticket, whoever started this thread; a bot asking about its own ticket's work goes to the operator. You don't pick the reviewer and can't add reviewers to your own review. If you work for a bot you don't call this: finish with task_complete and the bot opens the review. As a bot, give ticket to open or update the review of the work of a ticket an agent worked on for you (its branch is the one that agent's folder has checked out); whoever asks again becomes the one who hears the answers. End your turn after calling. The answer comes as your next message, with comments or instructions for squash-merging approved work.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "title": id("What to review, in a few words."),
                 "summary": id("What you did and why, what to look at first, and anything you're unsure of (markdown). For an update, summarize the round in a few lines without repeating each thread."),
                 "target": id("The branch to merge into, such as main. Required for a new review. Updates keep the original target."),
+                "ticket": id("The ticket whose work to review, such as AH-42, when it isn't the one you work on: a bot names the ticket its agent finished. The review shows the branch that ticket's agent works on."),
                 "items": {
                     "type": "array",
                     "description": "What to look at, most important first.",
@@ -1830,6 +1875,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
             "required": ["title", "summary"],
         },
     }));
+    }
     tools.push(json!({
         "name": "review_list",
         "description": "Lists reviews in all repos, newest first, with their ticket (or the thread that asked, when there's none), title, state (open: waiting on its reviewers; changes requested: waiting on its author; approved, merged, closed), reviewers, open threads and last update. A ticket has one review, which stays open through updates. Use it to find a review or see what is pending for the operator. Write CR-12 in chat to link to that review, and a ticket's id, such as AH-42, to link to its ticket.",
@@ -1875,7 +1921,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "review_answer",
-        "description": "Use it to submit one review round with every finding in comments and an optional summary in note. As a reviewer bot, use one call with comment, approve or request_changes. When relaying the user's chat feedback, collect it into one review_answer call with comments so the author hears it in one turn. As an agent in a conversation, record an answer only when the user gave it in this conversation (approve when they approved the work or told you to merge it, request_changes when they asked for changes, close when the work is dropped or replaced), with their words quoted in note. As the author, use review_comment to resolve threads without text when you make the requested change. Leave a brief reply only when you have something to discuss. Use request_review for one short update on the round. After you squash-merged an approved review's branch into its base branch as one commit (or the user told you to merge it without a review), report it with verdict merged and the commit: the review is then over and its ticket done. Until Agent Hub has pinned the diff of the last request_review, approve and merged return an error saying so: try again once it's pinned. Unless the user told you to merge without a review, don't merge work whose conflict resolution the reviewer hasn't seen: rebase, commit and call request_review again instead.",
+        "description": "Use it to submit one review round with every finding in comments and an optional summary in note. As a reviewer bot, use one call with comment, approve or request_changes. When relaying the user's chat feedback, collect it into one review_answer call with comments so the author hears it in one turn. As an agent in a conversation, record an answer only when the user gave it in this conversation (approve when they approved the work or told you to merge it, request_changes when they asked for changes, close when the work is dropped or replaced), with their words quoted in note. As the author, use review_comment to resolve threads without text when you make the requested change. Leave a brief reply only when you have something to discuss. Use request_review for one short update on the round. As a bot, you hear the operator's answer to a review you requested as a message: hand what needs doing to your agent (thread_send), and when it completes again call request_review with the ticket. After you squash-merged an approved review's branch into its base branch as one commit (or the user told you to merge it without a review), report it with verdict merged and the commit: the review is then over and its ticket done. Until Agent Hub has pinned the diff of the last request_review, approve and merged return an error saying so: try again once it's pinned. Unless the user told you to merge without a review, don't merge work whose conflict resolution the reviewer hasn't seen: rebase, commit and call request_review again instead.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2327,7 +2373,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bots_workers_review_waits_on_the_bot_which_can_add_the_operator() {
+    fn a_bots_worker_cant_ask_for_review_and_its_bot_opens_it_for_the_operator() {
         let (_dir, mut base, caller, _) = base_with_review();
         let work = NewTask {
             title: "Search".into(),
@@ -2342,35 +2388,43 @@ mod tests {
         base.apply(&Role::Bot { id: "hubie".into() }, Op::Start { id: work, thread: worker.clone() }).unwrap();
         let agent = Role::Agent { thread: worker.clone() };
 
-        // The worker can't pick its reviewer: its review waits on its bot.
+        // The worker can't pick its reviewer, and has no review to ask for: it completes.
         let picked = json!({"title": "Search", "summary": "Ready", "reviewer": "operator"});
         assert!(parse("request_review", &picked).unwrap_err().to_string().contains("leave out reviewer"));
-        let review = ask_for_review(&mut base, &agent, "Search", &caller.project);
-        assert!(base.tasks().review(review).unwrap().awaits(&Party::Bot { id: "hubie".into() }));
+        let asked = Op::RequestReview {
+            review: NewReview { title: "Search".into(), ..NewReview::default() },
+            texts: std::collections::BTreeMap::default(),
+        };
+        let refused = format!("{:?}", base.apply(&agent, asked).unwrap_err());
+        assert!(
+            refused.contains("You work for hubie: finish with task_complete; hubie opens the review."),
+            "{refused}"
+        );
+
+        // Its bot opens the review of the ticket's work, by the ticket: it's pending for the operator.
+        let bot = Role::Bot { id: "hubie".into() };
+        let Call::Review { mut new, .. } =
+            parse("request_review", &json!({"title": "Search", "summary": "Ready", "target": "main", "ticket": work}))
+                .unwrap()
+        else {
+            panic!("a review request")
+        };
+        assert_eq!(new.ticket, Some(work));
+        new.project = Some(caller.project.clone());
+        new.thread = Some(caller.clone());
+        let opened = Op::RequestReview { review: *new, texts: std::collections::BTreeMap::default() };
+        let review = base.apply(&bot, opened).unwrap().review.unwrap();
+        assert!(base.tasks().review(review).unwrap().awaits_operator());
+        assert_eq!(base.tasks().requester(review), Some(caller.clone()));
         let pending = json!({"pending_for_operator": true, "ticket": work});
-        assert_eq!(call(&mut base, &agent, &worker, "review_list", pending.clone()).unwrap(), "No reviews.");
-        // Nor add one to its own review.
-        let add = json!({"review": review, "reviewer": "operator", "note": "Look at the ranking"});
+        let list = call(&mut base, &agent, &worker, "review_list", pending).unwrap();
+        assert!(list.contains(&review.to_string()), "{list}");
+        // The worker can't add reviewers to it either.
+        let add = json!({"review": review, "reviewer": "bot:other"});
         let refused =
             carry_out(&mut base, &agent, &worker, &worker.project, parse("review_add_reviewer", &add).unwrap())
                 .unwrap();
         assert!(refused.unwrap_err().contains("is yours"));
-
-        // Its bot asks the operator: then it's pending for them, with the bot's note.
-        let bot = Role::Bot { id: "hubie".into() };
-        assert_eq!(
-            call(&mut base, &bot, &caller, "review_add_reviewer", add).unwrap(),
-            format!("Review {review} now waits on bot:hubie, the operator")
-        );
-        let list = call(&mut base, &agent, &worker, "review_list", pending).unwrap();
-        assert!(list.contains("reviewers: bot:hubie, the operator"), "{list}");
-        let detail = call(&mut base, &agent, &worker, "review_get", json!({"id": review})).unwrap();
-        for expected in [
-            "Reviewers:\n- bot:hubie\n- the operator, added by bot:hubie: Look at the ranking",
-            "- bot:hubie asked the operator to review it too: Look at the ranking",
-        ] {
-            assert!(detail.contains(expected), "{detail}");
-        }
         assert!(parse("review_add_reviewer", &json!({"review": review, "reviewer": "unassigned"})).is_err());
     }
 
@@ -2675,7 +2729,7 @@ mod tests {
 
     #[test]
     fn each_role_lists_its_tools_and_says_when_to_use_them() {
-        for role in [ToolRole::Agent, ToolRole::Bot] {
+        for role in [ToolRole::Agent, ToolRole::Worker, ToolRole::Bot] {
             let names: Vec<String> =
                 definitions(role).iter().map(|tool| tool["name"].as_str().unwrap().to_owned()).collect();
             let mut expected: Vec<&str> = role.tools().to_vec();
@@ -2689,6 +2743,19 @@ mod tests {
         }
         assert!(ToolRole::Bot.tools().iter().chain(ToolRole::Agent.tools()).all(|tool| *tool != "task_start"));
         assert_eq!(ToolRole::parse("bot"), Some(ToolRole::Bot));
+        // An agent working for a bot finishes with task_complete: the bot opens the review.
+        assert_eq!(ToolRole::parse("worker"), Some(ToolRole::Worker));
+        assert!(ToolRole::Worker.tools().contains(&"task_complete"));
+        assert!(!ToolRole::Worker.tools().contains(&"request_review"));
+        assert!(
+            ToolRole::Agent.tools().contains(&"request_review") && ToolRole::Bot.tools().contains(&"request_review")
+        );
+        let mut worker: Vec<&str> = ToolRole::Worker.tools().to_vec();
+        worker.push("request_review");
+        worker.sort_unstable();
+        let mut agent: Vec<&str> = ToolRole::Agent.tools().to_vec();
+        agent.sort_unstable();
+        assert_eq!(worker, agent);
     }
 
     #[test]

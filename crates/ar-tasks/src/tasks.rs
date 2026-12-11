@@ -583,6 +583,16 @@ impl Tasks {
         self.all().find(|task| task.is_open() && task.threads.executing.as_ref() == Some(thread))
     }
 
+    /// The bot `thread` works for: its ticket's assignee, when it's a bot's
+    /// ticket the thread executes. Such an agent doesn't ask for review; it
+    /// completes, and the bot opens the review.
+    pub fn works_for_bot(&self, thread: &ThreadRef) -> Option<&str> {
+        match &self.executed_by(thread)?.assignee {
+            Assignee::Bot { id } => Some(id),
+            _ => None,
+        }
+    }
+
     /// Threads that execute tasks, including completed tasks and tasks in the trash.
     pub fn executing_threads(&self) -> impl Iterator<Item = &ThreadRef> {
         self.records().filter_map(|task| task.threads.executing.as_ref())
@@ -1164,6 +1174,13 @@ impl Run<'_> {
         thread_meta: &impl Fn(&ThreadRef) -> Result<Option<ThreadMeta>, Refused>,
     ) -> Result<(), Refused> {
         let title = non_empty(&new.title, "A review needs a title")?;
+        if let Actor::Agent { thread } = &self.actor
+            && let Some(bot) = self.tasks.works_for_bot(thread)
+        {
+            return Err(Refused::NotAllowed(format!(
+                "You work for {bot}: finish with task_complete; {bot} opens the review."
+            )));
+        }
         let thread = new.thread.clone().or_else(|| match &self.actor {
             Actor::Agent { thread } => Some(thread.clone()),
             _ => None,
@@ -1184,7 +1201,7 @@ impl Run<'_> {
         if let Some(current) = self.tasks.review_for_request(&on) {
             let id = current.id;
             let request = std::mem::take(&mut new.request);
-            self.update_review(id, request, new.version, pin.as_ref(), texts);
+            self.update_review(id, request, new.version, pin.as_ref(), thread, texts);
             return Ok(());
         }
         let reviewer = self.first_reviewer(ticket, thread.as_ref(), thread_meta)?;
@@ -1274,7 +1291,7 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// The author of review `id` changed the work and asks again: it shows
+    /// Review `id`'s work changed and `asker` asks again, and so hears the answers from now on: it shows
     /// the work as it is now, the threads whose lines changed are outdated,
     /// and it waits on its reviewer (an approval not merged yet is void).
     /// With `pin`, the git connector pins the work for it as that asks:
@@ -1285,11 +1302,16 @@ impl Run<'_> {
         update: ReviewRequest,
         version: Option<crate::model::ReviewVersion>,
         pin: Option<&crate::review_git::PinAsk>,
+        asker: Option<ThreadRef>,
         texts: &Texts,
     ) {
         let (at, by) = (self.now, self.actor.clone());
         let review = self.tasks.reviews.get_mut(&id).expect("the review was found");
         review.status = ReviewStatus::Open;
+        // Whoever asks again hears the answers from now on.
+        if asker.is_some() {
+            review.requester = asker;
+        }
         let request = &mut review.request;
         request.answer = None;
         if let Some(target) = pin.map(|pin| pin.target.clone()) {

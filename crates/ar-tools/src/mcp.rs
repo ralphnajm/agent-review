@@ -130,6 +130,20 @@ Small fixes the user asks you to merge directly can skip review.
 Squash-merge into the base once the review is approved or the user tells you to merge.
 Push only when told to.";
 
+/// The repo guidance for a session of `role`: an agent working for a bot
+/// finishes with `task_complete`, and the bot asks for the review.
+fn repo_guidance(role: ToolRole) -> String {
+    if role != ToolRole::Worker {
+        return REPO_GUIDANCE.to_owned();
+    }
+    REPO_GUIDANCE
+        .replace(
+            "Use request_review when the change should be reviewed. Set target to the base branch on the first request. Updates keep that target. Review is the default for tasks.",
+            "You work for a bot: when the work is committed on your branch, finish with task_complete and name the branch in the outcome. The bot opens the review and passes on what comes back; if it asks for changes, make them, commit and complete again.",
+        )
+        .replace("When asking for another review, summarize the round in a few lines without repeating each thread.\n", "")
+}
+
 /// How agents show tickets and reviews as cards in their messages
 /// ([`ar_tasks::widgets`]), with one short example.
 const CARDS_GUIDANCE: &str = r#"## Cards in your messages
@@ -142,7 +156,7 @@ An action's "do" is open (its ticket or review, or a "url" or "thread"), start o
 /// What the app adds to every session's system prompt: context only (where
 /// the agent works and the app's conventions), never the tools, which
 /// describe themselves. Each agent keeps its own prompt.
-pub fn session_prompt(info: &WorkspaceInfo, scratch: &Path) -> String {
+pub fn session_prompt(info: &WorkspaceInfo, scratch: &Path, role: ToolRole) -> String {
     let mut text = String::from(
         "You're running inside Agent Hub, a desktop app where the user chats with you and sees a file viewer \
          of the folder you work in beside the conversation.",
@@ -164,7 +178,7 @@ pub fn session_prompt(info: &WorkspaceInfo, scratch: &Path) -> String {
     if info.root.is_some() {
         text.push_str("\nThe user sees your work as the changes not committed yet, against this folder's HEAD.");
         text.push_str("\n\n");
-        text.push_str(REPO_GUIDANCE);
+        text.push_str(&repo_guidance(role));
         text.push('\n');
     }
     text.push('\n');
@@ -828,7 +842,7 @@ mod tests {
             branch: Some("fix".into()),
             base_branch: Some("main".into()),
         };
-        let prompt = session_prompt(&info, Path::new("/data/t1.scratch"));
+        let prompt = session_prompt(&info, Path::new("/data/t1.scratch"), ToolRole::Agent);
         assert!(prompt.contains("You work in /p/app-fix, a git worktree of /p/app, on the branch fix."), "{prompt}");
         assert!(prompt.contains("its own target/), and don't create other worktrees."), "{prompt}");
         assert!(prompt.contains("changes not committed yet, against this folder's HEAD"), "{prompt}");
@@ -847,6 +861,14 @@ mod tests {
         }
         assert!(REPO_GUIDANCE.lines().count() <= 15);
 
+        // An agent working for a bot finishes with task_complete: the bot opens the review.
+        let worker = session_prompt(&info, Path::new("/data/t1.scratch"), ToolRole::Worker);
+        assert!(
+            worker.contains("You work for a bot: when the work is committed on your branch, finish with task_complete")
+        );
+        assert!(!worker.contains("Use request_review") && !worker.contains("asking for another review"), "{worker}");
+        assert!(worker.contains("When you make a review change as asked, resolve the thread without a reply."));
+
         let checkout = WorkspaceInfo {
             folder: PathBuf::from("/p/app"),
             root: Some(PathBuf::from("/p/app")),
@@ -854,12 +876,12 @@ mod tests {
             branch: Some("main".into()),
             base_branch: Some("main".into()),
         };
-        let prompt = session_prompt(&checkout, Path::new("/data/t1.scratch"));
+        let prompt = session_prompt(&checkout, Path::new("/data/t1.scratch"), ToolRole::Agent);
         assert!(prompt.contains(REPO_GUIDANCE), "{prompt}");
         assert!(!prompt.contains("don't create other worktrees"), "{prompt}");
 
         let plain = WorkspaceInfo { root: None, branch: None, base_branch: None, ..checkout };
-        let prompt = session_prompt(&plain, Path::new("/data/t1.scratch"));
+        let prompt = session_prompt(&plain, Path::new("/data/t1.scratch"), ToolRole::Agent);
         assert!(!prompt.contains("## Working in a repo"), "{prompt}");
     }
 

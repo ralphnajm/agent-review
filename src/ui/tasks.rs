@@ -236,6 +236,16 @@ impl WorkspaceView {
                         .then(|| self.tasks.tasks().get(task).and_then(|task| task.outcome.clone()))
                         .flatten()
                         .map(|text| ar_tasks::files::absolute(&text, &FileStore::app().task_dir(task)));
+                    // Its agent has no request_review: the bot opens the review of its work.
+                    let worked = to == Status::InReview
+                        && self.tasks.tasks().get(task).is_some_and(|task| task.threads.executing.is_some());
+                    let outcome = if worked {
+                        let hint =
+                            format!("Open its review with request_review (ticket {task}) when it should be reviewed.");
+                        Some(outcome.map_or(hint.clone(), |outcome| format!("{outcome}\n\n{hint}")))
+                    } else {
+                        outcome
+                    };
                     let path = vec![from.label().to_lowercase(), to.label().to_lowercase()];
                     self.queue_bot_notice(
                         &id,

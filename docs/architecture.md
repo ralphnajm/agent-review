@@ -442,11 +442,15 @@ review, as it does every ticket.
   closes as merged with that commit, whoever merged it.
 - **Reviewers and answers.** A review waits on its `reviewers` (`Reviewer`: a party, who
   added them and their note). The first comes from where the work came from, never from its
-  author (`Run::first_reviewer`): the assignee of the ticket it's on, so a bot's worker's
-  review waits on the bot, which decides whether the operator should look too; for a review
-  on a thread, whoever started the thread (its first participant: the operator for their
-  chats, a bot for its threads). A review whose author would be its own first reviewer (a bot
-  asking about its own ticket) waits on the operator. `request_review` has no reviewer to
+  author (`Run::first_reviewer`): the assignee of the ticket it's on; for a review on a
+  thread, whoever started the thread (its first participant: the operator for their chats, a
+  bot for its threads). A review whose author would be its own first reviewer (a bot asking
+  about its own ticket) waits on the operator. An agent working a bot's ticket has no
+  `request_review` (`Tasks::works_for_bot`; its session has the `worker` tool role, and the
+  core refuses the call): it finishes with `task_complete`, and the bot opens the review of
+  the ticket's work with `request_review` and `ticket`, so the bot is the requester and hears
+  the operator's answers and comments through the usual routing. Whoever asks again becomes
+  the requester. `request_review` has no reviewer to
   pick. Anyone but the author (`CodeReview::is_author`: who asked, or the agent of the thread
   that asked or works on its ticket) adds reviewers while it's open (`Op::AddReviewer`: the
   `review_add_reviewer` tool, and Add reviewer on the review screen's Overview); it then waits
@@ -749,7 +753,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `task_plan` | Reads a task's [Plan](#plans) (its current version, or the one asked for, with the list of versions), writes a new version (`plan`; approved when its assignee or the operator writes it, proposed otherwise), or approves or sends back the proposed version (`decision`, with a `note`), which only its assignee or the operator may. `task_create` takes `plan` too. |
 | `task_add_file` | Copies a file (a path, relative to the caller's repo) into a task's files, on its own or with a comment that embeds it; the answer gives the Markdown that embeds it. `task_create`'s and `task_update`'s purpose, `task_update`'s comment (with a status change or without) and `task_comment`'s text do the same for each Markdown image or link to a local file (`FileStore::upload`), rewriting it to the stored file in place; a link to a missing file fails the call with nothing changed. |
 | `task_delete`, `task_restore` | Delete a task (optionally with its subtasks) or bring a deleted one back, with the subtasks deleted with it when asked. Tasks that waited for a deleted task no longer do. |
-| `request_review` | Asks for a review of the caller's committed work, as a pull request: opens its ticket's review (or, with no ticket, one on the calling thread), or updates the one already open (same id). It waits on whom the work is for (its ticket's assignee, or whoever started the thread), never on a reviewer the caller names: a `reviewer` argument is refused. The first request requires `target` (for example, `"target": "main"`). Updates keep the target and reviewers. Each request records the commit IDs of its comparison and the time. The answer comes back to the thread, each comment with its thread number, file and line (see [Reviews](#reviews)). |
+| `request_review` | Asks for a review of the caller's committed work, as a pull request: opens its ticket's review (or, with no ticket, one on the calling thread), or updates the one already open (same id); a bot gives `ticket` for the work an agent did for it, which an agent working for a bot doesn't ask for itself (it has no `request_review`: it completes). It waits on whom the work is for (its ticket's assignee, or whoever started the thread), never on a reviewer the caller names: a `reviewer` argument is refused. The first request requires `target` (for example, `"target": "main"`). Updates keep the target and reviewers. Each request records the commit IDs of its comparison and the time. The answer comes back to the thread, each comment with its thread number, file and line (see [Reviews](#reviews)). |
 | `review_list`, `review_get` | List the reviews of every repo with their state, reviewers, open threads and last update, and read one (`CR-12`): what it shows, every thread with its replies and whether it's open, resolved or outdated, and its timeline with recorded request versions. A task id a review had before it was its own entity (`t71`) still reads it. The `task_*` tools never return reviews. |
 | `review_add_reviewer` | Asks another party (`operator`, `bot:<id>` or `person:<id>`) to review a review too, with an optional note: it then waits on them as well, and they hear of it. Refused for the review's author. |
 | `review_comment` | Comments on a review's conversation (no thread or path), replies in one of its threads, resolves it or opens it again, or starts a thread on a file, a line or a range of lines (`start_line`/`start_side` to `line`/`side`, as GitHub's API has them; a range can run from removed lines to added ones). Any bot or conversation agent can use it. Separate reviewer comments are batched before delivery. |

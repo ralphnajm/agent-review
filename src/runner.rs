@@ -762,6 +762,12 @@ impl ThreadRunner {
         }
     }
 
+    /// Whether the thread works a bot's ticket: it has no `request_review`, and finishes with
+    /// `task_complete` for the bot to open the review.
+    fn works_for_bot(&self) -> bool {
+        matches!(self.task_party, Some(Participant::Bot(_)))
+    }
+
     /// Replaces the task's participant and returns any requests the new assignee needs.
     pub fn set_task_party(
         &mut self,
@@ -2174,8 +2180,15 @@ impl ThreadRunner {
             tracing::error!("Could not make the chat's folder {}: {err}", folder.display());
         }
         let launch_in = self.session_folder.as_deref().filter(|folder| folder.is_dir()).unwrap_or(&self.cwd);
-        // A bot's sessions get the bot's tools, and start knowing who it is.
-        let role = if self.bot.is_some() { ToolRole::Bot } else { ToolRole::Agent };
+        // A bot's sessions get the bot's tools, and start knowing who it is; an agent working
+        // for a bot gets none to ask for a review: it completes, and the bot opens the review.
+        let role = if self.bot.is_some() {
+            ToolRole::Bot
+        } else if self.works_for_bot() {
+            ToolRole::Worker
+        } else {
+            ToolRole::Agent
+        };
         // Its last handoff is the session's first message, or else part of what it starts knowing.
         let handed_over = self.transcript.began_with_handoff();
         let bot_prompt = self.bot.as_ref().and_then(|bot| bot.prompt(handed_over));
@@ -2205,7 +2218,7 @@ impl ThreadRunner {
                 let info = (!ar_store::settings::is_no_repo(&self.cwd)
                     && (folder.info.root.is_none() || folder.path() != path))
                     .then(|| ar_repo::files::WorkspaceInfo::of(path));
-                let context = mcp::session_prompt(info.as_ref().unwrap_or(&folder.info), &scratch);
+                let context = mcp::session_prompt(info.as_ref().unwrap_or(&folder.info), &scratch, role);
                 bot_prompt.map_or(context.clone(), |bot| format!("{context}\n\n{bot}"))
             }),
             // A bot keeps its memory in its home, without asking each time.

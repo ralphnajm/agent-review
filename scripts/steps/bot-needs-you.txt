@@ -1,6 +1,6 @@
 # A bot shows "Needs you" only for what its own thread asks the user, never
 # for its tasks: a worker's permission request goes to the bot, and a task of the
-# bot's in review waits on the bot, and so does the review its worker asks for.
+# bot's in review waits on the bot, and so does its worker's finished work.
 # When the bot itself asks the user, its row
 # says what it asks, and clicking it opens on the question.
 # The bot Watcher comes from files kept before the data layer.
@@ -25,8 +25,8 @@ sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner 
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Handed in\", \"purpose\": \"Done.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_review"}'
 entity task "title=Handed in" status=in_review assignee.type=bot assignee.id=watcher
-# The worker asks for a code review: it waits on the bot, whose ticket it is, as the ticket does.
-sh python3 scripts/mcp-call.py "Task AH-1: Probe the fixture" request_review '{"target":"main","title": "Look at the run", "summary": "Ran it."}' "for the bot watcher on AH-1"
+# The worker completes (it has no code review to ask for): the ticket waits on the bot, its assignee.
+sh python3 scripts/mcp-call.py "Task AH-1: Probe the fixture" task_complete '{"outcome":"Ran it."}'
 entity task "title=Probe the fixture" status=in_review assignee.type=bot assignee.id=watcher
 # The bot hears of both, and is done with them.
 within 28 item AH-1: in development → in review

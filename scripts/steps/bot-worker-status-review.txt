@@ -1,7 +1,7 @@
-# A bot's worker has no review state of its own: it asks for a review, is idle
-# while the review waits, and shows running again as it works on the answer,
-# also when its agent goes on by itself once a job it left running in the
-# background ends. Its card links its review, with the review's own state.
+# A bot's worker has no review state of its own: it completes and is idle while
+# its bot opens the review and the review waits, and shows running again as it
+# works on what its bot passes on, also when its agent goes on by itself once a
+# job it left running in the background ends.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click 25 65
 text Start a chat
@@ -16,20 +16,22 @@ item OK: hello watcher
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Probe the job\", \"purpose\": \"Say hello.\", \"project\": \"$PROJECT\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 entity thread "title=Task AH-1: Probe the job" state=idle
-# The worker asks for a review, which waits on its bot, the ticket's assignee: it's idle, not in review, and its review waits.
-sh python3 scripts/mcp-call.py "Task AH-1: Probe the job" request_review '{"target":"main","title": "Look at the job", "summary": "Said hello."}' "Review CR-1 is open for the bot watcher"
-entity review id=r1 reviewers.0.party.type=bot reviewers.0.party.id=watcher
+# The worker completes, and its bot opens the review of its work: it's idle, not in review, and the review waits on you.
+sh python3 scripts/mcp-call.py "Task AH-1: Probe the job" task_complete '{"outcome":"Said hello."}'
+sh python3 scripts/mcp-call.py "hello watcher" request_review '{"ticket":"t1","target":"main","title": "Look at the job", "summary": "Said hello."}' "Review CR-1 is open for the operator"
+entity review id=r1 requester.id=19d0000000a-1-0 reviewers.0.party.id=operator
 entity thread "title=Task AH-1: Probe the job" state=idle
-sh python3 scripts/mcp-call.py "hello watcher" thread_list '{}' "[idle] Task AH-1: Probe the job (Claude Code), works on AH-1, asked for review CR-1 (review requested)"
+sh python3 scripts/mcp-call.py "hello watcher" thread_list '{}' "[idle] Task AH-1: Probe the job (Claude Code), works on AH-1"
 shot asked
-# The bot asks for changes: the worker runs the job in the background and ends its turn.
-sh python3 scripts/mcp-call.py "hello watcher" review_answer '{"review": "r1", "verdict": "request_changes", "note": "Run the background job."}' "Review CR-1"
+# Changes are asked for and the bot passes on what needs doing: the worker runs the job in the background and ends its turn.
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
+sh python3 scripts/mcp-call.py "hello watcher" thread_send '{"thread": "@Task AH-1: Probe the job", "message": "Run the background job."}'
 item Started the job.
 entity thread "title=Task AH-1: Probe the job" state=idle
 shot job-running
 # The job ends and its agent goes on by itself, with no message: running, live and saved.
 entity thread "title=Task AH-1: Probe the job" state=running
-sh python3 scripts/mcp-call.py "hello watcher" thread_list '{}' "[running] Task AH-1: Probe the job (Claude Code), works on AH-1, asked for review CR-1 (changes requested)"
+sh python3 scripts/mcp-call.py "hello watcher" thread_list '{}' "[running] Task AH-1: Probe the job (Claude Code), works on AH-1"
 text 1 task running
 click 835 746                 # the pill opens the running tasks
 move 680 698                  # the worker's row
