@@ -31,7 +31,7 @@ click All tasks, 1            # the bot's ticket
 click AH-1 Tidy the readme
 text Leave a comment…
 shot task-page
-click 525 292
+click 525 262
 sql SELECT count(*) FROM entities AS ui JOIN entities AS worker ON worker.id = json_extract(ui.body, '$.value[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'chat' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task AH-1: Tidy the readme' => 1
 shot opened-from-task
 click my own chat
