@@ -401,6 +401,10 @@ class Session:
             return f"Couldn't merge: {branch} doesn't apply to {base}."
         try:
             folder = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).parent
+            # Only ever in a check-ui fixture, never the operator's own repo.
+            fixture = Path(os.environ["XDG_DATA_HOME"]).resolve().parents[1]
+            if not folder.resolve().is_relative_to(fixture):
+                return f"Couldn't merge: {folder} is outside the check-ui fixture {fixture}."
             git("checkout", "-q", base)
             git("merge", "--squash", "-q", branch)
             git("commit", "-qm", f"Merge the work of {branch}")
