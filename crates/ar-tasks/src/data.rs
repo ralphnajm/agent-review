@@ -12,10 +12,11 @@ use serde::{Deserialize, Serialize};
 use ar_data::{Action, Entity, Error, Reader, Refused as DataRefused, Tx};
 use ar_store::thread_data::{StoredThread, project_key};
 
+use crate::documents::{self, DocVersion};
 use crate::history::Entry;
 use crate::model::{Status, Task, TaskId};
 use crate::permissions::Role;
-use crate::plan::Plan;
+use crate::plan::{Plan, PlanRecord};
 use crate::query::{AssigneeFilter, Filter};
 use crate::review::{CodeReview, ReviewId};
 use crate::tasks::{Applied, Op, Refused, Tasks};
@@ -77,25 +78,36 @@ impl Entity for ReviewCounter {
     }
 }
 
-impl Entity for Plan {
+/// What a ticket keeps of its Plan; the text is in its document.
+impl Entity for PlanRecord {
     const KIND: &'static str = "task_plan";
     fn id(&self) -> String {
         self.task.key()
     }
 }
 
-/// The kinds a view of the tasks follows: their reviews, Plans and the people they're for too.
-pub const KINDS: &[&str] =
-    &[Task::KIND, Counter::KIND, CodeReview::KIND, ReviewCounter::KIND, Plan::KIND, crate::people::Person::KIND];
+/// The kinds a view of the tasks follows: their reviews, Plans (and the documents they're
+/// written in) and the people they're for too.
+pub const KINDS: &[&str] = &[
+    Task::KIND,
+    Counter::KIND,
+    CodeReview::KIND,
+    ReviewCounter::KIND,
+    PlanRecord::KIND,
+    DocVersion::KIND,
+    crate::people::Person::KIND,
+];
 
 /// Every task (the deleted ones too, for restoring) and every review, and
 /// the numbers the next of each get.
 pub fn load(read: &Reader<'_>) -> Result<Tasks, Error> {
     let next = read.get::<Counter>("next")?.map_or(1, |counter| counter.next);
     let next_review = read.get::<ReviewCounter>("next")?.map_or(1, |counter| counter.next);
-    Ok(Tasks::new(read.all::<Task>()?, next)
-        .with_reviews(read.all::<CodeReview>()?, next_review)
-        .with_plans(read.all::<Plan>()?))
+    let mut plans = Vec::new();
+    for record in read.all::<PlanRecord>()? {
+        plans.push(Plan::from_record(&record, documents::versions(read, record.document)?));
+    }
+    Ok(Tasks::new(read.all::<Task>()?, next).with_reviews(read.all::<CodeReview>()?, next_review).with_plans(plans))
 }
 
 /// Review `id`, if it's kept.
@@ -335,7 +347,7 @@ fn applied_as(
         Ok(applied) => applied,
         Err(refused) => return Ok(Err(refused)),
     };
-    write(tx, &before, &tasks, &applied)?;
+    write(tx, role, &before, &mut tasks, &applied)?;
     // What the review shows is the git connector's to pin, once it's recorded.
     if let (Op::RequestReview { review: crate::NewReview { pin: Some(pin), .. }, .. }, Some(review)) =
         (op, applied.review.and_then(|id| tasks.review(id)))
@@ -363,7 +375,13 @@ pub(crate) fn append_history<'a>(
 }
 
 /// Writes what changed from `before` to `tasks`, with the history `applied` added.
-fn write(tx: &mut Tx<'_>, before: &Tasks, tasks: &Tasks, applied: &Applied) -> Result<(), DataRefused> {
+fn write(
+    tx: &mut Tx<'_>,
+    role: &Role,
+    before: &Tasks,
+    tasks: &mut Tasks,
+    applied: &Applied,
+) -> Result<(), DataRefused> {
     for task in tasks.records() {
         let previous = before.get_including_deleted(task.id);
         if previous != Some(task) {
@@ -392,10 +410,46 @@ fn write(tx: &mut Tx<'_>, before: &Tasks, tasks: &Tasks, applied: &Applied) -> R
     if tasks.next_review_number() != before.next_review_number() {
         tx.put(&ReviewCounter { next: tasks.next_review_number() });
     }
-    for plan in tasks.plan_records() {
-        if before.plan_records().find(|old| old.task == plan.task) != Some(plan) {
-            tx.put(plan);
+    write_plans(tx, role, before, tasks)
+}
+
+/// Keeps the Plans that changed in their documents: the document is made (in the Plans folder, linked to
+/// its ticket) with the plan's first version, each new version is one of the document's, and the ticket
+/// keeps how each stands.
+fn write_plans(tx: &mut Tx<'_>, role: &Role, before: &Tasks, tasks: &mut Tasks) -> Result<(), DataRefused> {
+    let changed: Vec<Plan> = tasks
+        .plan_records()
+        .filter(|plan| before.plan_records().find(|old| old.task == plan.task) != Some(*plan))
+        .cloned()
+        .collect();
+    for plan in changed {
+        let document = if let Some(document) = plan.document {
+            document
+        } else {
+            let first = plan.versions.first().ok_or_else(|| DataRefused::Invalid("A plan has a version".into()))?;
+            let ticket = tasks.get_including_deleted(plan.task);
+            let title = crate::plan::document_title(plan.task, ticket.map_or("", |task| task.title.as_str()));
+            let document = documents::new_plan_document(tx, &title, first.author.clone(), first.written)?;
+            documents::link_plan(tx, role, plan.task, document)?;
+            tasks.set_plan_document(plan.task, document);
+            document
+        };
+        let kept = before.plan_records().find(|old| old.task == plan.task).and_then(|old| old.versions.last());
+        let kept = kept.map_or(0, |last| last.n);
+        for version in plan.versions.iter().filter(|version| version.n > kept) {
+            documents::put_plan_version(
+                tx,
+                &DocVersion {
+                    document,
+                    n: version.n,
+                    text: version.text.clone(),
+                    author: version.author.clone(),
+                    written: version.written,
+                    note: version.note.clone(),
+                },
+            )?;
         }
+        tx.put(&plan.record(document));
     }
     Ok(())
 }

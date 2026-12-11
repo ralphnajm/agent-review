@@ -15,6 +15,7 @@ use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_component::text::TextView;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
+use super::copy_button::CopyFeedback;
 use super::task_detail::section_heading;
 use super::task_files;
 use super::workspace::WorkspaceView;
@@ -142,6 +143,10 @@ impl WorkspaceView {
                     .child(SharedString::from(facts)),
             )
             .children(versions)
+            .children(plan.document.map(|key| {
+                // The plan is this document: its key, to copy.
+                CopyFeedback::chip(&self.ticket_copy, ("plan-document", id.0).into(), key.to_string(), cx)
+            }))
             .child(
                 Button::new("edit-plan")
                     .icon(icon(IconName::Pencil, IconSize::Sm))
@@ -280,7 +285,7 @@ impl WorkspaceView {
                 && current.state != PlanState::Superseded
         });
         if !text.is_empty() && !unchanged {
-            if self.task_op(Op::WritePlan { id, text, request: None }, cx).is_none() {
+            if self.task_op(Op::WritePlan { id, text, request: None, note: None }, cx).is_none() {
                 self.board.plan.editor = Some((id, editor));
                 return;
             }

@@ -463,7 +463,7 @@ fn answer(
     let own = base.tasks().executed_by(caller).map(|task| task.id);
     let resolve = |id: Option<TaskId>| id.or(own).ok_or_else(|| "You have no task here; give the task's id".to_owned());
     match call {
-        Call::Document(request) => crate::documents::answer(base.hub(), role, own, request),
+        Call::Document(request) => document_answer(base, role, own, request),
         Call::Get(id) => {
             let id = resolve(id)?;
             let tasks = base.tasks();
@@ -621,6 +621,32 @@ fn answer(
     }
 }
 
+/// What a document tool answers. Editing a ticket's plan is writing a version of its Plan, which
+/// the ticket's rules decide on and the app follows as any plan written.
+fn document_answer(
+    base: &mut impl TaskBase,
+    role: &Role,
+    own: Option<TaskId>,
+    request: crate::documents::Call,
+) -> std::result::Result<String, String> {
+    if let crate::documents::Call::DocUpdate { key, text, note } = &request {
+        let found = base
+            .hub()
+            .read(|read| Ok((ar_tasks::documents::plan_of(read, *key)?, ar_tasks::documents::document(read, *key)?)))
+            .map_err(|err| err.to_string())?;
+        if let (Some(plan), Some(doc)) = found {
+            if doc.state == ar_tasks::documents::DocState::Archived {
+                return Err(format!("Restore {key} before editing it"));
+            }
+            let (id, text, note) = (plan.task, text.clone(), note.clone());
+            base.apply(role, Op::WritePlan { id, text, request: None, note })?;
+            let version = base.tasks().plan(id).and_then(|plan| plan.latest()).map_or(0, |version| version.n);
+            return Ok(format!("{{\n  \"key\": \"{key}\",\n  \"version\": {version}\n}}"));
+        }
+    }
+    crate::documents::answer(base.hub(), role, own, request)
+}
+
 /// What `task_plan` answers for `act` on task `id`'s Plan, by `role` from `caller`.
 fn plan_answer(
     base: &mut impl TaskBase,
@@ -640,8 +666,13 @@ fn plan_answer(
                 Some(n) => plan.version(n).ok_or(format!("{id}'s plan has no version {n}"))?,
                 None => plan.current().ok_or(format!("{id} has no plan yet"))?,
             };
-            let mut text =
-                format!("Plan of {id} ({}), {}\n\n{}", task.title, plan_version_line(shown), shown.text.trim());
+            let document = plan.document.map_or_default(|key| format!(", {key}"));
+            let mut text = format!(
+                "Plan of {id} ({}){document}, {}\n\n{}",
+                task.title,
+                plan_version_line(shown),
+                shown.text.trim()
+            );
             if plan.versions.len() > 1 {
                 text.push_str("\n\nVersions:");
                 for version in &plan.versions {
@@ -651,7 +682,7 @@ fn plan_answer(
             Ok(text)
         }
         PlanCall::Write(text) => {
-            base.apply(role, Op::WritePlan { id, text, request: None })?;
+            base.apply(role, Op::WritePlan { id, text, request: None, note: None })?;
             let plan = base.tasks().plan(id).ok_or("The plan wasn't written")?;
             let written = plan.latest().ok_or("The plan wasn't written")?;
             if written.state == PlanState::Approved {
@@ -1541,7 +1572,8 @@ pub fn full(tasks: &Tasks, task: &Task, history: &[Entry], files: &FileStore) ->
     }
     if let Some(plan) = tasks.plan(task.id) {
         let shown = [plan.approved(), plan.proposed()].into_iter().flatten().map(plan_version_line);
-        let _ = write!(text, "\nPlan: {} (read it with task_plan)", shown.collect::<Vec<_>>().join("; "));
+        let document = plan.document.map_or_default(|key| format!(" {key}"));
+        let _ = write!(text, "\nPlan{document}: {} (read it with task_plan)", shown.collect::<Vec<_>>().join("; "));
     }
     if let Some(review) = tasks.review_of(task.id) {
         let _ = write!(text, "\nReview: {}", review_heading(review));

@@ -12,7 +12,12 @@ type hello hubie
 key Return
 within 15 item OK: hello hubie
 sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Export the board\", \"purpose\": \"Teams paste the board into spreadsheets by hand.\", \"project\": \"$PROJECT\", \"assignee\": \"operator\", \"plan\": \"1. Add **Export** to the board's menu\n2. Write the tasks shown as CSV, subtasks after their parent\n3. Check that it opens in a spreadsheet\"}" "Made"
-entity task_plan task=t1 versions.0.state=proposed versions.0.author.type=bot versions.0.author.id=hubie
+entity task_plan task=t1 versions.0.state=proposed
+sql SELECT json_extract(body, '$.author.id') FROM entities WHERE kind = 'doc_version' AND id = 'DOC-1.0000000001' => hubie
+# Its plan is DOC-1, in the Plans folder, linked to the ticket as its Implementation plan.
+sql SELECT json_extract(body, '$.title') FROM entities WHERE kind = 'document' AND id = 'DOC-1' => AH-1 plan: Export the board
+sql SELECT json_extract(body, '$.documents[0].key') || ' ' || json_extract(body, '$.documents[0].label') FROM entities WHERE kind = 'task' AND id = 't1' => DOC-1 Implementation plan
+sql SELECT json_extract(folder.body, '$.name') FROM entities doc JOIN entities folder ON folder.kind = 'doc_folder' AND folder.id = CAST(json_extract(doc.body, '$.folder') AS TEXT) WHERE doc.kind = 'document' AND doc.id = 'DOC-1' => Plans
 log Desktop notification: AH-1: Export the board: A plan waits on your approval
 sh python3 scripts/mcp-call.py "hello hubie" task_plan '{"id": "t1"}' "version 1: proposed (written by bot:hubie)"
 # Only the assignee approves it.
@@ -35,8 +40,10 @@ text Save version
 key ctrl+End Return
 type 4. Note it in the changelog
 key ctrl+Return
-entity task_plan task=t1 versions.0.state=superseded versions.1.state=approved versions.1.author.type=operator
+entity task_plan task=t1 versions.0.state=superseded versions.1.state=approved
+sql SELECT json_extract(body, '$.author.type') FROM entities WHERE kind = 'doc_version' AND id = 'DOC-1.0000000002' => operator
 text Plan v2 Approved
+text Copy DOC-1
 text wrote version 2 of the plan
 text Plan version 1
 settled
@@ -44,4 +51,10 @@ shot approved
 click Plan version 1
 text Plan v1 Superseded
 shot history
-sh python3 scripts/mcp-call.py "hello hubie" task_get '{"id": "t1"}' "Plan: version 2: approved (written by the operator)"
+sh python3 scripts/mcp-call.py "hello hubie" task_get '{"id": "t1"}' "Plan DOC-1: version 2: approved (written by the operator)"
+# Editing the plan's document is writing a version of the plan: a bot's edit of a ticket that
+# isn't its own is proposed, and the approved version stays the plan.
+sh python3 scripts/mcp-call.py "hello hubie" doc_update '{"key": "DOC-1", "text": "1. Rewrite it", "note": "Smaller"}' '"version": 3'
+entity task_plan task=t1 versions.1.state=approved versions.2.state=proposed
+sql SELECT count(*) FROM entities WHERE kind = 'doc_version' AND json_extract(body, '$.document') = 'DOC-1' => 3
+sh python3 scripts/mcp-call.py "hello hubie" task_plan '{"id": "t1"}' "version 3: proposed (written by bot:hubie)"

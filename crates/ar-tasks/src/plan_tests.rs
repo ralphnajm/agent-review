@@ -42,7 +42,7 @@ fn states(tasks: &Tasks, id: TaskId) -> Vec<PlanState> {
 }
 
 fn write(tasks: &mut Tasks, role: &Role, id: TaskId, text: &str) -> Applied {
-    tasks.apply(role, Op::WritePlan { id, text: text.into(), request: None }, 300).unwrap()
+    tasks.apply(role, Op::WritePlan { id, text: text.into(), request: None, note: None }, 300).unwrap()
 }
 
 fn decide(id: TaskId, version: Option<u32>, approve: bool) -> Op {
@@ -107,7 +107,7 @@ fn a_plan_mode_plan_becomes_a_proposed_version_and_approving_it_marks_it_approve
     let worker = thread("worker");
     tasks.apply(&Role::App, Op::Start { id, thread: worker.clone() }, 200).unwrap();
     let agent = Role::Agent { thread: worker.clone() };
-    let submitted = Op::WritePlan { id, text: "1. Read\n2. Change".into(), request: Some("r1".into()) };
+    let submitted = Op::WritePlan { id, text: "1. Read\n2. Change".into(), request: Some("r1".into()), note: None };
     let applied = tasks.apply(&agent, submitted.clone(), 300).unwrap();
     let version = tasks.plan(id).unwrap().for_request("r1").unwrap();
     assert_eq!((version.n, version.state), (1, PlanState::Proposed));
@@ -127,7 +127,9 @@ fn a_plan_mode_plan_becomes_a_proposed_version_and_approving_it_marks_it_approve
     assert_eq!(applied.entries[0].1.actor, Actor::Operator);
 
     // Its next plan, sent back on the ticket, answers the request it waits on.
-    tasks.apply(&agent, Op::WritePlan { id, text: "1. Rewrite".into(), request: Some("r2".into()) }, 500).unwrap();
+    tasks
+        .apply(&agent, Op::WritePlan { id, text: "1. Rewrite".into(), request: Some("r2".into()), note: None }, 500)
+        .unwrap();
     let sent_back = Op::DecidePlan { id, version: None, approve: false, note: Some("Too much".into()), by: None };
     let applied = tasks.apply(&Role::Operator, sent_back, 600).unwrap();
     assert_eq!(states(&tasks, id), [PlanState::Approved, PlanState::Rejected]);
@@ -197,7 +199,7 @@ fn the_data_layer_keeps_plans_with_their_tasks() {
     let with_plan = NewTask { plan: Some("1. Read".into()), ..new("Fix it") };
     let (applied, _) = apply(&Role::Operator, Op::Create(with_plan));
     let id = applied.created.unwrap();
-    apply(&bot(), Op::WritePlan { id, text: "1. Read twice".into(), request: None });
+    apply(&bot(), Op::WritePlan { id, text: "1. Read twice".into(), request: None, note: None });
     let tasks = hub.read(data::load).unwrap();
     assert_eq!(states(&tasks, id), [PlanState::Approved, PlanState::Proposed]);
     let history = hub.read(|read| data::history(read, id)).unwrap();

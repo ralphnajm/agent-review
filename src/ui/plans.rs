@@ -18,7 +18,7 @@ impl WorkspaceView {
     pub(super) fn plan_requested(&mut self, thread: &ThreadRef, request: &PermissionRequest, cx: &mut Context<Self>) {
         let Some(Prompt::Plan { plan }) = &request.prompt else { return };
         let Some(id) = self.tasks.tasks().executed_by(thread).map(|task| task.id) else { return };
-        let op = Op::WritePlan { id, text: plan.clone(), request: Some(request.id.clone()) };
+        let op = Op::WritePlan { id, text: plan.clone(), request: Some(request.id.clone()), note: None };
         if let Err(err) = self.apply_task(&Role::Agent { thread: thread.clone() }, op, cx) {
             tracing::warn!(thread = %thread.id, "Couldn't keep the plan as {id}'s: {err}");
         }

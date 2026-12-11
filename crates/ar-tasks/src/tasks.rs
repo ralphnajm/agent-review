@@ -300,6 +300,8 @@ pub enum Op {
         id: TaskId,
         text: String,
         request: Option<String>,
+        /// What changed, kept with the version.
+        note: Option<String>,
     },
     /// Approves version `version` of the task's Plan (the one proposed when
     /// `None`), or sends it back with `note`: the operator or its assignee
@@ -470,6 +472,19 @@ impl Tasks {
     /// The Plan of task `id`, if it has one.
     pub fn plan(&self, id: TaskId) -> Option<&Plan> {
         self.plans.get(&id).filter(|plan| !plan.versions.is_empty())
+    }
+
+    /// Task `id`'s plan is kept in `document`, linked to it as its Implementation plan.
+    pub(crate) fn set_plan_document(&mut self, id: TaskId, document: crate::documents::DocId) {
+        if let Some(plan) = self.plans.get_mut(&id) {
+            plan.document = Some(document);
+        }
+        if let Some(task) = self.tasks.get_mut(&id)
+            && !task.documents.iter().any(|link| link.key == document)
+        {
+            let label = Some(crate::plan::LINK_LABEL.to_owned());
+            task.documents.push(crate::documents::DocLink { key: document, label });
+        }
     }
 
     /// Every Plan kept, those of deleted tasks too.
@@ -864,9 +879,9 @@ impl Run<'_> {
                 self.task_mut_checked(id)?.idle = idle;
                 Ok(())
             }
-            Op::WritePlan { id, text, request } => {
+            Op::WritePlan { id, text, request, note } => {
                 self.task(id)?;
-                self.write_plan(id, &text, request)
+                self.write_plan(id, &text, request, note)
             }
             Op::DecidePlan { id, version, approve, note, by } => self.decide_plan(id, version, approve, note, by),
         }
@@ -875,7 +890,13 @@ impl Run<'_> {
     /// Writes `text` as the next version of `id`'s Plan, by the actor: approved
     /// when it's the operator or the task's assignee. A request already written
     /// (asked again, as after a restart) changes nothing.
-    fn write_plan(&mut self, id: TaskId, text: &str, request: Option<String>) -> Result<(), Refused> {
+    fn write_plan(
+        &mut self,
+        id: TaskId,
+        text: &str,
+        request: Option<String>,
+        note: Option<String>,
+    ) -> Result<(), Refused> {
         let text = non_empty(text, "The plan is empty")?;
         let plan = self.tasks.plans.entry(id).or_insert_with(|| Plan::new(id));
         if request.as_deref().is_some_and(|request| plan.for_request(request).is_some()) {
@@ -884,7 +905,8 @@ impl Run<'_> {
         let assignee = &self.tasks.tasks[&id].assignee;
         let approved = self.actor == Actor::Operator || assignee.is(&self.actor);
         let plan = self.tasks.plans.get_mut(&id).expect("the plan was made");
-        let version = plan.write(text, self.actor.clone(), approved, request, self.now);
+        let note = note.map(|note| note.trim().to_owned()).filter(|note| !note.is_empty());
+        let version = plan.write(text, self.actor.clone(), approved, request, note, self.now);
         let event = if approved { PlanEvent::Written } else { PlanEvent::Proposed };
         self.record(id, Change::Plan { version, event });
         Ok(())
@@ -1150,7 +1172,7 @@ impl Run<'_> {
             self.record(id, Change::Watching { watch: true, party: None });
         }
         if let Some(plan) = new.plan.filter(|plan| !plan.trim().is_empty()) {
-            self.write_plan(id, &plan, None)?;
+            self.write_plan(id, &plan, None, None)?;
         }
         Ok(())
     }

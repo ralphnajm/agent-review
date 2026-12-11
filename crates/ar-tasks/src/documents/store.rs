@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use super::{DocId, DocLink, DocState, DocVersion, Document, Folder, FolderFilter, FolderId};
 use crate::data::{acts_as, append_history};
 use crate::history::{Change, Entry, Field};
-use crate::{Role, Task, TaskId};
+use crate::plan::PlanRecord;
+use crate::{Actor, Role, Task, TaskId};
 
 /// Reads a document by stable key, including archived documents.
 pub fn document(read: &Reader<'_>, key: DocId) -> Result<Option<Document>, Error> {
@@ -54,6 +55,11 @@ pub fn folders(read: &Reader<'_>) -> Result<Vec<Folder>, Error> {
     let mut folders = read.all::<Folder>()?;
     folders.sort_by_key(|folder| (folder.parent, folder.order, folder.id));
     Ok(folders)
+}
+
+/// The plan kept in document `key`, if it's some ticket's.
+pub fn plan_of(read: &Reader<'_>, key: DocId) -> Result<Option<PlanRecord>, Error> {
+    Ok(read.filter::<PlanRecord>("json_extract(body, '$.document') = ?2", &[&key.key()])?.into_iter().next())
 }
 
 /// Finds tickets from the links they own, including tickets in Recently deleted.
@@ -159,6 +165,18 @@ fn run(tx: &mut Tx<'_>, role: &Role, op: &Op) -> Result<Applied, Refused> {
             if doc.state == DocState::Archived {
                 return Err(Refused::Invalid(format!("Restore {key} before editing it")));
             }
+            // A plan's edit is a version of the plan, which its ticket's rules decide on:
+            // approved as written by the operator or the assignee, else proposed.
+            if let Some(plan) = plan_of(&tx.read(), *key).map_err(invalid)? {
+                let op = crate::tasks::Op::WritePlan {
+                    id: plan.task,
+                    text: text.clone(),
+                    request: None,
+                    note: note.clone(),
+                };
+                crate::data::run_as(tx, role, &op, None)?;
+                return Ok(doc_result(&require_document(&tx.read(), *key)?));
+            }
             doc.latest = doc.latest.checked_add(1).ok_or_else(|| Refused::Invalid("Version limit reached".into()))?;
             doc.updated = tx.now();
             write_version(tx, &doc, text, role, note.clone());
@@ -193,7 +211,12 @@ fn run(tx: &mut Tx<'_>, role: &Role, op: &Op) -> Result<Applied, Refused> {
             require_document(&tx.read(), link.key)?;
             change_link(tx, role, *task, link.key, Some(link))
         }
-        Op::Detach { task, key } => change_link(tx, role, *task, *key, None),
+        Op::Detach { task, key } => {
+            if plan_of(&tx.read(), *key).map_err(invalid)?.is_some_and(|plan| plan.task == *task) {
+                return Err(Refused::Invalid(format!("{key} is {task}'s plan: it stays linked")));
+            }
+            change_link(tx, role, *task, *key, None)
+        }
     }
 }
 
@@ -228,6 +251,56 @@ fn create(
     tx.put(&doc);
     tx.put(&counter);
     Ok(doc_result(&doc))
+}
+
+/// The library's Plans folder (at its root), made when the first plan needs it.
+pub(crate) fn plan_folder(tx: &mut Tx<'_>) -> Result<FolderId, Refused> {
+    let found = folders(&tx.read()).map_err(invalid)?;
+    if let Some(folder) = found.iter().find(|folder| folder.parent.is_none() && folder.name == crate::plan::FOLDER) {
+        return Ok(folder.id);
+    }
+    let Applied::Folder(id) = create_folder(tx, crate::plan::FOLDER, None)? else {
+        unreachable!("a folder was made");
+    };
+    Ok(id)
+}
+
+/// Makes the document of a plan, in the Plans folder and without a version yet: its versions
+/// follow, through [`put_plan_version`].
+pub(crate) fn new_plan_document(tx: &mut Tx<'_>, title: &str, author: Actor, now: i64) -> Result<DocId, Refused> {
+    let folder = plan_folder(tx)?;
+    let mut counter = counter(&tx.read())?;
+    let key = DocId(counter.next_doc);
+    counter.next_doc = next_number(counter.next_doc)?;
+    let title = named(title, "A document needs a title")?;
+    tx.put(&Document {
+        id: key,
+        title,
+        folder: Some(folder),
+        state: DocState::Active,
+        author,
+        created: now,
+        updated: now,
+        latest: 0,
+    });
+    tx.put(&counter);
+    Ok(key)
+}
+
+/// Keeps `version` as a version of the plan's document, and the latest it has.
+pub(crate) fn put_plan_version(tx: &mut Tx<'_>, version: &DocVersion) -> Result<(), Refused> {
+    let mut doc = require_document(&tx.read(), version.document)?;
+    doc.latest = doc.latest.max(version.n);
+    doc.updated = doc.updated.max(version.written);
+    tx.put(&doc);
+    tx.put(version);
+    Ok(())
+}
+
+/// Links ticket `task` to `key` as its Implementation plan, as the history of the ticket says.
+pub(crate) fn link_plan(tx: &mut Tx<'_>, role: &Role, task: TaskId, key: DocId) -> Result<(), Refused> {
+    let link = DocLink { key, label: Some(crate::plan::LINK_LABEL.to_owned()) };
+    change_link(tx, role, task, key, Some(&link)).map(drop)
 }
 
 fn write_version(tx: &mut Tx<'_>, doc: &Document, text: &str, role: &Role, note: Option<String>) {
@@ -386,4 +459,25 @@ fn named(name: &str, missing: &str) -> Result<String, Refused> {
 
 fn invalid(err: impl std::fmt::Display) -> Refused {
     Refused::Invalid(err.to_string())
+}
+
+/// One version of a plan as it was written, for [`keep_plan_document`].
+#[derive(Debug, Clone)]
+pub struct Written {
+    pub text: String,
+    pub author: Actor,
+    /// Unix seconds.
+    pub written: i64,
+}
+
+/// Makes the document of a plan from the versions it was written in (numbered from 1, in order):
+/// the document in the Plans folder, and the key it's kept under. The ticket's link is the caller's.
+pub fn keep_plan_document(tx: &mut Tx<'_>, title: &str, versions: &[Written]) -> Result<DocId, Refused> {
+    let first = versions.first().ok_or_else(|| Refused::Invalid("A plan has a version".into()))?;
+    let document = new_plan_document(tx, title, first.author.clone(), first.written)?;
+    for (n, version) in (1..).zip(versions) {
+        let (text, author, written) = (version.text.clone(), version.author.clone(), version.written);
+        put_plan_version(tx, &DocVersion { document, n, text, author, written, note: None })?;
+    }
+    Ok(document)
 }

@@ -2,7 +2,10 @@
 
 mod store;
 
-pub use store::{Applied, DocAction, Op, backlinks, document, folders, list, version, versions};
+pub use store::{
+    Applied, DocAction, Op, Written, backlinks, document, folders, keep_plan_document, list, plan_of, version, versions,
+};
+pub(crate) use store::{link_plan, new_plan_document, put_plan_version};
 
 use std::fmt;
 use std::str::FromStr;

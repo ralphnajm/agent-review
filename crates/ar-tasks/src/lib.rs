@@ -53,6 +53,8 @@ pub mod widgets;
 #[cfg(test)]
 mod data_tests;
 #[cfg(test)]
+mod plan_document_tests;
+#[cfg(test)]
 mod plan_tests;
 #[cfg(test)]
 mod review_tests;

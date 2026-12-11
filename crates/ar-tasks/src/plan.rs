@@ -12,20 +12,60 @@
 //!
 //! This is the plan approved before work starts, not the step list an agent
 //! keeps inside its thread (`set_plan`).
+//!
+//! Stored, a plan is a document ([`crate::documents`]) in the Plans folder,
+//! linked to its ticket as its "Implementation plan": the document's versions
+//! are the plan's versions, and hold their text, author and time. The ticket
+//! keeps what the document doesn't know, in a [`PlanRecord`]: where each
+//! version stands and how it was decided, keyed by the version's number.
 
 use serde::{Deserialize, Serialize};
 
+use crate::documents::{DocId, DocVersion};
 use crate::model::{Actor, TaskId};
 
+/// The label of the link from a ticket to its plan's document.
+pub const LINK_LABEL: &str = "Implementation plan";
+
+/// The folder, at the library's root, that plans' documents are kept in.
+pub const FOLDER: &str = "Plans";
+
+/// The title of the document of `task`'s plan.
+pub fn document_title(task: TaskId, ticket_title: &str) -> String {
+    format!("{task} plan: {}", ticket_title.trim())
+}
+
 /// A ticket's Plan, every version of it, oldest first.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub task: TaskId,
+    /// The document its versions are kept in, once written.
+    pub document: Option<DocId>,
     pub versions: Vec<PlanVersion>,
 }
 
-/// One version of a Plan: its text, who wrote it and when, and where it stands.
+/// What a ticket keeps of its Plan: its document, and where each of the
+/// document's versions stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanRecord {
+    pub task: TaskId,
+    pub document: DocId,
+    pub versions: Vec<PlanStatus>,
+}
+
+/// Where version `n` of a plan's document stands, and how it was decided.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanStatus {
+    pub n: u32,
+    pub state: PlanState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided: Option<PlanDecision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+}
+
+/// One version of a Plan: its text, who wrote it and when, and where it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanVersion {
     /// Numbered from 1, in the order they were written.
     pub n: u32,
@@ -34,13 +74,13 @@ pub struct PlanVersion {
     pub author: Actor,
     /// Unix seconds.
     pub written: i64,
+    /// What its author said of the change, when they did.
+    pub note: Option<String>,
     pub state: PlanState,
     /// Who approved it or sent it back, when, and what they said; kept once it's superseded.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided: Option<PlanDecision>,
     /// The request its author's agent waits on for it (plan mode's), when it came as one:
     /// deciding the version answers it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
 }
 
@@ -88,7 +128,45 @@ impl PlanVersion {
 
 impl Plan {
     pub fn new(task: TaskId) -> Self {
-        Self { task, versions: Vec::new() }
+        Self { task, document: None, versions: Vec::new() }
+    }
+
+    /// The plan `record` keeps, with the text of its document's `versions`. A
+    /// version of the document that was never decided (written some other way)
+    /// is superseded.
+    pub fn from_record(record: &PlanRecord, versions: Vec<DocVersion>) -> Self {
+        let versions = versions
+            .into_iter()
+            .map(|written| {
+                let status = record.versions.iter().find(|status| status.n == written.n);
+                PlanVersion {
+                    n: written.n,
+                    text: written.text,
+                    author: written.author,
+                    written: written.written,
+                    note: written.note,
+                    state: status.map_or(PlanState::Superseded, |status| status.state),
+                    decided: status.and_then(|status| status.decided.clone()),
+                    request: status.and_then(|status| status.request.clone()),
+                }
+            })
+            .collect();
+        Self { task: record.task, document: Some(record.document), versions }
+    }
+
+    /// What the ticket keeps of this plan, once it has its `document`.
+    pub fn record(&self, document: DocId) -> PlanRecord {
+        let versions = self
+            .versions
+            .iter()
+            .map(|version| PlanStatus {
+                n: version.n,
+                state: version.state,
+                decided: version.decided.clone(),
+                request: version.request.clone(),
+            })
+            .collect();
+        PlanRecord { task: self.task, document, versions }
     }
 
     /// Version `n`.
@@ -130,6 +208,7 @@ impl Plan {
         author: Actor,
         approved: bool,
         request: Option<String>,
+        note: Option<String>,
         now: i64,
     ) -> u32 {
         let n = self.versions.last().map_or(1, |last| last.n + 1);
@@ -149,7 +228,7 @@ impl Plan {
         } else {
             (PlanState::Proposed, None)
         };
-        self.versions.push(PlanVersion { n, text, author, written: now, state, decided, request });
+        self.versions.push(PlanVersion { n, text, author, written: now, note, state, decided, request });
         n
     }
 
@@ -221,14 +300,14 @@ mod tests {
     #[test]
     fn an_approved_version_supersedes_the_old_and_a_proposal_waits_beside_it() {
         let mut plan = Plan::new(TaskId(4));
-        assert_eq!(plan.write("1. Read".into(), Actor::Operator, true, None, 10), 1);
+        assert_eq!(plan.write("1. Read".into(), Actor::Operator, true, None, None, 10), 1);
         assert_eq!(plan.approved().map(|version| version.n), Some(1));
         // Proposed, it leaves the approved one in force.
-        assert_eq!(plan.write("1. Read\n2. Test".into(), bot(), false, None, 20), 2);
+        assert_eq!(plan.write("1. Read\n2. Test".into(), bot(), false, None, None, 20), 2);
         assert_eq!(plan.approved().map(|version| version.n), Some(1));
         assert_eq!(plan.current().map(|version| version.n), Some(2));
         // A newer proposal takes the older's place.
-        assert_eq!(plan.write("1. Test".into(), bot(), false, None, 30), 3);
+        assert_eq!(plan.write("1. Test".into(), bot(), false, None, None, 30), 3);
         assert_eq!(plan.version(2).unwrap().state, PlanState::Superseded);
         // Approved, it supersedes the one approved before.
         plan.decide(3, true, Actor::Operator, None, 40).unwrap();
@@ -238,7 +317,7 @@ mod tests {
         assert!(plan.decide(3, true, Actor::Operator, None, 50).unwrap_err().contains("approved already"));
         assert!(plan.decide(2, true, Actor::Operator, None, 50).unwrap_err().contains("superseded"));
         // Written approved, it supersedes it in turn.
-        plan.write("1. Ship".into(), Actor::Operator, true, None, 60);
+        plan.write("1. Ship".into(), Actor::Operator, true, None, None, 60);
         assert_eq!(plan.version(3).unwrap().state, PlanState::Superseded);
         assert_eq!(plan.approved().map(|version| version.n), Some(4));
     }
@@ -246,8 +325,8 @@ mod tests {
     #[test]
     fn a_version_sent_back_keeps_its_feedback_and_the_plan_in_force() {
         let mut plan = Plan::new(TaskId(4));
-        plan.write("1. Read".into(), Actor::Operator, true, None, 10);
-        plan.write("1. Rewrite it all".into(), bot(), false, Some("r1".into()), 20);
+        plan.write("1. Read".into(), Actor::Operator, true, None, None, 10);
+        plan.write("1. Rewrite it all".into(), bot(), false, Some("r1".into()), None, 20);
         plan.decide(2, false, Actor::Operator, Some("Too much".into()), 30).unwrap();
         let sent_back = plan.for_request("r1").unwrap();
         assert_eq!(sent_back.state, PlanState::Rejected);

@@ -24,6 +24,8 @@ mod general_comments_as_comments;
 mod interrupted_usage_pauses;
 #[path = "2026_12_10_mcp_servers_everywhere.rs"]
 mod mcp_servers_everywhere;
+#[path = "2026_12_11_plans_as_documents.rs"]
+mod plans_as_documents;
 #[path = "2026_12_08_queued_usage_limit_notices.rs"]
 mod queued_usage_limit_notices;
 #[path = "2026_12_10_review_pins_and_claims_numbered.rs"]
@@ -67,6 +69,9 @@ pub const SCRIPTS: &[Script] = &[
     // Normalize old states before scripts that read typed threads, tasks and
     // history: those fail on a state the app no longer knows. Both scripts
     // read raw rows only, so they need nothing before them.
+    // Raw rows only, and before every script that loads the tasks typed, which read a plan as its
+    // ticket keeps it now.
+    plans_as_documents::SCRIPT,
     threads_without_review_state::SCRIPT,
     blocked_tasks_to_do::SCRIPT,
     interrupted_usage_pauses::SCRIPT,

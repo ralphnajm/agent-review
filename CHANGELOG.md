@@ -12,6 +12,7 @@ the app you work with your agents in. It runs on GPUI, the UI framework of the Z
 same on Linux, macOS and Windows.
 
 ### Changed
+- A ticket's plan is now a document in the Plans folder, linked to the ticket as its Implementation plan: its versions are the document's history, editing the document writes a new version of the plan (approved or proposed as before), and existing plans move over with every version.
 - While a tool call runs, its row alone says "Running": the line under the conversation no longer repeats it (its space stays, so nothing moves between calls). The work's heading, its calls and a subagent's tool count share one text size, and a subagent with no calls yet no longer shows "0 tools".
 - A code review keeps your place when it updates while you read it: comments, replies and state changes move nothing, the Overview holds what you're reading when things above it grow, and a new commit keeps Files at the file you were reading.
 - A review opened from a chat (a link, a card or a hover card) opens beside the chat, in a side view you can resize, so you can keep talking to your agent while you read it; **Open full** shows it on its own page, and Close or Escape gives the chat its width back. Reviews opened from the board, a ticket or Waiting on me still open on their own page.
