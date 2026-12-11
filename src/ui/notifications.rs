@@ -6,7 +6,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use gpui::{App, AppContext as _, Context, IntoElement, Styled as _, Window, div, px};
-use gpui_component::ActiveTheme as _;
+use gpui_component::notification::Notification;
+use gpui_component::{ActiveTheme as _, WindowExt as _};
 
 use ar_agents::Prompt;
 use ar_agents::transcript::{Item, ToolStatus};
@@ -16,6 +17,15 @@ use ar_tasks::{Actor, Party, ReviewId, Status, Task, TaskId, Tasks, ThreadRef, s
 use super::board::Rail;
 use super::workspace::WorkspaceView;
 use crate::runner::ThreadRunner;
+
+/// Shows `note` in the window the user is in, for code that has no window of its
+/// own at hand; it appears once the update in progress is done.
+pub(super) fn toast(note: Notification, cx: &mut App) {
+    cx.defer(move |cx| {
+        let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else { return };
+        let _ = window.update(cx, |_, window, cx| window.push_notification(note, cx));
+    });
+}
 
 pub(super) fn unread_dot(cx: &App) -> impl IntoElement {
     div().size(px(6.)).flex_none().rounded_full().bg(cx.theme().primary)

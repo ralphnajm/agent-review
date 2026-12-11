@@ -2,7 +2,8 @@
 # "2 limit resets available", with a primary Apply for the reset that expires
 # soonest and that reset's windows and expiry under it, warned within 48 hours.
 # "See more resets" lists the other with its own Apply. Apply confirms first,
-# then spends that reset: the limit lifts and one reset is left. Codex is
+# then spends that reset: the limit lifts, one reset is left, and a toast says
+# it applied (the card itself says nothing: it never changes height). Codex is
 # scripts/fake-codex.py, whose account has the two resets the setup writes and
 # a 5-hour window used up for an hour.
 # setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
@@ -23,15 +24,17 @@ shot confirm
 click 808 494
 notext Reset Codex's limits now?
 within 30 sql SELECT json_type(body, '$.reset_attempt.result.Ok') = 'null' FROM entities WHERE kind = 'usage' AND id = 'codex' => 1
+# The toast isn't in the accessibility tree: the app logs what it says, and the shot shows it.
+within 10 log Limit reset: Limit reset applied
+shot toast
 sql SELECT json_extract(body, '$.status.limit_resets.available_count') FROM entities WHERE kind = 'usage' AND id = 'codex' => 1
 # Apply spent the reset that expires soonest.
 sql SELECT json_extract(body, '$.status.limit_resets.resets[0].id') FROM entities WHERE kind = 'usage' AND id = 'codex' => credit-later
 # The popover closed with the dialog; opened again, the card offers the one
-# reset left, with nothing more to see, and says the last one applied.
+# reset left, with nothing more to see.
 click 1255 884
 notext Limited until
 text Limit reset available
 notext See more resets
 scroll 1120 700 10
-text Limit reset applied
 shot applied

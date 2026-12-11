@@ -79,8 +79,6 @@ pub struct Board {
     focus: Option<FocusHandle>,
     /// The task page's comment box, for the selected task.
     pub comment: Option<Entity<gpui_component::input::TextareaState>>,
-    /// What went wrong with the last change.
-    pub error: Option<String>,
     /// The selected task's title or description, while being edited.
     pub editing: Option<Editing>,
     /// Where the board and the list are scrolled to.
@@ -413,13 +411,9 @@ impl WorkspaceView {
     /// Applies `op` for the user, keeping what went wrong to show.
     pub(super) fn task_op(&mut self, op: Op, cx: &mut Context<Self>) -> Option<ar_tasks::Applied> {
         match self.apply_task(&Role::Operator, op, cx) {
-            Ok(applied) => {
-                self.board.error = None;
-                Some(applied)
-            }
+            Ok(applied) => Some(applied),
             Err(err) => {
-                self.board.error = Some(err.to_string());
-                cx.notify();
+                super::notifications::toast(gpui_component::notification::Notification::error(err.to_string()), cx);
                 None
             }
         }
@@ -817,7 +811,6 @@ impl WorkspaceView {
     fn set_scope(&mut self, scope: Scope) {
         self.clear_task_page();
         self.board.scope = scope;
-        self.board.error = None;
     }
 
     /// Restores a deleted task, with the subtasks deleted together with it when asked.
@@ -1022,16 +1015,6 @@ impl WorkspaceView {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .when_some(self.board.error.clone(), |this, error| {
-                        this.child(
-                            div()
-                                .px_4()
-                                .pt_3()
-                                .text(Text::Sm, cx)
-                                .text_color(theme.danger)
-                                .child(SharedString::from(error)),
-                        )
-                    })
                     .children(chips.map(|chips| div().px_4().pt_3().child(chips)))
                     .child(body),
             )

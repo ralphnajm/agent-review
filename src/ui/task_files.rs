@@ -12,9 +12,11 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Paste, Textarea, TextareaState};
+use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::attachments::{self, Clipped};
+use super::notifications::toast;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::icons::{IconName, icon};
@@ -134,7 +136,7 @@ impl WorkspaceView {
                         Clipped::Image(..) => "the image".to_owned(),
                         Clipped::Path(path) => path.display().to_string(),
                     };
-                    self.board.error = Some(format!("Could not attach {what}: {err}"));
+                    toast(Notification::error(format!("Could not attach {what}: {err}")), cx);
                 }
             }
         }
@@ -194,7 +196,7 @@ impl WorkspaceView {
         for path in paths {
             match store.add(id, &path, &Actor::Operator, now()) {
                 Ok(file) => added.push(file),
-                Err(err) => self.board.error = Some(format!("Could not attach {}: {err}", path.display())),
+                Err(err) => toast(Notification::error(format!("Could not attach {}: {err}", path.display())), cx),
             }
         }
         if added.is_empty() {

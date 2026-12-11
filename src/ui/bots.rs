@@ -2,12 +2,14 @@
 //! its task threads, and its settings (`bot_settings.rs`). The bots are
 //! listed with the chats (`conversations.rs`).
 
+use super::notifications::toast;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_component::notification::Notification;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 
@@ -176,8 +178,7 @@ impl WorkspaceView {
                 self.open_bot(&id, window, cx);
             }
             Err(err) => {
-                form.error = Some(format!("Couldn't make the bot: {err}"));
-                cx.notify();
+                toast(Notification::error(format!("Couldn't make the bot: {err}")), cx);
             }
         }
     }

@@ -14,6 +14,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Confirm, DialogFooter};
+use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use super::workspace::WorkspaceView;
@@ -331,8 +332,7 @@ impl WorkspaceView {
                         view.update(cx, |this, cx| this.continue_thread(&thread, &to, &Role::Operator, cx).map(|_| ()));
                     match result {
                         Ok(Err(err)) => {
-                            confirmed.borrow_mut().error = Some(err.into());
-                            window.refresh();
+                            window.push_notification(Notification::error(err), cx);
                             false
                         }
                         _ => true,

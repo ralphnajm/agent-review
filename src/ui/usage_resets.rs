@@ -8,12 +8,15 @@ use ar_agents::usage::{LimitReset, LimitResets, ResetRequest, UsageStatus};
 use ar_data::Actor;
 use ar_data::usage::UsageAction;
 use gpui::{
-    AnyElement, App, AppContext as _, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Role, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, AsyncWindowContext, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Role, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::dialog::{Confirm, DialogFooter};
 use gpui_component::notification::Notification;
+use gpui_component::notification::NotificationType;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use crate::data;
@@ -26,38 +29,17 @@ const TWO_DAYS: i64 = 48 * 3600;
 const A_WEEK: i64 = 7 * 86_400;
 const CLAUDE_USAGE_SETTINGS: &str = "https://claude.ai/settings/usage";
 
-/// The card offering `agent`'s banked resets, the one that expires soonest
-/// first, and how the last Apply went.
+/// The card offering `agent`'s banked resets, the one that expires soonest first.
 pub(super) fn section(agent: AgentKind, status: Option<&UsageStatus>, now: i64, cx: &App) -> Option<AnyElement> {
     let book = UsageBook::global(cx)?;
     let state = book.read(cx);
     let summary = status.and_then(|status| status.limit_resets.as_ref());
-    let attempt = state.reset_attempt(agent).filter(|attempt| attempt.result.is_none() || now - attempt.at < 180);
+    let pending = state.reset_attempt(agent).is_some_and(|attempt| attempt.result.is_none());
     let count = summary.map_or(0, |summary| summary.remaining(now));
     let theme = cx.theme();
     let read_failed = state.error(agent).is_some();
-    let outcome = attempt.map(|attempt| {
-        let (message, color) = match &attempt.result {
-            None => ("Applying limit reset…".to_owned(), theme.muted_foreground),
-            Some(Ok(())) if read_failed => {
-                ("Limit reset applied. Couldn't refresh usage yet.".to_owned(), theme.warning)
-            }
-            Some(Ok(())) => ("Limit reset applied".to_owned(), theme.success),
-            Some(Err(message)) => (message.clone(), theme.danger),
-        };
-        div()
-            .id("limit-reset-outcome")
-            .role(Role::Status)
-            .aria_label(message.clone())
-            .text(Text::Sm, cx)
-            .text_color(color)
-            .child(message)
-    });
-    let Some(summary) = summary.filter(|_| count > 0) else {
-        return outcome.map(IntoElement::into_any_element);
-    };
+    let summary = summary.filter(|_| count > 0)?;
     let expanded = state.resets_expanded(agent);
-    let pending = attempt.is_some_and(|attempt| attempt.result.is_none());
     let apply_disabled = pending || read_failed;
     let mut resets: Vec<_> = summary.available(now).collect();
     resets.sort_by_key(|reset| reset.expires_at.unwrap_or(i64::MAX));
@@ -118,7 +100,18 @@ pub(super) fn section(agent: AgentKind, status: Option<&UsageStatus>, now: i64, 
             h_flex()
                 .gap_2()
                 .child(icon(IconName::TimerReset, IconSize::Md).text_color(theme.primary))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(title)),
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().flex_1())
+                .when(read_failed, |row| {
+                    row.child(
+                        div()
+                            .id(("limit-reset-stale", agent as usize))
+                            .role(Role::Status)
+                            .aria_label("Couldn't refresh limit resets.")
+                            .tooltip(|window, cx| Tooltip::new("Couldn't refresh limit resets.").build(window, cx))
+                            .child(icon(IconName::TriangleAlert, IconSize::Sm).text_color(theme.warning)),
+                    )
+                }),
         )
         .child(
             div().text(Text::Xs, cx).text_color(expiry_color(soonest.and_then(|reset| reset.expires_at))).child(next),
@@ -139,11 +132,6 @@ pub(super) fn section(agent: AgentKind, status: Option<&UsageStatus>, now: i64, 
             list = list.child(row.children(apply(("apply-limit-reset", usize::MAX), None)));
         }
         card = card.child(list);
-    }
-    if let Some(outcome) = outcome {
-        card = card.child(outcome);
-    } else if read_failed {
-        card = card.child(div().text(Text::Sm, cx).text_color(theme.warning).child("Couldn't refresh limit resets."));
     }
     Some(card.into_any_element())
 }
@@ -195,6 +183,49 @@ fn date(at: i64, format: &str) -> String {
 
 fn window_name(reset: &LimitReset) -> String {
     if reset.windows.is_empty() { "Usage limits".into() } else { reset.windows.join(" and ") }
+}
+
+/// How an Apply ended: its result, and whether usage couldn't be read after it.
+#[derive(Debug, PartialEq)]
+struct Outcome {
+    result: Result<(), String>,
+    read_failed: bool,
+}
+
+fn reset_note(outcome: &Outcome) -> (NotificationType, String) {
+    match (&outcome.result, outcome.read_failed) {
+        (Ok(()), false) => (NotificationType::Success, "Limit reset applied".into()),
+        (Ok(()), true) => (NotificationType::Warning, "Limit reset applied. Couldn't refresh usage yet.".into()),
+        (Err(message), _) => (NotificationType::Error, message.clone()),
+    }
+}
+
+fn reset_toast(outcome: &Outcome) -> Notification {
+    Notification::from(reset_note(outcome))
+}
+
+/// Waits for the attempt `key` of `agent` to finish; `None` if the book or the window is gone.
+async fn attempt_finished(agent: AgentKind, key: String, cx: &mut AsyncWindowContext) -> Option<Outcome> {
+    let (sender, receiver) = async_channel::bounded(1);
+    let _watch = cx
+        .update(|_, cx| {
+            let book = UsageBook::global(cx)?;
+            let check = move |book: &UsageBook| {
+                let attempt = book.reset_attempt(agent).filter(|attempt| attempt.idempotency_key == key)?;
+                Some(Outcome { result: attempt.result.clone()?, read_failed: book.error(agent).is_some() })
+            };
+            // It may have finished already.
+            if let Some(outcome) = check(book.read(cx)) {
+                let _ = sender.try_send(outcome);
+            }
+            Some(cx.observe(&book, move |book, cx| {
+                if let Some(outcome) = check(book.read(cx)) {
+                    let _ = sender.try_send(outcome);
+                }
+            }))
+        })
+        .ok()??;
+    receiver.recv().await.ok()
 }
 
 #[derive(Clone, Debug)]
@@ -260,7 +291,9 @@ fn show_confirmation(confirmation: ResetConfirmation, window: &mut Window, cx: &
             .overlay_closable(false)
             .child(div().text(Text::Sm, cx).child(confirmation.detail()))
             .on_ok(move |_, window, cx| {
-                let action = selection.confirm(uuid::Uuid::new_v4().to_string());
+                let key = uuid::Uuid::new_v4().to_string();
+                let agent = selection.agent;
+                let action = selection.confirm(key.clone());
                 let hub = data::hub(cx);
                 window
                     .spawn(cx, async move |cx| {
@@ -269,7 +302,12 @@ fn show_confirmation(confirmation: ResetConfirmation, window: &mut Window, cx: &
                             let _ = cx.update(|window, cx| {
                                 window.push_notification(Notification::error(err.to_string()), cx);
                             });
+                            return;
                         }
+                        // The window that asked says how it went, once, whichever other windows show the card.
+                        let Some(outcome) = attempt_finished(agent, key, cx).await else { return };
+                        tracing::info!("Limit reset: {}", reset_note(&outcome).1);
+                        let _ = cx.update(|window, cx| window.push_notification(reset_toast(&outcome), cx));
                     })
                     .detach();
                 true
@@ -294,6 +332,14 @@ fn show_confirmation(confirmation: ResetConfirmation, window: &mut Window, cx: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_outcome_of_an_apply_is_a_toast() {
+        let note = |result, read_failed| reset_note(&Outcome { result, read_failed });
+        assert!(matches!(note(Ok(()), false), (NotificationType::Success, text) if text == "Limit reset applied"));
+        assert!(matches!(note(Ok(()), true), (NotificationType::Warning, _)));
+        assert!(matches!(note(Err("no".into()), false), (NotificationType::Error, text) if text == "no"));
+    }
 
     #[test]
     fn a_close_expiry_says_how_long_is_left() {

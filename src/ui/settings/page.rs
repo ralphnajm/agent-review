@@ -22,10 +22,12 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use super::{Change, changes, store};
 use crate::config;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::notifications::toast;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
 use ar_agents::{AgentKind, DetectedAgent, Readiness};
 use ar_store::settings::schema::{self, Def, Kind, Tab};
+use gpui_component::notification::Notification;
 
 /// The widest the settings read.
 pub(super) const COLUMN: f32 = 720.;
@@ -104,8 +106,6 @@ pub struct SettingsPage {
     scroll: ScrollHandle,
     /// The sizes of the app's folders, by setting id, once measured.
     pub(super) sizes: HashMap<&'static str, u64>,
-    /// What went wrong with the last change.
-    pub(super) error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -214,7 +214,6 @@ impl SettingsPage {
             highlight: None,
             scroll: ScrollHandle::new(),
             sizes: HashMap::new(),
-            error: None,
             _subscriptions: subscriptions,
         }
     }
@@ -266,8 +265,9 @@ impl SettingsPage {
     }
 
     /// Sets `def` to `value`, at once.
+    #[allow(clippy::unused_self)] // kept a method: callers set through the page
     pub(super) fn set(&mut self, def: &Def, value: serde_json::Value, cx: &mut Context<Self>) {
-        self.error = store().set(&def.id, value).err().map(|err| err.to_string());
+        report(store().set(&def.id, value).err().map(|err| err.to_string()), cx);
         cx.notify();
     }
 
@@ -287,12 +287,11 @@ impl SettingsPage {
             this.update_in(cx, |this, window, cx| {
                 match saved {
                     Ok(()) => {
-                        this.error = None;
                         if let Some(field) = this.fields.get(def.id.as_str()) {
                             field.set_value("", window, cx);
                         }
                     }
-                    Err(err) => this.error = Some(format!("{err:#}")),
+                    Err(err) => report(Some(format!("{err:#}")), cx),
                 }
                 cx.notify();
             })
@@ -308,8 +307,8 @@ impl SettingsPage {
         };
         cx.spawn(async move |this, cx| {
             let cleared = clear.await;
-            this.update(cx, |this, cx| {
-                this.error = cleared.err().map(|err| format!("Could not clear it: {err:#}"));
+            this.update(cx, |_, cx| {
+                report(cleared.err().map(|err| format!("Could not clear it: {err:#}")), cx);
                 cx.notify();
             })
         })
@@ -318,7 +317,7 @@ impl SettingsPage {
 
     /// Puts `def` back to its default.
     pub(super) fn reset(&mut self, def: &Def, window: &mut Window, cx: &mut Context<Self>) {
-        self.error = store().reset(&def.id).err().map(|err| err.to_string());
+        report(store().reset(&def.id).err().map(|err| err.to_string()), cx);
         if let Some(field) = self.fields.get(def.id.as_str()) {
             field.set_value(&field_text(def), window, cx);
         }
@@ -453,8 +452,8 @@ impl SettingsPage {
             let cleared = cx.background_spawn(async move { clear_folder(&folder) });
             cx.spawn(async move |this, cx| {
                 let cleared = cleared.await;
-                let _ = this.update(cx, |this, cx| {
-                    this.error = cleared.err().map(|err| format!("Couldn't clear the caches: {err}"));
+                let _ = this.update(cx, |_, cx| {
+                    report(cleared.err().map(|err| format!("Couldn't clear the caches: {err}")), cx);
                     Self::measure(cx);
                 });
             })
@@ -462,7 +461,7 @@ impl SettingsPage {
             return;
         }
         if let Err(err) = std::fs::create_dir_all(&folder) {
-            self.error = Some(format!("Couldn't make {}: {err}", folder.display()));
+            report(Some(format!("Couldn't make {}: {err}", folder.display())), cx);
         }
         cx.open_with_system(&folder);
     }
@@ -755,23 +754,7 @@ impl Render for SettingsPage {
                 .child(self.render_results(cx))
                 .into_any_element()
         };
-        let error = self.error.clone().map(|error| {
-            div()
-                .w_full()
-                .px_6()
-                .py_2()
-                .border_b_1()
-                .border_color(theme.border)
-                .text(Text::Sm, cx)
-                .text_color(theme.danger)
-                .child(SharedString::from(error))
-        });
-        v_flex()
-            .size_full()
-            .bg(theme.background)
-            .text(Text::Sm, cx)
-            .children(error)
-            .child(div().flex_1().min_h_0().child(content))
+        v_flex().size_full().bg(theme.background).text(Text::Sm, cx).child(div().flex_1().min_h_0().child(content))
     }
 }
 
@@ -817,6 +800,13 @@ fn show_licenses(window: &mut Window, cx: &mut App) {
                 .child(div().absolute().inset_0().child(Scrollbar::new(&scroll).id("licenses-scrollbar"))),
         )
     });
+}
+
+/// Tells the user why a change didn't go through, if it didn't.
+pub(super) fn report(error: Option<String>, cx: &mut App) {
+    if let Some(error) = error {
+        toast(Notification::error(error), cx);
+    }
 }
 
 #[cfg(test)]

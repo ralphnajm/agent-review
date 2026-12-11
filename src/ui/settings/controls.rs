@@ -134,7 +134,10 @@ impl SettingsPage {
     /// Gives the conflicting keys to their new shortcut, and its old keys to the other.
     fn swap(&mut self, cx: &mut Context<Self>) {
         let Some(conflict) = self.conflict.take() else { return };
-        self.error = store().swap_shortcut(&conflict.def.id, &conflict.keys).err().map(|err| err.to_string());
+        super::page::report(
+            store().swap_shortcut(&conflict.def.id, &conflict.keys).err().map(|err| err.to_string()),
+            cx,
+        );
         cx.notify();
     }
 
@@ -476,16 +479,16 @@ impl SettingsPage {
         let changed = store().read(|settings| settings.shortcuts.clone());
         let label = Kbd::format(keystroke);
         if !crate::ui::keys_read(&keys, cx) {
-            self.error = Some(format!("{label} can't be a shortcut"));
+            super::page::report(Some(format!("{label} can't be a shortcut")), cx);
         } else if !schema::pickable_keys(&keys) {
-            self.error = Some(format!("{label} would run as you type: add Ctrl, Alt or another modifier"));
+            super::page::report(Some(format!("{label} would run as you type: add Ctrl, Alt or another modifier")), cx);
         } else if let Some(with) = schema::shortcut_with(&changed, shortcut, &keys) {
             let with = schema::def(&format!("shortcuts.{with}"));
             match with {
                 Some(with) if with.stored() => self.conflict = Some(Conflict { def, keys, with }),
                 with => {
                     let name = with.map_or("another shortcut", |with| with.label.as_str());
-                    self.error = Some(format!("{label} is {name}'s, which can't change"));
+                    super::page::report(Some(format!("{label} is {name}'s, which can't change")), cx);
                 }
             }
         } else {

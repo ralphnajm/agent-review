@@ -12,7 +12,8 @@ use gpui::{
     Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_component::notification::Notification;
+use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use super::view::{TerminalEvent, TerminalView};
 use crate::ui::icons::{IconName, icon};
@@ -48,10 +49,8 @@ pub struct TerminalPanel {
     tabs: Vec<Tab>,
     active: usize,
     open: bool,
-    /// Why the last shell couldn't start, shown until another does.
-    error: Option<String>,
     height: Pixels,
-    /// Takes the keys while the panel shows no terminal (an error).
+    /// Holds the keys in the panel itself.
     focus: FocusHandle,
 }
 
@@ -61,7 +60,7 @@ impl TerminalPanel {
     }
 
     fn with_height(height: Pixels, cx: &mut Context<Self>) -> Self {
-        Self { tabs: Vec::new(), active: 0, open: false, error: None, height, focus: cx.focus_handle() }
+        Self { tabs: Vec::new(), active: 0, open: false, height, focus: cx.focus_handle() }
     }
 
     /// Whether the panel shows.
@@ -76,22 +75,33 @@ impl TerminalPanel {
     }
 
     /// Opens a shell in `folder` in a new tab, shows it and gives it the keys.
+    /// A shell that can't start is a notification.
     pub fn open_shell(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        self.open = true;
+        if let Err(message) = self.try_open_shell(folder, window, cx) {
+            window.push_notification(Notification::error(message), cx);
+        }
+    }
+
+    /// [`Self::open_shell`], giving why the shell couldn't start instead of saying so.
+    /// With no terminal to show, the panel hides and the keys go back to the screen.
+    fn try_open_shell(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         match TerminalView::start_shell(folder.to_path_buf()) {
             Ok(started) => {
                 let view = cx.new(|cx| TerminalView::shell(started, cx));
                 self.add(view, window, cx);
+                Ok(())
             }
             Err(err) => {
                 tracing::warn!(folder = %folder.display(), "Couldn't open a terminal: {err:#}");
-                self.error = Some(format!("Couldn't open a terminal: {err:#}"));
                 if self.tabs.is_empty() {
-                    window.focus(&self.focus, cx);
+                    self.open = false;
+                    cx.emit(PanelEvent::Left);
                 } else {
+                    self.open = true;
                     self.focus_active(window, cx);
                 }
                 cx.notify();
+                Err(format!("Couldn't open a terminal: {err:#}"))
             }
         }
     }
@@ -207,7 +217,6 @@ impl TerminalPanel {
         });
         self.tabs.push(Tab { view, _events: events });
         self.active = self.tabs.len() - 1;
-        self.error = None;
         self.open = true;
         self.focus_active(window, cx);
         cx.notify();
@@ -248,37 +257,8 @@ impl Render for TerminalPanel {
                 cx.notify();
             }));
         let tab = self.tabs.get(self.active);
-        // The error is a notice over the working terminal, or all there is.
-        let notice = self.error.clone().map(|error| {
-            h_flex()
-                .id("terminal-error")
-                .role(gpui::Role::Alert)
-                .aria_label(SharedString::from(error.clone()))
-                .flex_none()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .py_1()
-                .text(Text::Sm, cx)
-                .text_color(theme.danger)
-                .child(div().flex_1().child(SharedString::from(error)))
-                .when(tab.is_some(), |row| {
-                    row.child(
-                        Button::new("dismiss-terminal-error")
-                            .label("Dismiss")
-                            .ghost()
-                            .small()
-                            .accessibility_label("Dismiss terminal error")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.error = None;
-                                cx.notify();
-                            })),
-                    )
-                })
-        });
         let body = v_flex()
             .size_full()
-            .children(notice)
             .when_some(tab, |body, tab| body.child(div().flex_1().min_h_0().child(tab.view.clone())));
         v_flex()
             .id("terminals")
@@ -337,14 +317,36 @@ mod tests {
         let panel = cx.new(|cx| TerminalPanel::with_height(HEIGHT, cx));
         let window = cx.add_empty_window();
         window.update(|window, cx| {
-            panel.update(cx, |panel, cx| panel.open_shell(dir.path(), window, cx));
+            let ok = panel.update(cx, |panel, cx| panel.try_open_shell(dir.path(), window, cx));
+            assert!(ok.is_ok());
             assert_eq!(panel.read(cx).tabs.len(), 1);
             let missing = dir.path().join("missing");
-            panel.update(cx, |panel, cx| panel.open_shell(&missing, window, cx));
+            let err = panel.update(cx, |panel, cx| panel.try_open_shell(&missing, window, cx));
+            assert!(err.is_err_and(|message| message.contains("missing")));
             let panel = panel.read(cx);
             assert_eq!(panel.tabs.len(), 1, "the working tab stays");
             assert!(panel.is_open());
-            assert!(panel.error.as_deref().is_some_and(|error| error.contains("missing")));
         });
+    }
+
+    #[test]
+    fn a_shell_that_cant_start_in_an_empty_panel_hides_it_and_frees_the_keys() {
+        let mut cx = gpui::TestAppContext::single();
+        cx.update(gpui_component::init);
+        let dir = tempfile::tempdir().unwrap();
+        let panel = cx.new(|cx| TerminalPanel::with_height(HEIGHT, cx));
+        let left = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = left.clone();
+        cx.update(|cx| cx.subscribe(&panel, move |_, _: &PanelEvent, _| seen.set(true)).detach());
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            let missing = dir.path().join("missing");
+            panel.update(cx, |panel, cx| {
+                panel.open = true;
+                assert!(panel.try_open_shell(&missing, window, cx).is_err());
+            });
+            assert!(!panel.read(cx).is_open(), "no blank panel");
+        });
+        assert!(left.get(), "the screen gets the keys back");
     }
 }

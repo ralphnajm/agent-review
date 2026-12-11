@@ -154,6 +154,7 @@ lines show plain.
   action, Escape dismisses, Space toggles.
 - Direct manipulation over dialogs: drop and paste files where they're used, remove with one
   click. Undo instead of confirming; confirm only what can't be undone.
+- **No transient inline status text.** An action's outcome is a toast, its progress is the control's own state (loading, disabled), and nothing appears or disappears inline in a way that shifts the layout. A validation message tied to a field while it's invalid, and the screen's own data (an empty state, a status), stay inline.
 - A disabled control says why on hover, unless the reason is in plain sight.
 - The conversations list shows state at a glance. In a chat, a bar above the composer shows when the thread is done, and the composer holds the model picker.
 

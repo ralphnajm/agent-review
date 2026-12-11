@@ -2,6 +2,7 @@
 //! memory, and deleting it. Its workers are its threads in the
 //! sidebar.
 
+use super::notifications::toast;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
@@ -9,6 +10,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::notification::Notification;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
@@ -50,7 +52,6 @@ struct MemoryEditor {
     file: String,
     original: String,
     text: Entity<TextareaState>,
-    error: Option<String>,
 }
 
 impl BotSettings {
@@ -108,10 +109,13 @@ impl WorkspaceView {
     /// Opens the memory file `file` of the open bot in the editor.
     fn open_memory_file(&mut self, file: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(settings) = &self.bot_settings else { return };
-        let (original, error) = match self.bot_store.memory_document(&settings.bot, file) {
-            Ok(text) => (text, None),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (String::new(), None),
-            Err(err) => (String::new(), Some(format!("Couldn't read {file}: {err}"))),
+        let original = match self.bot_store.memory_document(&settings.bot, file) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(err) => {
+                toast(Notification::error(format!("Couldn't read {file}: {err}")), cx);
+                String::new()
+            }
         };
         let text = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(8, 32);
@@ -119,7 +123,7 @@ impl WorkspaceView {
             input
         });
         if let Some(settings) = &mut self.bot_settings {
-            settings.memory = Some(MemoryEditor { file: file.to_owned(), original, text, error });
+            settings.memory = Some(MemoryEditor { file: file.to_owned(), original, text });
         }
         cx.notify();
     }
@@ -131,9 +135,8 @@ impl WorkspaceView {
         match self.bot_store.save_memory_document(&settings.bot, &memory.file, &memory.original, &text) {
             Ok(()) => {
                 memory.original = text;
-                memory.error = None;
             }
-            Err(err) => memory.error = Some(format!("Couldn't save it: {err}")),
+            Err(err) => toast(Notification::error(format!("Couldn't save it: {err}")), cx),
         }
         cx.notify();
     }
@@ -205,7 +208,7 @@ impl WorkspaceView {
         };
         match saved {
             Ok(()) => self.automation_form = None,
-            Err(err) => form.error = Some(format!("Couldn't save it: {err}")),
+            Err(err) => toast(Notification::error(format!("Couldn't save it: {err}")), cx),
         }
         cx.notify();
     }
@@ -526,17 +529,11 @@ impl WorkspaceView {
                         .child(SharedString::from(size_label(size))),
                 )
         });
-        let editor = settings.memory.as_ref().map(|memory| {
-            let changed = memory.text.read(cx).value().as_ref() != memory.original;
-            let file = memory.file.clone();
-            v_flex()
-                .gap_2()
-                .pt_2()
-                .child(Textarea::new(&memory.text))
-                .when_some(memory.error.clone(), |this, error| {
-                    this.child(div().text_color(theme.danger).child(SharedString::from(error)))
-                })
-                .child(
+        let editor =
+            settings.memory.as_ref().map(|memory| {
+                let changed = memory.text.read(cx).value().as_ref() != memory.original;
+                let file = memory.file.clone();
+                v_flex().gap_2().pt_2().child(Textarea::new(&memory.text)).child(
                     h_flex()
                         .gap_2()
                         .child(
@@ -551,7 +548,7 @@ impl WorkspaceView {
                             cx.listener(move |this, _, window, cx| this.open_memory_file(&file, window, cx)),
                         )),
                 )
-        });
+            });
         v_flex()
             .gap_0p5()
             .child(

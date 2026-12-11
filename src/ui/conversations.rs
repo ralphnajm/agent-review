@@ -3,7 +3,7 @@
 //! one more.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     cmp::Reverse,
     collections::{BTreeSet, HashSet},
     path::{Path, PathBuf},
@@ -18,6 +18,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Confirm, DialogFooter};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_component::notification::Notification;
 use gpui_component::{
     ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, tooltip::Tooltip, v_flex, v_virtual_list,
 };
@@ -862,7 +863,6 @@ fn show_chat_delete_dialog(
     cx: &mut Context<WorkspaceView>,
 ) {
     let view = cx.weak_entity();
-    let error = Rc::new(RefCell::new(None::<SharedString>));
     let cancel_focus = cx.focus_handle();
     let first_render = Cell::new(true);
     let message = "Its messages are removed for good.";
@@ -871,8 +871,6 @@ fn show_chat_delete_dialog(
             cancel_focus.focus(window, cx);
         }
         let (view, thread, worktree) = (view.clone(), thread.clone(), worktree.clone());
-        let shown_error = error.borrow().clone();
-        let error = error.clone();
         dialog
             .title("Delete this chat?")
             .centered()
@@ -886,8 +884,7 @@ fn show_chat_delete_dialog(
                     this.delete_chat(&thread, worktree, window, cx)
                 });
                 if let Ok(Err(err)) = result {
-                    *error.borrow_mut() = Some(err.into());
-                    window.refresh();
+                    window.push_notification(Notification::error(err), cx);
                     return false;
                 }
                 true
@@ -905,16 +902,6 @@ fn show_chat_delete_dialog(
                                 .aria_value(note)
                                 .text_color(cx.theme().muted_foreground)
                                 .child(note),
-                        )
-                    })
-                    .when_some(shown_error, |body, message| {
-                        body.child(
-                            div()
-                                .id("delete-chat-error")
-                                .role(gpui::Role::Alert)
-                                .aria_label(message.clone())
-                                .text_color(cx.theme().danger)
-                                .child(message),
                         )
                     }),
             )

@@ -3,16 +3,14 @@
 //! finish. Its threads and tasks stay; restoring it (Settings > Storage)
 //! brings back its home with its automations paused.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{
-    AppContext as _, Context, FontWeight, ParentElement as _, SharedString, Styled as _, Window, div,
-    prelude::FluentBuilder as _,
-};
+use gpui::{AppContext as _, Context, FontWeight, ParentElement as _, SharedString, Styled as _, Window, div};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::dialog::{Confirm, DialogFooter};
+use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
 
 use super::workspace::WorkspaceView;
@@ -52,7 +50,6 @@ impl WorkspaceView {
         let name = SharedString::from(bot.name.clone());
         let workers = self.running_workers(&bot).len();
         let let_finish = Rc::new(Cell::new(false));
-        let error = Rc::new(RefCell::new(None::<SharedString>));
         let view = cx.weak_entity();
         let cancel_focus = cx.focus_handle();
         let first_render = Cell::new(true);
@@ -61,8 +58,6 @@ impl WorkspaceView {
                 cancel_focus.focus(window, cx);
             }
             let (choice, confirmed) = (let_finish.clone(), let_finish.clone());
-            let error = error.clone();
-            let shown_error = error.borrow().clone();
             let (view, id) = (view.clone(), bot.id.clone());
             let theme = cx.theme();
             let muted = |text: SharedString| div().text_color(theme.muted_foreground).child(text);
@@ -81,8 +76,7 @@ impl WorkspaceView {
                 .on_ok(move |_, window, cx| {
                     let result = view.update(cx, |this, cx| this.delete_bot(&id, confirmed.get(), cx));
                     if let Ok(Err(err)) = result {
-                        *error.borrow_mut() = Some(err.into());
-                        window.refresh();
+                        window.push_notification(Notification::error(err), cx);
                         return false;
                     }
                     true
@@ -116,10 +110,7 @@ impl WorkspaceView {
                                 )
                                 .child(muted(workers_line)),
                         )
-                        .child(muted(format!("Restore it from Settings › Storage within {TRASH_DAYS} days.").into()))
-                        .when_some(shown_error, |this, message| {
-                            this.child(div().text_color(theme.danger).child(message))
-                        }),
+                        .child(muted(format!("Restore it from Settings › Storage within {TRASH_DAYS} days.").into())),
                 )
                 .footer(
                     DialogFooter::new()
