@@ -2775,6 +2775,10 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -
         None => format!("Thread on {}", thread.place()),
     };
     let mut body = note_card(cx).id(("thread", id)).role(gpui::Role::Group).aria_label(label).mx_3().child(head);
+    if !card.expanded && thread.resolved {
+        // Folded and resolved: its head line is enough.
+        return body.into_any_element();
+    }
     if !card.expanded {
         // Folded: how it started, in a line.
         let first = thread.comments.first().map_or_default(|comment| comment.text.lines().next().unwrap_or_default());
