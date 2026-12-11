@@ -302,13 +302,17 @@ pub fn workspace(cx: &App) -> Option<Entity<WorkspaceView>> {
 /// Opens what `target` points at: a ticket's page, a review's screen, a thread.
 pub fn open(target: &Target, window: &mut Window, cx: &mut App) {
     let Some(workspace) = workspace(cx) else { return };
+    if let Target::Review(name) = target {
+        // Beside the chat on screen, else on its own page.
+        super::chat::open_review_here(&workspace, *name, window, cx);
+        return;
+    }
     workspace.update(cx, |workspace, cx| match target {
         Target::Ticket(id) => workspace.select_task(*id, window, cx),
-        Target::Review(name) => workspace.open_review(*name, window, cx),
         Target::Thread(thread) => {
             workspace.open_linked_thread(thread.clone(), window, cx);
         }
-        Target::File { .. } => {}
+        Target::Review(_) | Target::File { .. } => {}
     });
 }
 

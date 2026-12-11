@@ -83,6 +83,8 @@ const ANSWER_WIDTH: f32 = 188.;
 pub enum ScreenEvent {
     /// Back to where the screen was opened from.
     Close,
+    /// Shown beside a chat: the whole-app page instead.
+    OpenFull,
     OpenThread(ThreadRef),
     OpenTask(TaskId),
 }
@@ -482,6 +484,8 @@ pub struct ReviewScreen {
     /// reads its branch again as it moves, lives as long.
     _folder: Entity<Folder>,
     pub tab: ScreenTab,
+    /// Shown in a pane beside a chat: narrow, with its own header, unified, no file list.
+    pane: bool,
     mode: DiffMode,
     loaded: Option<Result<Loaded, String>>,
     requested: Option<ReviewSnapshot>,
@@ -608,6 +612,7 @@ impl ReviewScreen {
             project: path,
             _folder: folder.clone(),
             tab,
+            pane: false,
             mode,
             loaded: None,
             requested: None,
@@ -643,6 +648,11 @@ impl ReviewScreen {
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus.focus(window, cx);
+    }
+
+    /// Whether the keys are in the review.
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
     }
 
     /// Says who the review's actors are, and who could review it.
@@ -1138,6 +1148,51 @@ impl ReviewScreen {
         }
     }
 
+    /// Shows the review in a pane beside a chat: narrow, so the diff is unified
+    /// (the saved layout stays as it was) and the file list and the header's
+    /// back button give way to the pane's own header.
+    pub fn set_pane(&mut self, cx: &mut Context<Self>) {
+        self.pane = true;
+        self.mode = DiffMode::Unified;
+        self.diff.update(cx, |diff, cx| diff.set_mode(DiffMode::Unified, cx));
+        cx.notify();
+    }
+
+    /// The pane's header: the ticket and title, Open full and Close.
+    fn render_pane_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let title = self.reviews.read(cx).get(self.id).map_or_default(|task| task.title.clone());
+        h_flex()
+            .flex_none()
+            .h(px(40.))
+            .pl_3()
+            .pr_2()
+            .gap_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(title)),
+            )
+            .child(
+                Button::new("review-open-full")
+                    .icon(icon(IconName::Maximize2, IconSize::Md))
+                    .label("Open full")
+                    .ghost()
+                    .small()
+                    .tooltip("Open on its own page")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ScreenEvent::OpenFull))),
+            )
+            .child(
+                Button::new("review-close")
+                    .icon(icon(IconName::X, IconSize::Md))
+                    .ghost()
+                    .small()
+                    .accessibility_label("Close review")
+                    .tooltip("Close (Esc)")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ScreenEvent::Close))),
+            )
+    }
+
     /// Lays the diff out as `mode`, in this review and the ones opened from now on.
     fn set_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
         self.mode = mode;
@@ -1411,7 +1466,7 @@ impl ReviewScreen {
             .border_color(theme.border)
             .child(tab("review-tab-overview", "Overview", ScreenTab::Overview, cx))
             .child(tab("review-tab-files", "Files", ScreenTab::Files, cx))
-            .when(additions + deletions > 0, |this| this.child(line_counts(additions, deletions, cx)))
+            .when(additions + deletions > 0 && !self.pane, |this| this.child(line_counts(additions, deletions, cx)))
             // The git connector is reading the review again: what shows is what it read last.
             .when(self.updating() && self.loaded.is_some(), |this| {
                 this.child(
@@ -1426,7 +1481,7 @@ impl ReviewScreen {
                 )
             })
             .child(div().flex_1())
-            .when(self.tab == ScreenTab::Files, |this| {
+            .when(self.tab == ScreenTab::Files && !self.pane, |this| {
                 this.child(mode("review-split", IconName::Columns2, "Side by side", DiffMode::Split, cx)).child(mode(
                     "review-unified",
                     IconName::Rows2,
@@ -1435,7 +1490,8 @@ impl ReviewScreen {
                     cx,
                 ))
             })
-            .when(total > 0, |this| {
+            // The pane is too narrow for it beside the answer; each file's box shows it.
+            .when(total > 0 && !self.pane, |this| {
                 let label = SharedString::from(format!("{viewed} / {total} viewed"));
                 this.child(
                     div()
@@ -2445,7 +2501,7 @@ impl Render for ReviewScreen {
                         .flex_1()
                         .min_h_0()
                         .w_full()
-                        .child(self.render_file_list(cx))
+                        .children((!self.pane).then(|| self.render_file_list(cx)))
                         .child(div().flex_1().min_w_0().h_full().child(self.render_files(&self.viewed, cx))),
                 )
                 .into_any_element(),
@@ -2462,6 +2518,7 @@ impl Render for ReviewScreen {
             .on_key_down(cx.listener(Self::on_key))
             .bg(theme.background)
             .text(Text::Sm, cx)
+            .when(self.pane, |this| this.child(self.render_pane_header(cx)))
             .child(self.render_tabs(cx))
             .child(div().flex_1().min_h_0().child(content))
     }

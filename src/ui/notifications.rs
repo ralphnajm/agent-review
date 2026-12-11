@@ -241,7 +241,8 @@ impl WorkspaceView {
 
     /// Tells the operator about review `id` with `reason`, unless they're looking at it.
     pub(super) fn notify_review(&mut self, id: ReviewId, reason: impl Into<String>, cx: &mut Context<Self>) {
-        let shown = self.review_screen.as_ref().is_some_and(|screen| screen.read(cx).id == id);
+        let beside = self.visible_chat().and_then(|chat| chat.read(cx).review().cloned());
+        let shown = self.review_screen.iter().chain(beside.iter()).any(|screen| screen.read(cx).id == id);
         if let Some(review) = self.tasks.tasks().review(id)
             && !shown
         {

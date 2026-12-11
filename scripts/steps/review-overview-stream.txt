@@ -35,6 +35,8 @@ sql SELECT json_extract(body, '$.request.timeline[4].text') FROM entities WHERE 
 # Then it starts a thread on a line.
 sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Is this line too long?","path":"README.md","line":3}' "Said in thread 1 of review CR-1"
 click Review CR-1             # in the reply to the bot's comment
+text Open full
+click Open full
 text Approve
 click 102 61                  # Overview
 text Demo pushed 1 commit
@@ -82,6 +84,8 @@ within 30 sql SELECT json_extract(body, '$.request.merged.subject') FROM entitie
 item Merge the work of work. AH-1 is done.
 settled 460 620 735 101
 click last Review CR-1        # in the merge reply
+text Open full
+click Open full
 text Filter files
 click 102 61                  # Overview
 text You approved

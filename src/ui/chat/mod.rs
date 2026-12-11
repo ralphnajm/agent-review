@@ -29,7 +29,7 @@ mod workspace_picker;
 
 pub use items::activity_orb;
 use items::{render_activity, render_carry_on, render_item};
-pub(crate) use links::{link_references, open_internal, task_text_links};
+pub(crate) use links::{link_references, open_internal, open_review_here, task_text_links};
 pub(super) use picker::effort_label;
 pub(crate) use voice::Source as VoiceSource;
 
@@ -85,6 +85,8 @@ pub struct ChatView {
     /// The process whose log shows in the conversation's place, if one does.
     log: Option<(Entity<ProcessLog>, Subscription)>,
     show_panel: bool,
+    /// A review read beside the chat, in the files panel's place, and its events.
+    review: Option<(Entity<crate::ui::review::ReviewScreen>, Subscription)>,
     /// Whether a file shows in the conversation's place, and how many of the
     /// agent's messages there were when it opened, to tell how many came since.
     file_open: bool,
@@ -286,6 +288,7 @@ impl ChatView {
             processes,
             log: None,
             show_panel: false,
+            review: None,
             file_open: false,
             seen_messages: 0,
             refocus_input: false,
@@ -437,8 +440,14 @@ impl ChatView {
         }
     }
 
+    /// Dragging the right column narrower than it goes closes it: the review
+    /// beside the chat, else the files.
     fn hide_panel(&mut self, cx: &mut Context<Self>) {
-        self.set_panel_open(false, cx);
+        if self.review.take().is_some() {
+            cx.notify();
+        } else {
+            self.set_panel_open(false, cx);
+        }
     }
 
     /// The file viewer's place, while it or a file is shown.
@@ -538,10 +547,65 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Opens review `id` on its own screen.
-    pub fn open_review(this: &Entity<Self>, id: ar_tasks::ReviewId, window: &mut Window, cx: &mut App) {
-        if let Some(workspace) = this.read(cx).workspace.as_ref().and_then(gpui::WeakEntity::upgrade) {
-            workspace.update(cx, |workspace, cx| workspace.open_review(id, window, cx));
+    /// Opens review `name` beside the chat, where it's read while the chat
+    /// goes on; another review opened meanwhile takes its place.
+    pub fn open_review(this: &Entity<Self>, name: impl Into<ar_tasks::ReviewRef>, window: &mut Window, cx: &mut App) {
+        let Some(workspace) = this.read(cx).workspace.as_ref().and_then(gpui::WeakEntity::upgrade) else { return };
+        let Some(screen) = workspace.update(cx, |workspace, cx| workspace.new_review_screen(name, window, cx)) else {
+            return;
+        };
+        let shown = this.read(cx).review.as_ref().map(|(shown, _)| shown.clone());
+        if let Some(shown) = shown.filter(|shown| shown.read(cx).id == screen.read(cx).id) {
+            shown.update(cx, |shown, cx| shown.focus(window, cx));
+            return;
+        }
+        screen.update(cx, crate::ui::review::ReviewScreen::set_pane);
+        this.update(cx, |chat, cx| {
+            let events =
+                cx.subscribe_in(&screen, window, |chat, _, event: &crate::ui::review::ScreenEvent, window, cx| {
+                    chat.review_event(event, window, cx);
+                });
+            screen.update(cx, |screen, cx| screen.focus(window, cx));
+            chat.review = Some((screen, events));
+            cx.notify();
+        });
+    }
+
+    /// The review shown beside the chat, if any.
+    pub fn review(&self) -> Option<&Entity<crate::ui::review::ReviewScreen>> {
+        self.review.as_ref().map(|(screen, _)| screen)
+    }
+
+    fn review_event(&mut self, event: &crate::ui::review::ScreenEvent, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::ui::review::ScreenEvent;
+        let Some((screen, _)) = self.review.take() else { return };
+        let id = screen.read(cx).id;
+        let workspace = self.workspace.as_ref().and_then(gpui::WeakEntity::upgrade);
+        cx.notify();
+        match event {
+            ScreenEvent::Close => self.focus_input(window, cx),
+            ScreenEvent::OpenFull => {
+                if let Some(workspace) = workspace {
+                    let window_handle = window.window_handle();
+                    // After this update: the workspace is drawing the chat.
+                    cx.defer(move |cx| {
+                        let _ = window_handle.update(cx, |_, window, cx| {
+                            workspace.update(cx, |workspace, cx| workspace.open_review(id, window, cx));
+                        });
+                    });
+                }
+            }
+            event => {
+                if let Some(workspace) = workspace {
+                    let event = event.clone();
+                    let window_handle = window.window_handle();
+                    cx.defer(move |cx| {
+                        let _ = window_handle.update(cx, |_, window, cx| {
+                            workspace.update(cx, |workspace, cx| workspace.follow_review_event(&event, window, cx));
+                        });
+                    });
+                }
+            }
         }
     }
 
@@ -778,12 +842,19 @@ impl Render for ChatView {
         };
 
         // A bot's own thread has no project, so no files beside it (its processes are in its column).
-        let split = (self.show_panel && self.runner.read(cx).bot.is_none()).then(|| {
+        // A review read beside the chat takes the place of that column.
+        let review = self.review.as_ref().map(|(screen, _)| screen.clone());
+        let split = (review.is_some() || (self.show_panel && self.runner.read(cx).bot.is_none())).then(|| {
             use crate::ui::resize_handle::{Split, workspace_width};
             use ar_store::ui_state::Pane;
 
-            Split::panel(Pane::ChatPanel, px(420.), workspace_width(window, cx), window, cx)
+            if review.is_some() {
+                Split::panel(Pane::ReviewSide, px(560.), workspace_width(window, cx), window, cx)
+            } else {
+                Split::panel(Pane::ChatPanel, px(420.), workspace_width(window, cx), window, cx)
+            }
         });
+        let border = theme.border;
         v_flex().size_full().bg(theme.background).text_color(theme.foreground).child(
             h_flex()
                 .relative()
@@ -791,13 +862,28 @@ impl Render for ChatView {
                 .min_h_0()
                 .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(body))
                 .when_some(split, |row, split| {
+                    let handle = split.handle(window, cx, Some(Self::hide_panel));
+                    if let Some(review) = review {
+                        return row
+                            .child(
+                                div()
+                                    .w(split.width)
+                                    .flex_none()
+                                    .h_full()
+                                    .flex()
+                                    .border_l_1()
+                                    .border_color(border)
+                                    .child(review),
+                            )
+                            .child(handle);
+                    }
                     let column = v_flex()
                         .w(split.width)
                         .flex_none()
                         .h_full()
                         .child(div().flex_1().min_h_0().child(self.panel.clone()))
                         .child(self.processes.clone());
-                    row.child(column).child(split.handle(window, cx, Some(Self::hide_panel)))
+                    row.child(column).child(handle)
                 }),
         )
     }

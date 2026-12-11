@@ -16,29 +16,26 @@ key Return
 item OK: Review r1, ticket t1, or Review r9999?
 shot references
 # The unknown review stays plain, and both the reply and the user message
-# open the known one. Escape returns to the chat without another click.
+# open the known one beside the chat. Escape closes it without another click.
 click 737 395
-notext Approve
+notext Open full
 click 538 395
-text Approve
-text Filter files
+text Open full
 # Navigate both ways and mark the selected file without clicking the review.
 key j k v
 sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"path":"README.md"%' AND body LIKE '%"reviewed":true%' => 1
 key j v
 sql SELECT count(*) FROM entities WHERE kind = 'reviewed_mark' AND body LIKE '%"path":"src/main.rs"%' AND body LIKE '%"reviewed":true%' => 1
 key Escape
-notext Approve
-notext Filter files
+notext Open full
 click 946 317
-text Approve
+text Open full
 key Escape
-notext Approve
-notext Filter files
+notext Open full
 # The ticket reference opens the ticket page.
 click 638 395
 text Open review
-notext Filter files
+notext Open full
 # A link with custom Markdown text in a message sent from another thread.
 click 25 65
 click Start a chat
@@ -53,9 +50,7 @@ item the greeting review
 shot card
 text Show more
 click 591 310
-text Approve
-text Filter files
+text Open full
 shot from-card
 key Escape
-notext Approve
-notext Filter files
+notext Open full

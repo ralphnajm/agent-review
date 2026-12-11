@@ -24,12 +24,11 @@ move 567 395                  # AH-1
 text Ticket AH-1 Check the greeting · In development
 move 1000 600
 notext Ticket AH-1 Check the greeting · In development
-# The review's key opens the review; Escape returns to the chat.
+# The review's key opens the review beside the chat; Escape closes it.
 click 521 395                 # CR-1
-text Approve
-text Filter files
+text Open full
 key Escape
-notext Approve
+notext Open full
 # The ticket's key opens the ticket page.
 click 567 395                 # AH-1
 text Open review

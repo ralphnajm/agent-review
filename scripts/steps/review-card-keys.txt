@@ -5,6 +5,8 @@ text Approve
 click 392 19
 notext Filter files
 click 620 106
+text Open full
+click Open full
 text Approve
 text Filter files
 key j k v

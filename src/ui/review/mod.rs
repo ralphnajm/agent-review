@@ -61,7 +61,8 @@ impl WorkspaceView {
     pub(crate) fn tasks_changed(&mut self, cx: &mut Context<Self>) {
         let reviews = self.reviews.clone();
         reviews.update(cx, |reviews, cx| reviews.sync(self.tasks.tasks(), cx));
-        if let Some(screen) = self.review_screen.clone() {
+        let beside: Vec<_> = self.chats.values().filter_map(|chat| chat.read(cx).review().cloned()).collect();
+        for screen in self.review_screen.iter().cloned().chain(beside) {
             let (names, parties) = (self.review_names(screen.read(cx).id), self.review_parties());
             screen.update(cx, |screen, cx| screen.set_names(names, parties, cx));
         }
@@ -377,12 +378,16 @@ impl WorkspaceView {
         }
     }
 
-    /// Opens review `id` on its own screen, in the main area, over what's
-    /// shown; Back returns to it.
-    pub(crate) fn open_review(&mut self, name: impl Into<ReviewRef>, window: &mut Window, cx: &mut Context<Self>) {
+    /// A screen for review `name`, not shown yet; none when there's none such.
+    pub(crate) fn new_review_screen(
+        &mut self,
+        name: impl Into<ReviewRef>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<ReviewScreen>> {
         let tasks = self.tasks.tasks();
         // By its id, or a task id it had when reviews were tasks.
-        let Some(review) = tasks.review_named(name.into()) else { return };
+        let review = tasks.review_named(name.into())?;
         let (id, ticket) = (review.id, review.ticket());
         let thread = tasks.requester(id);
         let project = review.project.clone();
@@ -393,28 +398,41 @@ impl WorkspaceView {
         let folder = match (&thread, project) {
             (Some(thread), _) => self.thread_folder(thread, cx),
             (None, Some(project)) => project,
-            (None, None) => return,
+            (None, None) => return None,
         };
         let folder = self.folder(&folder, cx);
         let thread = thread.map(|thread| (thread, title.unwrap_or_else(|| "The thread".to_owned())));
         let reviews = self.reviews.clone();
         let (names, parties) = (self.review_names(id), self.review_parties());
-        let screen = cx.new(|cx| {
+        Some(cx.new(|cx| {
             let mut screen = ReviewScreen::new(id, ticket, thread, reviews, &folder, window, cx);
             screen.set_names(names, parties, cx);
             screen
-        });
+        }))
+    }
+
+    /// Goes where a review beside a chat asked to: its thread or its ticket.
+    pub(crate) fn follow_review_event(&mut self, event: &ScreenEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            ScreenEvent::OpenThread(thread) => {
+                self.show_rail(super::board::Rail::Conversations, cx);
+                self.open_thread(&thread.project, &thread.id, window, cx);
+            }
+            ScreenEvent::OpenTask(task) => self.select_task(*task, window, cx),
+            ScreenEvent::Close | ScreenEvent::OpenFull => {}
+        }
+    }
+
+    /// Opens review `id` on its own screen, in the main area, over what's
+    /// shown; Back returns to it.
+    pub(crate) fn open_review(&mut self, name: impl Into<ReviewRef>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(screen) = self.new_review_screen(name, window, cx) else { return };
         self.review_events =
             Some(cx.subscribe_in(&screen, window, |this, _, event: &ScreenEvent, window, cx| match event {
-                ScreenEvent::Close => this.close_review(window, cx),
-                ScreenEvent::OpenThread(thread) => {
+                ScreenEvent::Close | ScreenEvent::OpenFull => this.close_review(window, cx),
+                event => {
                     this.close_review(window, cx);
-                    this.show_rail(super::board::Rail::Conversations, cx);
-                    this.open_thread(&thread.project, &thread.id, window, cx);
-                }
-                ScreenEvent::OpenTask(task) => {
-                    this.close_review(window, cx);
-                    this.select_task(*task, window, cx);
+                    this.follow_review_event(event, window, cx);
                 }
             }));
         screen.update(cx, |screen, cx| screen.focus(window, cx));

@@ -12,6 +12,8 @@ key Return
 within 15 item OK: Review r1
 shot review-link
 click 1150 317
+text Open full
+click Open full
 text Filter files
 text Preview image
 shot review-files

@@ -1673,7 +1673,11 @@ impl Render for WorkspaceView {
                 }
             }))
             .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
-                if this.review_screen.is_some() {
+                let beside = this
+                    .visible_chat()
+                    .and_then(|chat| chat.read(cx).review().cloned())
+                    .is_some_and(|review| review.read(cx).has_focus(window, cx));
+                if this.review_screen.is_some() || beside {
                     // The global Stop Turn binding matches Escape before the review's key handler.
                     cx.propagate();
                 } else if this.rail() == Rail::Repos {

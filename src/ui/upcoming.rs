@@ -47,8 +47,10 @@ impl WorkspaceView {
         let list = self.upcoming_of(&bot.id, cx);
         let processes = chat.read(cx).processes().clone();
         let has_processes = !processes.read(cx).is_empty(cx);
+        // A review beside the chat takes the right side, which the chat keeps to itself.
+        let reading = chat.read(cx).review().is_some();
         let thread = div().flex_1().min_w_0().h_full().child(chat);
-        if list.is_empty() && !has_processes {
+        if reading || (list.is_empty() && !has_processes) {
             return thread.into_any_element();
         }
         let theme = cx.theme().clone();

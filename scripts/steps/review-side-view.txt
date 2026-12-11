@@ -1,0 +1,50 @@
+# A review clicked in a chat opens beside it: the chat stays, its message box
+# takes typing, Files and Close work, and Open full shows the whole-app page.
+# setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs" && printf 'Notes\n' > "$PROJECT/tips.md" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
+click 835 444
+type hello there
+key Return
+item OK: hello there
+sh python3 scripts/mcp-call.py "hello there" request_review '{"target":"main","title": "Check the greeting", "summary": "Greets by name now.", "items": [{"type": "file", "path": "src/main.rs"}]}' "Review CR-1 is open for the operator. End your turn"
+entity review id=r1 on.type=thread status=open
+type Look at Review r1
+key Return
+item OK: Look at Review r1
+click 600 395                 # the reply's Review CR-1
+text Open full
+text Close review
+text Approve
+text Message Claude Code
+shot beside
+# The message box takes typing while the review is open.
+click Message Claude Code
+type still here
+sql SELECT json_extract(body, '$.draft.text') FROM entities WHERE kind = 'thread_draft' => still here
+# The Files tab has no file list or layout choice in the narrow pane.
+click Files
+text Merge
+notext 0 / 2 viewed
+notext Filter files
+notext Side by side
+shot files
+# Closing it gives the chat its width back.
+click Close review
+notext Open full
+text Message Claude Code
+shot closed
+# Open full shows today's whole-app page; Escape goes back to the chat.
+click 600 395
+text Open full
+click Open full
+text Filter files
+text Side by side
+notext Open full
+key Escape
+notext Filter files
+text Message Claude Code
+# Escape in the side view closes it too.
+click 600 395
+text Open full
+key Escape
+notext Open full
+text Message Claude Code

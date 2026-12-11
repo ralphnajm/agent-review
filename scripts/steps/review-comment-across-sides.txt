@@ -34,6 +34,8 @@ text Changes requested
 shot told
 # Opened again, its thread is under the range's last line.
 click 571 77                  # the review's card
+text Open full
+click Open full
 text Files
 click 170 61                  # Files
 text Thread on src/main.rs:L2–R3

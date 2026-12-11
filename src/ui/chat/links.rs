@@ -220,28 +220,41 @@ pub(crate) fn open_internal(url: &str, window: &mut Window, cx: &mut App) -> boo
         return false;
     }
     if let (Some(reference), Some(workspace)) = (Reference::from_url(url), hover_card::workspace(cx)) {
-        workspace.update(cx, |workspace, cx| {
-            if is_live(url, workspace) {
-                match reference {
-                    Reference::Ticket(id) => workspace.select_task(id, window, cx),
-                    Reference::Review(name) => workspace.open_review(name, window, cx),
-                }
-            }
-        });
+        if !is_live(url, workspace.read(cx)) {
+            return true;
+        }
+        match reference {
+            Reference::Ticket(id) => workspace.update(cx, |workspace, cx| workspace.select_task(id, window, cx)),
+            Reference::Review(name) => open_review_here(&workspace, name, window, cx),
+        }
     }
     true
 }
 
+/// Opens review `name` where the user is: beside the chat on screen, else on its own page.
+pub(crate) fn open_review_here(
+    workspace: &gpui::Entity<WorkspaceView>,
+    name: ar_tasks::ReviewRef,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    match workspace.read(cx).visible_chat().cloned() {
+        Some(chat) => ChatView::open_review(&chat, name, window, cx),
+        None => workspace.update(cx, |workspace, cx| workspace.open_review(name, window, cx)),
+    }
+}
+
 fn open_reference(reference: Reference, view: &gpui::Entity<ChatView>, window: &mut Window, cx: &mut App) {
     if let Some(workspace) = view.read(cx).workspace.as_ref().and_then(gpui::WeakEntity::upgrade) {
-        workspace.update(cx, |workspace, cx| {
-            if reference.exists(workspace.tasks.tasks()) {
-                match reference {
-                    Reference::Ticket(id) => workspace.select_task(id, window, cx),
-                    Reference::Review(name) => workspace.open_review(name, window, cx),
-                }
-            }
-        });
+        let exists = workspace.read(cx).tasks.tasks();
+        if !reference.exists(exists) {
+            return;
+        }
+        match reference {
+            Reference::Ticket(id) => workspace.update(cx, |workspace, cx| workspace.select_task(id, window, cx)),
+            // A review opens beside the chat it was clicked in.
+            Reference::Review(name) => ChatView::open_review(view, name, window, cx),
+        }
     }
 }
 
