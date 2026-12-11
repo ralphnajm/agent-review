@@ -503,7 +503,7 @@ pub struct ReviewScreen {
     /// The diffs asked of the git connector, as they stand.
     content: Entity<Live<Vec<ContentRequest>>>,
     /// Has the git connector follow its branches while it's shown.
-    _on_screen: crate::connectors::OnScreen,
+    on_screen: Option<crate::connectors::OnScreen>,
     /// Where the work lands, read with the branches; none without them.
     lands: Option<Lands>,
     copy: Entity<CopyFeedback>,
@@ -629,7 +629,7 @@ impl ReviewScreen {
             seen: None,
             waiting: None,
             content,
-            _on_screen: crate::connectors::OnScreen::new(id),
+            on_screen: Some(crate::connectors::OnScreen::new(id)),
             lands: None,
             copy: CopyFeedback::new(cx),
             viewed: HashSet::new(),
@@ -657,6 +657,20 @@ impl ReviewScreen {
         crate::data::apply(ar_data::Actor::App, ReviewGitAction::Ask { review: id }, cx);
         this.load(cx);
         this
+    }
+
+    /// Whether the review is on screen: only then does the connector follow its branches.
+    /// One shown again reads them anew.
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if shown == self.on_screen.is_some() {
+            return;
+        }
+        if shown {
+            self.on_screen = Some(crate::connectors::OnScreen::new(self.id));
+            crate::data::apply(ar_data::Actor::App, ReviewGitAction::Ask { review: self.id }, cx);
+        } else {
+            self.on_screen = None;
+        }
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {

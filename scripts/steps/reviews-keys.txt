@@ -1,0 +1,41 @@
+# Moving through the Reviews list with the keys: J and K (or the arrows) move along it,
+# Enter opens the review, Escape returns to the list, and Ctrl+Shift+R jumps to the next
+# review waiting on you from anywhere. A review keeps what's being written in it when you
+# switch away and back.
+# Every review is of the fixture's own repo ($PROJECT): both chats work in it.
+# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && printf '\n// Demo entry point.\n' >> "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Say more"
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+key ctrl+n
+click 835 444
+type second chat
+key Return
+item OK: second chat
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the demo","summary":"Says more."}' "Review CR-1 is open for the operator on AH-1"
+sh python3 scripts/mcp-call.py "second chat" request_review '{"target":"main","title":"Check the footer","summary":"Footer."}' "Review CR-2 is open for the operator"
+entity review id=r2
+click Reviews
+text Waiting on you · 2
+# J moves to the first row (CR-2, the newest), Enter opens it.
+key j
+key Return
+within 20 text Approve
+text Open the thread: second chat
+shot cr2
+# Escape goes back to the list; J moves down to CR-1, which has no thread link of its own.
+key Escape
+notext Approve
+key j
+key Return
+within 20 text Approve
+notext Open the thread: second chat
+# Ctrl+Shift+R from here: the next waiting on you after CR-1 is CR-2.
+key ctrl+shift+r
+within 20 text Open the thread: second chat
+key ctrl+shift+r
+within 20 notext Open the thread: second chat
+shot cr1

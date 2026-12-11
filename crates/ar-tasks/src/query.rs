@@ -9,6 +9,30 @@ use crate::model::{Actor, Assignee, Party, Status, Task, TaskId, ThreadRef};
 use crate::review::CodeReview;
 use crate::tasks::Tasks;
 
+/// Every review, in the sections the Reviews screen shows, each newest
+/// activity first.
+#[derive(Debug, Clone, Default)]
+pub struct ReviewInbox<'a> {
+    /// Open, the reviewers' turn, and the operator is one of them.
+    pub waiting_on_you: Vec<&'a CodeReview>,
+    /// Open, and waiting on someone else: its author (changes requested) or other reviewers.
+    pub waiting_on_others: Vec<&'a CodeReview>,
+    /// Ended: approved, merged, answered with a choice, closed or cancelled.
+    pub done: Vec<&'a CodeReview>,
+}
+
+impl ReviewInbox<'_> {
+    /// Every review, section after section.
+    pub fn all(&self) -> impl Iterator<Item = &CodeReview> {
+        self.waiting_on_you.iter().chain(&self.waiting_on_others).chain(&self.done).copied()
+    }
+}
+
+/// When a review last had something happen to it, in Unix seconds.
+pub fn review_activity(review: &CodeReview) -> i64 {
+    review.request.last_activity().map_or(review.updated, |at| at.max(review.updated))
+}
+
 /// How long done and cancelled tasks stay on the board, in seconds.
 pub const BOARD_KEEPS_CLOSED: i64 = 14 * 24 * 60 * 60;
 
@@ -149,6 +173,24 @@ impl Tasks {
             Some(review) => review.awaits_operator(),
             None => task.status == Status::InReview && mine,
         }
+    }
+
+    /// Every review there is to see, by who it waits on, newest activity first.
+    pub fn review_inbox(&self) -> ReviewInbox<'_> {
+        let mut inbox = ReviewInbox::default();
+        for review in self.reviews() {
+            if review.awaits_operator() {
+                inbox.waiting_on_you.push(review);
+            } else if review.is_open() {
+                inbox.waiting_on_others.push(review);
+            } else {
+                inbox.done.push(review);
+            }
+        }
+        for section in [&mut inbox.waiting_on_you, &mut inbox.waiting_on_others, &mut inbox.done] {
+            section.sort_by_key(|review| std::cmp::Reverse((review_activity(review), review.id)));
+        }
+        inbox
     }
 
     /// The reviews on a thread rather than a ticket that wait on the

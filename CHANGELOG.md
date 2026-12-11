@@ -11,6 +11,10 @@ Agent Review is now Agent Hub, and it changes direction: instead of a review too
 the app you work with your agents in. It runs on GPUI, the UI framework of the Zed editor, instead of GTK, to look the
 same on Linux, macOS and Windows.
 
+### Added
+
+- A Reviews screen in the rail lists every review, those waiting on you on top, then those waiting on others, then the ones done, with a repo filter and a search; the review opens beside the list, J/K and Enter move through it, and Ctrl+Shift+R jumps to the next one waiting on you.
+
 ### Changed
 - A ticket's plan is now a document in the Plans folder, linked to the ticket as its Implementation plan: its versions are the document's history, editing the document writes a new version of the plan (approved or proposed as before), and existing plans move over with every version.
 - While a tool call runs, its row alone says "Running": the line under the conversation no longer repeats it (its space stays, so nothing moves between calls). The work's heading, its calls and a subagent's tool count share one text size, and a subagent with no calls yet no longer shows "0 tools".

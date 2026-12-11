@@ -26,7 +26,7 @@ pub(super) fn search_inputs(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) -> BTreeMap<Rail, Entity<InputState>> {
-    [(Rail::Tasks, "Search tasks")]
+    [(Rail::Tasks, "Search tasks"), (Rail::Reviews, "Search reviews")]
         .into_iter()
         .map(|(section, placeholder)| {
             let query = sidebar.searches.get(&section).cloned().unwrap_or_default();
@@ -45,7 +45,7 @@ pub(super) fn search_inputs(
 }
 
 pub(super) fn scroll_handles() -> BTreeMap<Rail, ScrollHandle> {
-    [Rail::Conversations, Rail::Tasks, Rail::Repos, Rail::Documents, Rail::Settings]
+    [Rail::Conversations, Rail::Tasks, Rail::Reviews, Rail::Repos, Rail::Documents, Rail::Settings]
         .into_iter()
         .map(|section| {
             let handle = ScrollHandle::new();
@@ -194,6 +194,8 @@ impl WorkspaceView {
                             // The board's keys (N, F, Delete…) work at once, nothing else having focus.
                             if section == Rail::Tasks {
                                 this.focus_board(window, cx);
+                            } else if section == Rail::Reviews {
+                                this.focus_reviews(window, cx);
                             }
                         })),
                 )
@@ -220,6 +222,14 @@ impl WorkspaceView {
                 cx,
             ))
             .child(entry("rail-tasks", IconName::SquareKanban, "Tasks", Rail::Tasks, self.waiting_on_me(cx).len(), cx))
+            .child(entry(
+                "rail-reviews",
+                IconName::GitPullRequest,
+                "Reviews",
+                Rail::Reviews,
+                self.reviews_waiting_on_me(),
+                cx,
+            ))
             .child(entry("rail-repos", IconName::FolderGit2, "Repos", Rail::Repos, 0, cx))
             .child(entry("rail-documents", IconName::FileText, "Documents", Rail::Documents, 0, cx))
             .child(div().flex_1())
@@ -252,11 +262,12 @@ impl WorkspaceView {
         let width = Split::section(window, cx).width;
         let input = match section {
             Rail::Settings => self.app_settings.as_ref().map(|page| page.read(cx).search_input().clone()),
-            Rail::Conversations | Rail::Tasks | Rail::Repos | Rail::Documents => None,
+            Rail::Conversations | Rail::Tasks | Rail::Reviews | Rail::Repos | Rail::Documents => None,
         };
         let body = match section {
             Rail::Conversations => self.render_conversations(cx),
             Rail::Tasks => self.render_task_sidebar(cx),
+            Rail::Reviews => self.render_reviews_sidebar(cx),
             Rail::Repos => self.render_repos_sidebar(cx),
             Rail::Documents => self.documents.update(cx, |documents, cx| documents.render_tree(cx)),
             Rail::Settings => self.app_settings.as_ref().map_or_else(

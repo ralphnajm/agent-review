@@ -41,7 +41,7 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::status_bar::StatusBar;
 use crate::ui::title_bar::{self, TitleBar};
 use crate::ui::{
-    FocusComposer, NewThread, NextThread, OpenSettings, OpenThread1, OpenThread2, OpenThread3, OpenThread4,
+    FocusComposer, NewThread, NextReview, NextThread, OpenSettings, OpenThread1, OpenThread2, OpenThread3, OpenThread4,
     OpenThread5, OpenThread6, OpenThread7, OpenThread8, OpenThread9, PreviousThread, ShowShortcuts, StopTurn,
     ToggleSidebar, ToggleTerminal, VoiceInput,
 };
@@ -257,6 +257,8 @@ pub struct WorkspaceView {
     /// The review open on its own screen, over the rest of the main area.
     pub(super) review_screen: Option<Entity<crate::ui::review::ReviewScreen>>,
     pub(super) review_events: Option<Subscription>,
+    /// The Reviews screen's screens and keys.
+    pub(super) reviews_page: super::reviews_page::ReviewsPage,
 }
 
 /// Where a repo just added shows.
@@ -461,6 +463,7 @@ impl WorkspaceView {
             automation_form: None,
             review_screen: None,
             review_events: None,
+            reviews_page: super::reviews_page::ReviewsPage::new(cx),
         };
         this.board.filter_menu = Some(Self::task_filter_menu(window, cx));
         this.tasks_changed(cx);
@@ -1602,6 +1605,7 @@ impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare_history(cx);
         self.prepare_repos(cx);
+        self.prepare_reviews(window, cx);
         self.clear_visible_unread(cx);
         self.note_places(cx);
         let theme = cx.theme().clone();
@@ -1610,6 +1614,7 @@ impl Render for WorkspaceView {
         let tasks = section == Rail::Tasks;
         let repos = section == Rail::Repos;
         let documents = section == Rail::Documents;
+        let reviews = section == Rail::Reviews;
         let history = section == Rail::Conversations && self.sidebar.history_open;
         let bots = section == Rail::Conversations && !history && self.bot_side();
         let threads = section == Rail::Conversations && !history && !bots;
@@ -1627,6 +1632,7 @@ impl Render for WorkspaceView {
                     .and_then(|id| self.render_task_page_header(id, cx))
                     .unwrap_or_else(|| self.render_tasks_header(cx)),
             ),
+            _ if reviews => Some(self.render_reviews_header(cx)),
             _ if repos => Some(self.render_repos_header(cx)),
             _ if documents => Some(self.documents.read(cx).render_header(cx)),
             _ if history => Some(Self::render_history_header(cx)),
@@ -1647,6 +1653,7 @@ impl Render for WorkspaceView {
                 div().flex_1().min_w_0().h_full().children(app_settings).into_any_element()
             }
             _ if tasks => self.render_tasks_main(window, cx),
+            _ if reviews => self.render_reviews_main(cx),
             _ if repos => self.render_repos_main(window, cx),
             _ if documents => self.documents.update(cx, super::documents::Documents::render_main),
             _ if history => self.render_history(cx),
@@ -1699,7 +1706,7 @@ impl Render for WorkspaceView {
                     .visible_chat()
                     .and_then(|chat| chat.read(cx).review().cloned())
                     .is_some_and(|review| review.read(cx).has_focus(window, cx));
-                if this.review_screen.is_some() || beside {
+                if this.review_screen.is_some() || beside || this.reviews_screen_focused(window, cx) {
                     // The global Stop Turn binding matches Escape before the review's key handler.
                     cx.propagate();
                 } else if this.rail() == Rail::Repos {
@@ -1732,6 +1739,7 @@ impl Render for WorkspaceView {
             )
             .on_action(cx.listener(|this, _: &NextThread, window, cx| this.step_thread(1, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousThread, window, cx| this.step_thread(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &NextReview, window, cx| this.next_review(window, cx)))
             .on_action(cx.listener(|this, _: &OpenThread1, window, cx| this.open_nth_thread(0, window, cx)))
             .on_action(cx.listener(|this, _: &OpenThread2, window, cx| this.open_nth_thread(1, window, cx)))
             .on_action(cx.listener(|this, _: &OpenThread3, window, cx| this.open_nth_thread(2, window, cx)))

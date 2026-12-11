@@ -1,0 +1,44 @@
+# The Reviews screen lists every review by who it waits on: Waiting on you on top, then
+# Waiting on others, then Done, which is collapsed until opened. The rail's Reviews
+# entry follows Tasks, and opening a review shows it beside the list; approving it
+# moves it (and the review of the same branch) to Done and says so in a notification.
+# Every review is of the fixture's own repo ($PROJECT): both chats work in it.
+# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && printf '\n// Demo entry point.\n' >> "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Say more"
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+key ctrl+n
+click 835 444
+type second chat
+key Return
+item OK: second chat
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the demo","summary":"Says more."}' "Review CR-1 is open for the operator on AH-1"
+sh python3 scripts/mcp-call.py "second chat" request_review '{"target":"main","title":"Check the footer","summary":"Footer."}' "Review CR-2 is open for the operator"
+entity review id=r2
+click Reviews
+text Waiting on you · 2
+text CR-1 Check the demo
+text CR-2 Check the footer
+notext Done
+notext Approve
+shot list
+# A review opens beside the list.
+click CR-2 Check the footer
+within 20 text Approve
+shot open
+# Approving ends it: it leaves Waiting on you for Done, collapsed, and a notification says so.
+click Approve
+# The notification isn't in the accessibility tree; the shot shows it.
+within 30 entity review id=r2 status=closed
+shot answered
+# Both are of the one branch, which is merged now: nothing waits on you, and both are done.
+notext Waiting on you
+text Done · 2
+notext CR-2 Check the footer
+click Done · 2
+text CR-2 Check the footer
+text CR-1 Check the demo
+shot done

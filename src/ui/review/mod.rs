@@ -341,11 +341,26 @@ impl WorkspaceView {
         match event {
             ReviewEvent::Answer { id, answer } => match self.tasks.answer(*id, answer.clone()) {
                 Ok(applied) => {
+                    use ar_tasks::model::Verdict;
+                    use gpui_component::{WindowExt as _, notification::Notification};
                     self.reviews.update(cx, |reviews, cx| reviews.submitted(*id, cx));
                     self.applied_task(&applied, cx);
+                    let done = match &answer.verdict {
+                        Verdict::Approved => Some(format!("Approved {id}")),
+                        Verdict::ChangesRequested => Some(format!("Requested changes on {id}")),
+                        Verdict::Merge => Some(format!("Merged {id}")),
+                        Verdict::Closed => Some(format!("Closed {id}")),
+                        Verdict::Chose(choice) => Some(format!("Answered {id}: {choice}")),
+                        Verdict::Commented => None,
+                    };
+                    // Said where the answer leaves the review in place: the Reviews screen.
+                    let beside = self.rail() == super::board::Rail::Reviews && self.sidebar.review == Some(id.0);
+                    if let Some(done) = done.filter(|_| beside) {
+                        window.push_notification(Notification::success(done), cx);
+                    }
                     // A plain comment (not offered in the UI) keeps the screen open.
                     let showing = self.review_screen.as_ref().is_some_and(|screen| screen.read(cx).id == *id);
-                    if showing && answer.verdict != ar_tasks::model::Verdict::Commented {
+                    if showing && answer.verdict != Verdict::Commented {
                         self.close_review(window, cx);
                     }
                 }

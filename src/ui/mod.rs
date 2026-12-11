@@ -42,6 +42,8 @@ mod repos;
 mod requests;
 mod resize_handle;
 mod review;
+mod review_row;
+mod reviews_page;
 mod running_tasks;
 pub(crate) mod settings;
 mod setup;
@@ -91,6 +93,8 @@ actions!(
         NextThread,
         /// Opens the thread before.
         PreviousThread,
+        /// Opens the next review waiting on the user.
+        NextReview,
         /// Opens the project's first to ninth thread.
         OpenThread1,
         OpenThread2,
@@ -126,6 +130,7 @@ fn shortcut_action(id: &str) -> Option<Box<dyn Action>> {
         "focus_composer" => Box::new(FocusComposer),
         "next_thread" => Box::new(NextThread),
         "previous_thread" => Box::new(PreviousThread),
+        "next_review" => Box::new(NextReview),
         "stop_turn" => Box::new(StopTurn),
         "voice_input" => Box::new(VoiceInput),
         "show_shortcuts" => Box::new(ShowShortcuts),

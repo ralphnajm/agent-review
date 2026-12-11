@@ -772,3 +772,27 @@ fn a_comment_on_the_conversation_is_posted_at_once_and_is_no_thread_to_resolve()
     tasks.apply(&worker(), say(id, None, Some("Thanks"), None), 7).unwrap();
     assert_eq!(events(&tasks, id).last(), Some(&&ReviewChange::Comment { text: "Thanks".into() }));
 }
+
+#[test]
+fn the_review_inbox_sorts_reviews_by_who_they_wait_on() {
+    let mut tasks = Tasks::default();
+    ticket(&mut tasks);
+    let waiting = ask(&mut tasks, "Fixed", None, &[], 3);
+    // After changes were requested, it waits on its author.
+    let changes = answer(Verdict::ChangesRequested, Some("Nearly"), vec![]);
+    tasks.apply(&Role::Operator, Op::Answer { id: waiting, answer: changes }, 4).unwrap();
+    let inbox = tasks.review_inbox();
+    assert_eq!(inbox.waiting_on_you.len(), 0);
+    assert_eq!(inbox.waiting_on_others.iter().map(|review| review.id).collect::<Vec<_>>(), [waiting]);
+
+    // Asked again, it waits on the operator.
+    ask(&mut tasks, "Fixed it", None, &[], 6);
+    let inbox = tasks.review_inbox();
+    assert_eq!(inbox.waiting_on_you.iter().map(|review| review.id).collect::<Vec<_>>(), [waiting]);
+
+    let approve = answer(Verdict::Approved, None, vec![]);
+    tasks.apply(&Role::Operator, Op::Answer { id: waiting, answer: approve }, 7).unwrap();
+    let inbox = tasks.review_inbox();
+    assert_eq!(inbox.done.iter().map(|review| review.id).collect::<Vec<_>>(), [waiting]);
+    assert_eq!(inbox.all().count(), 1);
+}

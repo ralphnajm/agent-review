@@ -67,5 +67,6 @@ pub use model::{
     Actor, AgentSpec, Assignee, ExternalRef, OPERATOR, Party, Priority, Ran, Status, Task, TaskFile, TaskId, ThreadRef,
 };
 pub use permissions::Role;
+pub use query::{ReviewInbox, review_activity};
 pub use review::{CodeReview, NewReview, ReviewId, ReviewOn, ReviewRef, ReviewStatus, Reviewer};
 pub use tasks::{AgentChange, Applied, Edit, NewTask, Op, Refused, Tasks};

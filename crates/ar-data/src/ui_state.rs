@@ -422,6 +422,8 @@ pub enum SidebarSection {
     #[default]
     Conversations,
     Tasks,
+    /// Every code review, those waiting on the operator first.
+    Reviews,
     /// The repos added, each opening onto its files.
     Repos,
     /// The app-wide library of documents, in folders.
@@ -434,6 +436,7 @@ impl SidebarSection {
         match self {
             Self::Conversations => "sidebar:conversations",
             Self::Tasks => "sidebar:tasks",
+            Self::Reviews => "sidebar:reviews",
             Self::Repos => "sidebar:repos",
             Self::Documents => "sidebar:documents",
             Self::Settings => "sidebar:settings",
@@ -455,6 +458,8 @@ pub enum SidebarGroup {
     DocFolder(u64),
     /// The archived documents, at the foot of Documents.
     DocsArchived,
+    /// The ended reviews, in Reviews.
+    ReviewsDone,
 }
 
 /// What Repos shows in the main area: a repo's overview, or one of its files.
@@ -507,6 +512,10 @@ pub struct SidebarState {
     pub repo_page: Option<RepoPage>,
     /// The document open in Documents, by its key (such as `DOC-3`).
     pub document: Option<String>,
+    /// The review open in Reviews, by its number.
+    pub review: Option<u64>,
+    /// The repo Reviews is narrowed to.
+    pub review_repo: Option<PathBuf>,
 }
 
 impl Default for SidebarState {
@@ -521,6 +530,8 @@ impl Default for SidebarState {
             bot_worker: None,
             repo_page: None,
             document: None,
+            review: None,
+            review_repo: None,
         }
     }
 }
@@ -919,6 +930,8 @@ mod tests {
             bot_worker: Some((project.clone(), "t1".into())),
             repo_page: Some(RepoPage { repo: project, file: Some("src/main.rs".into()) }),
             document: Some("DOC-3".into()),
+            review: Some(3),
+            review_repo: Some(PathBuf::from("/work/demo")),
         };
         let store = open(&path);
         store.update(|state| state.sidebar = sidebar.clone());
