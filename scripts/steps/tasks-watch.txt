@@ -22,7 +22,7 @@ entity thread "title=a personal chat" state=idle
 sh python3 scripts/mcp-call.py "a personal chat" task_create '{"title": "A duplicate"}'
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "cancelled"}'
 entity task "title=A duplicate" status=cancelled watchers=[]
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Check access\", \"repo\": \"$PROJECT\", \"watch\": true}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Check access\", \"repo\": \"$REPO\", \"watch\": true}"
 sql SELECT json_extract(body, '$.watchers[0].id') FROM entities WHERE kind = 'task' AND id = 't2' => watcher
 sh python3 scripts/mcp-call.py "a personal chat" task_update '{"id": "t2", "status": "cancelled"}'
 # Wait for the positive case before checking that the cancellation didn't

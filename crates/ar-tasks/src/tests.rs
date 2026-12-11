@@ -14,12 +14,12 @@ use crate::review::{NewReview, ReviewId};
 use crate::review_threads::Texts;
 use crate::tasks::{AgentChange, Edit, NewTask, Op, Refused, Tasks};
 
-fn project() -> PathBuf {
+fn repo() -> PathBuf {
     PathBuf::from("/work/app")
 }
 
 fn thread(id: &str) -> ThreadRef {
-    ThreadRef { repo: project(), id: id.into() }
+    ThreadRef { repo: repo(), id: id.into() }
 }
 
 fn agent() -> AgentSpec {
@@ -31,7 +31,7 @@ fn bot() -> Role {
 }
 
 fn new(title: &str) -> NewTask {
-    NewTask { title: title.into(), repo: Some(project()), ready: true, ..NewTask::default() }
+    NewTask { title: title.into(), repo: Some(repo()), ready: true, ..NewTask::default() }
 }
 
 fn create(tasks: &mut Tasks, role: &Role, task: NewTask) -> TaskId {
@@ -185,7 +185,7 @@ fn bots_and_agents_delete_and_restore_any_task_they_see() {
 }
 
 #[test]
-fn bots_and_agents_delete_and_restore_tasks_in_any_project() {
+fn bots_and_agents_delete_and_restore_tasks_in_any_repo() {
     let mut tasks = Tasks::default();
     let operator = Role::Operator;
     let agent = Role::Agent { thread: thread("worker") };
@@ -196,7 +196,7 @@ fn bots_and_agents_delete_and_restore_tasks_in_any_project() {
         tasks.apply(role, Op::Restore { id: there, with_subtasks: false }, 102).unwrap();
         assert!(tasks.get(there).is_some());
 
-        // With its subtasks in another project too.
+        // With its subtasks in another repo too.
         let root = create(&mut tasks, &operator, NewTask { repo: None, ..new("Shared") });
         let child = create(&mut tasks, &operator, NewTask { parent: Some(root), ..elsewhere("Subtask") });
         tasks.apply(role, Op::Delete { id: root, with_subtasks: true }, 103).unwrap();
@@ -461,7 +461,7 @@ fn agents_make_subtasks_of_their_own_task_by_default_and_file_the_rest_for_triag
     let sub = create(&mut tasks, &agent_role, NewTask { repo: None, ..new("Split the module") });
     let sub = tasks.get(sub).unwrap();
     assert_eq!(sub.parent, Some(own));
-    assert_eq!(sub.repo, Some(project()));
+    assert_eq!(sub.repo, Some(repo()));
     assert_eq!(sub.created_by, Actor::Agent { thread: thread("a") });
 
     let idle = Role::Agent { thread: thread("idle") };
@@ -484,7 +484,7 @@ fn agents_make_subtasks_of_their_own_task_by_default_and_file_the_rest_for_triag
 }
 
 #[test]
-fn agents_change_any_task_in_their_project() {
+fn agents_change_any_task_in_their_repo() {
     let mut tasks = Tasks::default();
     let own = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Mine") });
     let other = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Someone else's") });
@@ -563,11 +563,11 @@ fn a_task_follows_its_thread_to_another_agent() {
 }
 
 #[test]
-fn bots_change_any_task_in_any_project() {
+fn bots_change_any_task_in_any_repo() {
     let mut tasks = Tasks::default();
     let other_thread = Role::Agent { thread: thread("someone") };
     let filed = create(&mut tasks, &other_thread, new("Filed by an agent"));
-    let theirs = create(&mut tasks, &Role::Operator, NewTask { repo: None, ..new("No project") });
+    let theirs = create(&mut tasks, &Role::Operator, NewTask { repo: None, ..new("No repo") });
     let edit = Edit { title: Some("Scheduled".into()), priority: Some(Priority::High), ..Edit::default() };
     tasks.apply(&bot(), Op::Edit { id: filed, edit }, 1).unwrap();
     tasks.apply(&bot(), Op::Assign { id: filed, assignee: None, agent: AgentChange::Set(Some(agent())) }, 1).unwrap();
@@ -578,7 +578,7 @@ fn bots_change_any_task_in_any_project() {
     let moved = Edit { repo: Some(Some("/other".into())), ..Edit::default() };
     tasks.apply(&bot(), Op::Edit { id: theirs, edit: moved }, 1).unwrap();
     assert_eq!(tasks.get(theirs).unwrap().repo, Some("/other".into()));
-    // A bot belongs to no project: its tasks have none unless it names one.
+    // A bot belongs to no repo: its tasks have none unless it names one.
     let own = create(&mut tasks, &bot(), NewTask { repo: None, ..new("Plan") });
     assert_eq!(tasks.get(own).unwrap().repo, None);
     let there = create(&mut tasks, &bot(), NewTask { repo: Some("/other".into()), ..new("Fix there") });
@@ -586,15 +586,15 @@ fn bots_change_any_task_in_any_project() {
 }
 
 #[test]
-fn every_role_sees_every_project() {
+fn every_role_sees_every_repo() {
     let mut tasks = Tasks::default();
     let here = create(&mut tasks, &Role::Operator, new("Here"));
     let there = create(&mut tasks, &Role::Operator, NewTask { repo: Some("/other".into()), ..new("There") });
-    let everywhere = create(&mut tasks, &Role::Operator, NewTask { repo: None, ..new("No project") });
+    let everywhere = create(&mut tasks, &Role::Operator, NewTask { repo: None, ..new("No repo") });
     let agent_role = Role::Agent { thread: thread("a") };
 
     assert_eq!(tasks.list(&Filter::default()).len(), 3);
-    // An agent reads, comments on and updates another project's tasks.
+    // An agent reads, comments on and updates another repo's tasks.
     tasks.apply(&agent_role, Op::Comment { id: there, text: "hi".into() }, 1).unwrap();
     tasks.apply(&agent_role, Op::SetParent { id: here, parent: Some(everywhere) }, 1).unwrap();
     let blocked = Op::Block { id: there, by: here };
@@ -604,11 +604,11 @@ fn every_role_sees_every_project() {
     let edit = Edit { title: Some("There, sooner".into()), ..Edit::default() };
     tasks.apply(&bot(), Op::Edit { id: there, edit }, 1).unwrap();
     assert_eq!(tasks.get(there).unwrap().title, "There, sooner");
-    let moved = Edit { repo: Some(Some(project())), ..Edit::default() };
+    let moved = Edit { repo: Some(Some(repo())), ..Edit::default() };
     tasks.apply(&agent_role, Op::Edit { id: there, edit: moved }, 1).unwrap();
-    assert_eq!(tasks.get(there).unwrap().repo, Some(project()));
+    assert_eq!(tasks.get(there).unwrap().repo, Some(repo()));
     let own = create(&mut tasks, &agent_role, NewTask { repo: None, ..new("Follow-up") });
-    assert_eq!(tasks.get(own).unwrap().repo, Some(project()));
+    assert_eq!(tasks.get(own).unwrap().repo, Some(repo()));
 }
 
 #[test]
@@ -698,7 +698,7 @@ fn lists_filter_and_sort_by_priority_then_change() {
     assert_eq!(tasks.list(&login).iter().map(|t| t.id).collect::<Vec<_>>(), [old]);
     let claude = Filter { assignee: Some(AssigneeFilter::Agent(AgentKind::Claude)), ..Filter::default() };
     assert_eq!(tasks.list(&claude).iter().map(|t| t.id).collect::<Vec<_>>(), [old]);
-    let to_do = Filter { statuses: vec![Status::ToDo], repo: Some(Some(project())), ..Filter::default() };
+    let to_do = Filter { statuses: vec![Status::ToDo], repo: Some(Some(repo())), ..Filter::default() };
     assert_eq!(tasks.list(&to_do).len(), 3);
 }
 

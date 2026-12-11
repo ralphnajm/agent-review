@@ -26,8 +26,9 @@ use ar_data::{Action, Entity, Error, Refused, Tx};
 pub const SCRIPT: Script = Script { name: "2026_12_11_project_as_repo", run };
 
 /// Rows with a `project` that's an absolute path, at any depth.
-const OLD_FOLDERS: &str = "EXISTS (SELECT 1 FROM json_tree(body) \
-     WHERE key = 'project' AND type = 'text' AND atom LIKE '/%')";
+pub(super) const OLD_FOLDERS: &str = r"EXISTS (SELECT 1 FROM json_tree(body)
+     WHERE key = 'project' AND type = 'text'
+       AND (atom GLOB '/*' OR atom GLOB '[A-Za-z]:[/\]*' OR substr(atom, 1, 2) = '\\'))";
 const OLD_MARKS: &str = "json_type(body, '$.project_key') IS NOT NULL";
 
 fn text(value: &Value) -> &str {
@@ -90,15 +91,21 @@ macro_rules! section {
 section!(SettingsRow, "settings");
 section!(UiRow, "ui_state");
 
+fn is_absolute_folder(path: &str) -> bool {
+    path.starts_with('/')
+        || path.starts_with(r"\\")
+        || matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+}
+
 /// Moves every absolute `project` in `value` to `repo`; whether any moved.
-fn move_folders(value: &mut Value) -> bool {
+pub(super) fn move_folders(value: &mut Value) -> bool {
     match value {
         Value::Object(fields) => {
             let mut moved = false;
-            let old = fields.get("project").and_then(Value::as_str).is_some_and(|path| path.starts_with('/'));
-            if old && !fields.contains_key("repo") {
+            let old = fields.get("project").and_then(Value::as_str).is_some_and(is_absolute_folder);
+            if old {
                 let folder = fields.remove("project").unwrap_or_default();
-                fields.insert("repo".into(), folder);
+                fields.entry("repo").or_insert(folder);
                 moved = true;
             }
             for value in fields.values_mut() {
@@ -112,20 +119,28 @@ fn move_folders(value: &mut Value) -> bool {
 }
 
 /// Renames the filter field `project` to `repo` wherever a clause names it; whether any did.
-fn rename_filter_fields(value: &mut Value) -> bool {
+fn rename_filter_fields(value: &mut Value, before_projects: bool) -> bool {
     match value {
         Value::Object(fields) => {
             let mut renamed = false;
-            if fields.get("field").and_then(Value::as_str) == Some("project") {
+            if fields.get("field").and_then(Value::as_str) == Some("project")
+                && (before_projects
+                    || fields
+                        .get("values")
+                        .and_then(Value::as_array)
+                        .is_some_and(|values| values.iter().filter_map(Value::as_str).any(is_absolute_folder)))
+            {
                 fields.insert("field".into(), "repo".into());
                 renamed = true;
             }
             for value in fields.values_mut() {
-                renamed |= rename_filter_fields(value);
+                renamed |= rename_filter_fields(value, before_projects);
             }
             renamed
         }
-        Value::Array(items) => items.iter_mut().fold(false, |renamed, item| rename_filter_fields(item) | renamed),
+        Value::Array(items) => {
+            items.iter_mut().fold(false, |renamed, item| rename_filter_fields(item, before_projects) | renamed)
+        }
         _ => false,
     }
 }
@@ -201,7 +216,10 @@ fn run(run: &mut Run<'_>) -> Result<usize, Error> {
         }
         for key in ["filters", "quick_filters"] {
             if let Some(mut row) = read.get::<UiRow>(key)?
-                && rename_filter_fields(&mut row.0.value)
+                && rename_filter_fields(
+                    &mut row.0.value,
+                    converted.settings.as_ref().is_some_and(|(_, has_new)| !has_new),
+                )
             {
                 converted.filters.push(row);
             }

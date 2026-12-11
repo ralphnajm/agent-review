@@ -1,8 +1,8 @@
 # The document editor: copying a selection across blocks puts its Markdown on the clipboard and
 # pasting brings it back as blocks; Ctrl+K links the selected text.
 # env: AR_TEST_DOC_EDITOR=1
-# env: AR_TEST_DOC_EDITOR_SEED=$PROJECT/seed.md
-# setup: printf '# Title\n\nsome **bold** text\n\n- x\n- y\n' > "$PROJECT/seed.md"
+# env: AR_TEST_DOC_EDITOR_SEED=$REPO/seed.md
+# setup: printf '# Title\n\nsome **bold** text\n\n- x\n- y\n' > "$REPO/seed.md"
 click Document
 key ctrl+a
 key ctrl+c

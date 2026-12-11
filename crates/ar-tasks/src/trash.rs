@@ -82,10 +82,10 @@ impl Action for Purge {
             tasks.review_records_mut().remove(&review.id);
             tx.delete::<CodeReview>(&review.id.key());
             tx.delete::<ReviewDraft>(&review.id.key());
-            if let Some(project) = review.repo.clone() {
+            if let Some(repo) = review.repo.clone() {
                 let refs = std::iter::once(review.id.key());
                 let refs = refs.chain(review.request.aliases.iter().map(|alias| alias.key())).collect();
-                tx.put(&Cleanup { task: review.id.key(), review_project: Some(project), refs });
+                tx.put(&Cleanup { task: review.id.key(), review_repo: Some(repo), refs });
             }
         }
         for task in tasks.records_mut().values_mut() {
@@ -112,7 +112,7 @@ fn purge_record(tx: &mut Tx<'_>, id: TaskId) -> Result<(), Refused> {
         tx.delete::<routing_history::Work>(&work.id());
     }
     tx.delete::<Task>(&key);
-    tx.put(&Cleanup { task: key, review_project: None, refs: Vec::new() });
+    tx.put(&Cleanup { task: key, review_repo: None, refs: Vec::new() });
     Ok(())
 }
 
@@ -122,8 +122,8 @@ fn purge_record(tx: &mut Tx<'_>, id: TaskId) -> Result<(), Refused> {
 struct Cleanup {
     /// The task's id, or the review's.
     task: String,
-    /// The review's project, whose refs go.
-    review_project: Option<PathBuf>,
+    /// The review's repo, whose refs go.
+    review_repo: Option<PathBuf>,
     /// The names its refs are under; none for one from when reviews were
     /// tasks, whose refs are under `task`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -143,10 +143,10 @@ impl Cleanup {
         if let Ok(task) = self.task.parse::<TaskId>() {
             files.purge(task)?;
         }
-        if let Some(project) = &self.review_project {
+        if let Some(repo) = &self.review_repo {
             let named = if self.refs.is_empty() { std::slice::from_ref(&self.task) } else { self.refs.as_slice() };
             for name in named {
-                ar_repo::pinned::forget(project, name)?;
+                ar_repo::pinned::forget(repo, name)?;
             }
         }
         Ok(())

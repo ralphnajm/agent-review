@@ -1,7 +1,7 @@
 # Build, check, install and package Agent Hub.
 #
-#   make dev ARGS=path/to/project      run, and rebuild and restart on every saved change (needs watchexec)
-#   make hot ARGS=path/to/project      run, and hot-patch saved changes into it, keeping its state (needs dx)
+#   make dev ARGS=path/to/repo      run, and rebuild and restart on every saved change (needs watchexec)
+#   make hot ARGS=path/to/repo      run, and hot-patch saved changes into it, keeping its state (needs dx)
 #   make screenshot NAME=x ARGS=…      run the built app on a headless display and screenshot it
 #   make screenshot NAME=x INPUT=steps  ... driving it first with clicks, keys and typing (scripts/interact.py)
 #   make check-ui [STEPS=file…]        click through the app headless (scripts/steps/, scripts/check-ui.sh);

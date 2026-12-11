@@ -99,7 +99,7 @@ impl LimitResumes {
 
 /// What every thread shares: the agents, their models, where the app
 /// listens for the tool server it gives them, and where threads and the
-/// projects' rules are kept.
+/// repos' rules are kept.
 #[derive(Clone)]
 pub struct SharedContext {
     pub agents: Vec<DetectedAgent>,
@@ -138,7 +138,7 @@ pub const TRANSCRIPT_PAGE: usize = 200;
 #[derive(Debug, Clone, Copy)]
 pub struct SaveThread;
 
-/// The agent moved to another folder, such as a worktree; `None` for the project's.
+/// The agent moved to another folder, such as a worktree; `None` for the repo's.
 #[derive(Debug, Clone)]
 pub struct MoveWorkspace(pub Option<PathBuf>);
 
@@ -167,7 +167,7 @@ impl EventEmitter<ItemsChanged> for ThreadRunner {}
 impl EventEmitter<ItemsPrepended> for ThreadRunner {}
 impl EventEmitter<ThreadEvent> for ThreadRunner {}
 
-/// One thread: a conversation with one agent, in one project.
+/// One thread: a conversation with one agent, in one repo.
 pub struct ThreadRunner {
     id: String,
     created: i64,
@@ -186,9 +186,9 @@ pub struct ThreadRunner {
     app_socket: Option<PathBuf>,
     store: ThreadStore,
     policies: PolicyStore,
-    /// The rules the project's sessions answer permission requests with.
+    /// The rules the repo's sessions answer permission requests with.
     policy: ToolPolicy,
-    /// The project folder.
+    /// The repo folder.
     cwd: PathBuf,
     /// The folder the thread works in.
     folder: Entity<Folder>,
@@ -205,7 +205,7 @@ pub struct ThreadRunner {
     /// agent can: a ticket's first ([`StartOptions::plan_first`]).
     pub plan_first: bool,
     /// The folder the agent's session was started in, when it isn't the
-    /// project's: the session of an agent that carries the thread on starts
+    /// repo's: the session of an agent that carries the thread on starts
     /// in the folder the thread works in, and is resumed there.
     session_folder: Option<PathBuf>,
     /// The first item changed since the thread was last saved.
@@ -608,13 +608,13 @@ impl ThreadRunner {
         &self.id
     }
 
-    /// The project folder the thread works in.
+    /// The repo folder the thread works in.
     pub fn cwd(&self) -> &Path {
         &self.cwd
     }
 
     /// The message being written in the thread: its own once it has
-    /// started (`started`), the project's new thread's before.
+    /// started (`started`), the repo's new thread's before.
     pub fn draft(&self, started: bool) -> Option<Draft> {
         let thread = started.then_some(self.id.as_str());
         crate::data::database().read(|read| thread_data::draft(read, &self.cwd, thread)).unwrap_or_else(|err| {
@@ -627,7 +627,7 @@ impl ThreadRunner {
     /// thread has started, the new thread's draft it began as is done with.
     pub fn save_draft(&self, started: bool, draft: &Draft) -> Result<(), ar_data::Error> {
         let thread = started.then(|| self.id.clone());
-        let action = ThreadAction::SaveDraft { project: self.cwd.clone(), thread, draft: draft.clone() };
+        let action = ThreadAction::SaveDraft { repo: self.cwd.clone(), thread, draft: draft.clone() };
         crate::data::database().apply(&ar_data::Actor::Operator, &action).map(drop)
     }
 
@@ -700,7 +700,7 @@ impl ThreadRunner {
         self.transcript.busy
     }
 
-    /// The thread as its project's list shows it; `None` before its first message.
+    /// The thread as its repo's list shows it; `None` before its first message.
     pub fn meta(&self, cx: &App) -> Option<ThreadMeta> {
         // Its first message names it; when that isn't at hand, the name it has.
         let title = if self.transcript.offset == 0 {
@@ -888,7 +888,7 @@ impl ThreadRunner {
 
     /// Removes the done thread's worktree, ending its session first: a git
     /// action whose effect the git connector carries out (checking again
-    /// first). Once done the thread goes back to the project's folder (its
+    /// first). Once done the thread goes back to the repo's folder (its
     /// branch stays); a failure shows as an error.
     pub fn remove_worktree(&mut self, cx: &mut Context<Self>) {
         if self.removable_worktree().is_some() {
@@ -929,7 +929,7 @@ impl ThreadRunner {
     }
 
     /// Follows what the git connector says of the removal of its worktree:
-    /// asked, its session ends; done, the thread goes back to its project's
+    /// asked, its session ends; done, the thread goes back to its repo's
     /// folder; failed, the user who asked hears why.
     fn on_removal(&mut self, cx: &mut Context<Self>) {
         let Some(removal) = self.removal.read(cx).get().clone() else {
@@ -1069,8 +1069,8 @@ impl ThreadRunner {
         if same(folder, self.folder.read(cx).path()) {
             return;
         }
-        let project = same(folder, &self.cwd);
-        cx.emit(MoveWorkspace((!project).then(|| folder.to_path_buf())));
+        let repo = same(folder, &self.cwd);
+        cx.emit(MoveWorkspace((!repo).then(|| folder.to_path_buf())));
     }
 
     /// The models the user can pick: the session's, or before it starts, the catalog's.
@@ -1832,7 +1832,7 @@ impl ThreadRunner {
 
         let feedback = &delivery.feedback;
         let hub = crate::data::database();
-        let project = self.cwd.clone();
+        let repo = self.cwd.clone();
         let thread = self.id.clone();
         if feedback.kind == Kind::Batched {
             let at = notice_clock();
@@ -1850,7 +1850,7 @@ impl ThreadRunner {
                 }
                 None => NoticeBatch::new(id.clone(), at, notice.clone()),
             });
-            let queue = ThreadAction::SaveNotices { project, thread, notices: notices.clone() };
+            let queue = ThreadAction::SaveNotices { repo, thread, notices: notices.clone() };
             hub.apply(&ar_data::Actor::App, &Take { id: &id, queue: Some(&queue) })?;
             self.saved_notices = notices;
             self.delivery.queue_notice(|| id, at, notice);
@@ -1865,7 +1865,7 @@ impl ThreadRunner {
                 cards: vec![card],
                 pauses: Vec::new(),
             };
-            let queue = ThreadAction::Enqueue { project, thread, message: message.clone() };
+            let queue = ThreadAction::Enqueue { repo, thread, message: message.clone() };
             hub.apply(&ar_data::Actor::App, &Take { id: &delivery.id, queue: Some(&queue) })?;
             self.saved_queue.0.push(message.clone());
             let steps = self.delivery.deliver(message);
@@ -1908,7 +1908,7 @@ impl ThreadRunner {
             return;
         }
         let action =
-            ThreadAction::SaveNotices { project: self.cwd.clone(), thread: self.id.clone(), notices: notices.clone() };
+            ThreadAction::SaveNotices { repo: self.cwd.clone(), thread: self.id.clone(), notices: notices.clone() };
         match crate::data::database().apply(&ar_data::Actor::App, &action) {
             Ok(_) => self.saved_notices = notices,
             Err(err) => tracing::error!("Could not save the thread's waiting notices: {err}"),
@@ -2141,7 +2141,7 @@ impl ThreadRunner {
         let first_new = if in_order { kept.len() } else { 0 };
         for queued in &pending[first_new..] {
             let message = (*queued).clone();
-            actions.push(ThreadAction::Enqueue { project: self.cwd.clone(), thread: self.id.clone(), message });
+            actions.push(ThreadAction::Enqueue { repo: self.cwd.clone(), thread: self.id.clone(), message });
         }
         if held != *was_held {
             let thread = self.id.clone();
@@ -2171,7 +2171,7 @@ impl ThreadRunner {
         // A worktree the app removed as the thread was done is made again from its branch.
         let restored = self.restore_worktree(cx);
         // A session that carried the thread on from another agent's runs where the thread
-        // works, such as the worktree the first agent made; any other in the project's folder.
+        // works, such as the worktree the first agent made; any other in the repo's folder.
         // A chat with no repo starts in its own folder, made the first time.
         if ar_store::settings::is_no_repo(&self.cwd)
             && let Some(folder) = &self.session_folder
@@ -2241,7 +2241,7 @@ impl ThreadRunner {
         };
         match adapter.launch(&agent, launch_in, &options) {
             Ok(session) => {
-                // What the user always allows in the project is answered without asking.
+                // What the user always allows in the repo is answered without asking.
                 session.follow_policy(self.policy.clone());
                 let events = session.events();
                 self.delivery.set_steering(session.steering());
@@ -3024,12 +3024,12 @@ impl ThreadRunner {
         request.always.as_deref()
     }
 
-    /// Allows the tool call at `index`, and from now on what its rule covers in the project.
+    /// Allows the tool call at `index`, and from now on what its rule covers in the repo.
     pub fn answer_always(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(rule) = self.always_rule(index).cloned()
             && let Err(err) = self.policies.allow(&self.cwd, &self.policy, rule)
         {
-            tracing::error!("Could not save the project's rules: {err}");
+            tracing::error!("Could not save the repo's rules: {err}");
         }
         self.answer(index, true, cx);
     }
@@ -3581,16 +3581,15 @@ mod tests {
     #[test]
     fn a_pause_queued_while_a_bot_is_busy_is_dropped_if_the_worker_resumed() {
         let hub = crate::data::database();
-        let project = PathBuf::from("/test/pause-notices");
+        let repo = PathBuf::from("/test/pause-notices");
         let (notice, mut meta) = pause_source("t86");
-        hub.apply(&ar_data::Actor::App, &ThreadAction::Create { project: project.clone(), meta: meta.clone() })
-            .unwrap();
+        hub.apply(&ar_data::Actor::App, &ThreadAction::Create { repo: repo.clone(), meta: meta.clone() }).unwrap();
         let mut delivery = busy_bot();
         assert_eq!(delivery.deliver(notice), []);
         assert_eq!(delivery.pending().count(), 1);
         meta.paused = None;
         meta.state = ThreadState::Running;
-        hub.apply(&ar_data::Actor::App, &ThreadAction::Save { project, meta }).unwrap();
+        hub.apply(&ar_data::Actor::App, &ThreadAction::Save { repo, meta }).unwrap();
 
         assert_eq!(delivery.observe(&Event::TurnFinished { error: None }), []);
         assert!(delivery.is_free());
@@ -3604,8 +3603,8 @@ mod tests {
         for label in ["t86", "t123", "t129", "t131"] {
             let (notice, meta) = pause_source(label);
             threads.push(meta.id.clone());
-            let project = PathBuf::from("/test/pause-notices");
-            hub.apply(&ar_data::Actor::App, &ThreadAction::Create { project, meta }).unwrap();
+            let repo = PathBuf::from("/test/pause-notices");
+            hub.apply(&ar_data::Actor::App, &ThreadAction::Create { repo, meta }).unwrap();
             assert_eq!(delivery.deliver(notice), []);
             if label == "t86" {
                 assert_eq!(
@@ -3643,7 +3642,7 @@ mod tests {
         let mut delivery = busy_bot();
         let (mut notice, meta) = pause_source("t209");
         let thread = meta.id.clone();
-        hub.apply(&ar_data::Actor::App, &ThreadAction::Create { project: PathBuf::from("/test/pause-offers"), meta })
+        hub.apply(&ar_data::Actor::App, &ThreadAction::Create { repo: PathBuf::from("/test/pause-offers"), meta })
             .unwrap();
         notice.pauses[0].offer = Some(ar_agents::delivery::LimitOffer {
             to: AgentKind::Claude,
@@ -3733,7 +3732,7 @@ mod handoff_tests {
                         cards: Vec::new(),
                         pauses: Vec::new(),
                     };
-                    let enqueue = ThreadAction::Enqueue { project: home.clone(), thread: bot.thread.clone(), message };
+                    let enqueue = ThreadAction::Enqueue { repo: home.clone(), thread: bot.thread.clone(), message };
                     crate::data::database().apply(&ar_data::Actor::App, &enqueue).unwrap();
                     let meta = serde_json::json!({
                         "id": bot.thread, "agent": AgentKind::Claude, "title": "Keeper", "created": 0, "updated": 0,
@@ -4226,8 +4225,8 @@ mod continue_tests {
     }
 
     impl Bench {
-        /// A thread of a project on `first`, before its first message, which
-        /// works in the project's folder `inside` (the project itself for "").
+        /// A thread of a repo on `first`, before its first message, which
+        /// works in the repo's folder `inside` (the repo itself for "").
         fn new(first: AgentKind, inside: &str) -> Self {
             let cx = TestAppContext::single();
             let dir = tempfile::tempdir().unwrap();
@@ -4235,8 +4234,8 @@ mod continue_tests {
             // The settings are every test's: both agents are on in all of them.
             crate::data::settings().update(|settings| settings.agents = vec![AgentKind::Claude, AgentKind::Codex]);
             let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
-            let project = dir.path().join("demo");
-            let works_in = project.join(inside);
+            let repo = dir.path().join("demo");
+            let works_in = repo.join(inside);
             std::fs::create_dir_all(&works_in).unwrap();
             let agents = vec![
                 DetectedAgent { kind: AgentKind::Claude, path: scripts.join("fake-claude.py"), version: None },
@@ -4255,8 +4254,7 @@ mod continue_tests {
                 };
                 let folder = cx.new(|cx| Folder::new(&works_in, cx));
                 let init = ThreadInit::new(ar_store::threads::new_thread_id(now_millis()));
-                let runner =
-                    cx.new(|cx| ThreadRunner::new(app, project.clone(), init, folder, ToolPolicy::default(), cx));
+                let runner = cx.new(|cx| ThreadRunner::new(app, repo.clone(), init, folder, ToolPolicy::default(), cx));
                 runner.update(cx, |runner, cx| runner.select_agent(active, cx));
                 (runner, catalog)
             });

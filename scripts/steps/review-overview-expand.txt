@@ -2,7 +2,7 @@
 # Overview, a thread on a line opens in place from its compact card: its
 # lines, every comment in full, and Reply; replying from there is stored,
 # and the thread folds again.
-# setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Greet by name"
+# setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO" "Greet by name"
 click 835 444
 type review the demo
 key Return
@@ -44,8 +44,8 @@ click Request changes · 1
 entity review id=r1 status=open request.waiting_on=author
 sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","thread":1,"text":"Kept hello: it matches the README."}' "Said in thread 1 of review CR-1"
 # It changes the commented line too, so the thread is outdated.
-sh printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hi {name}");\n}\n' > "$PROJECT/src/main.rs"
-sh scripts/commit-work.sh "$PROJECT" "Say hi"
+sh printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hi {name}");\n}\n' > "$REPO/src/main.rs"
+sh scripts/commit-work.sh "$REPO" "Say hi"
 sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the greeting","summary":"Said hi."}' "Review CR-1 on AH-1 is updated"
 entity task id=t1 status=in_review
 textcount 1 Open review

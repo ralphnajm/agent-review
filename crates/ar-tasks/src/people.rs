@@ -2,7 +2,7 @@
 //! entity with an id, a name, an avatar and an optional email, and its accounts on
 //! hosts, so that people brought in from one (such as Linear) can be
 //! assigned and watch. The operator is the first, built in: the app shows
-//! them as their profile in the open project has them.
+//! them as their profile in the open repo has them.
 
 use std::collections::BTreeMap;
 

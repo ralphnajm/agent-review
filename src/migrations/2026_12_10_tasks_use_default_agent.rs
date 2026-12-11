@@ -150,7 +150,7 @@ mod tests {
                     pause["by"] = json!({"name": "Hubie"});
                 }
                 tx.put(&OldThread(json!({
-                    "id": thread, "project_key": "/repo", "agent": kind, "title": thread,
+                    "id": thread, "repo_key": "/repo", "agent": kind, "title": thread,
                     "created": 1, "updated": 42, "state": "paused", "paused": pause,
                 })));
                 tx.put(&StoredQueue { thread: thread.to_owned(), held: true, ..StoredQueue::default() });

@@ -2,7 +2,7 @@
 //! operator's chats in every repo) in a sidebar, and the open one beside it.
 //!
 //! Every thread opened keeps its own chat, and with it its agent's session,
-//! so switching threads or projects never stops or mixes conversations.
+//! so switching threads or repos never stops or mixes conversations.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -35,7 +35,7 @@ use crate::ui::copy_button::CopyFeedback;
 use crate::ui::files::{FilesPanel, Folder, Folders};
 use crate::ui::hover_card::HoverCards;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::project_settings::ProjectSettingsView;
+use crate::ui::repo_settings::RepoSettingsView;
 use crate::ui::settings::{self as app_settings, Change, PageEvent, SettingsPage};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::status_bar::StatusBar;
@@ -51,7 +51,7 @@ use ar_agents::policy::ToolPolicy;
 use ar_agents::{AgentKind, Capabilities, DetectedAgent, ModelOption, Readiness};
 use ar_data::Actor;
 use ar_data::Entity as _;
-use ar_data::catalog::{AgentOffer, Asked, CatalogAction, ProjectOffer};
+use ar_data::catalog::{AgentOffer, Asked, CatalogAction, RepoOffer};
 use ar_profiles::Profile;
 use ar_profiles::data::{AuthorProfile, OperatorProfile};
 use ar_store::bots::{Bot, BotStore};
@@ -72,7 +72,7 @@ pub struct Catalog {
     pub models: HashMap<AgentKind, Vec<ModelOption>>,
     pub model: HashMap<AgentKind, String>,
     pub effort: HashMap<AgentKind, String>,
-    /// The commands, skills and subagents each agent offers in a project,
+    /// The commands, skills and subagents each agent offers in a repo,
     /// before a thread's own session says.
     pub capabilities: HashMap<(AgentKind, PathBuf), Capabilities>,
     /// The data it's filled from, kept running.
@@ -83,29 +83,29 @@ pub struct Catalog {
 #[derive(Debug)]
 pub struct Following {
     _agents: Entity<Live<Vec<AgentOffer>>>,
-    _projects: Entity<Live<Vec<ProjectOffer>>>,
+    _repos: Entity<Live<Vec<RepoOffer>>>,
 }
 
 impl Catalog {
     /// The catalog as the data layer has it (`ar_data::catalog`), following its changes.
     pub fn follow(cx: &mut App) -> Entity<Self> {
         let agents = Live::new(&[AgentOffer::KIND], data::all::<AgentOffer>, cx);
-        let projects = Live::new(&[ProjectOffer::KIND], data::all::<ProjectOffer>, cx);
+        let repos = Live::new(&[RepoOffer::KIND], data::all::<RepoOffer>, cx);
         cx.new(|cx| {
             cx.observe(&agents, |this: &mut Self, agents, cx| {
                 this.fill_agents(agents.read(cx).get());
                 cx.notify();
             })
             .detach();
-            cx.observe(&projects, |this: &mut Self, projects, cx| {
-                this.fill_projects(projects.read(cx).get());
+            cx.observe(&repos, |this: &mut Self, repos, cx| {
+                this.fill_repos(repos.read(cx).get());
                 cx.notify();
             })
             .detach();
             let mut this = Self::default();
             this.fill_agents(agents.read(cx).get());
-            this.fill_projects(projects.read(cx).get());
-            this.live = Some(Following { _agents: agents.clone(), _projects: projects.clone() });
+            this.fill_repos(repos.read(cx).get());
+            this.live = Some(Following { _agents: agents.clone(), _repos: repos.clone() });
             this
         })
     }
@@ -129,9 +129,9 @@ impl Catalog {
         }
     }
 
-    fn fill_projects(&mut self, offers: &[ProjectOffer]) {
+    fn fill_repos(&mut self, offers: &[RepoOffer]) {
         self.capabilities =
-            offers.iter().map(|offer| ((offer.agent, offer.project.clone()), offer.capabilities.clone())).collect();
+            offers.iter().map(|offer| ((offer.agent, offer.repo.clone()), offer.capabilities.clone())).collect();
     }
 }
 
@@ -148,7 +148,7 @@ pub struct WorkspaceView {
     detecting: u64,
     pub(super) workspace: Workspace,
     pub(super) store: ThreadStore,
-    /// Every task, for every project.
+    /// Every task, for every repo.
     pub(super) tasks: TaskBook,
     pub(super) ticket_copy: Entity<CopyFeedback>,
     /// The tasks waiting on the operator for a request of their own, as last
@@ -191,9 +191,9 @@ pub struct WorkspaceView {
     pub(super) links: ar_store::links::LinkStore,
     /// The messages threads sent each other lately, against endless back and forth.
     pub(super) link_guard: ar_store::links::Guard,
-    /// Each project's "Always allow" rules, shared by its sessions.
+    /// Each repo's "Always allow" rules, shared by its sessions.
     policy: HashMap<PathBuf, ToolPolicy>,
-    /// The thread open in each project.
+    /// The thread open in each repo.
     pub(super) open: HashMap<PathBuf, String>,
     /// The workspace folders threads work in, shared by the threads in the same one.
     pub(super) folders: Folders,
@@ -211,15 +211,15 @@ pub struct WorkspaceView {
     app_socket: Option<(PathBuf, ipc::Listener)>,
     /// What each thread and chat is listened to with, by thread id.
     subscriptions: HashMap<String, Vec<Subscription>>,
-    /// A project's settings, shown instead of its thread while open.
-    pub(super) project_settings: Option<Entity<ProjectSettingsView>>,
+    /// A repo's settings, shown instead of its thread while open.
+    pub(super) repo_settings: Option<Entity<RepoSettingsView>>,
     /// The app's settings, shown in the main area while open.
     pub(super) app_settings: Option<Entity<SettingsPage>>,
     /// What the settings page asks, while it's open.
     pub(super) app_settings_events: Option<Subscription>,
     /// Who the operator is and who made commits, as the profile connector resolves them.
     _people: People,
-    /// The operator's profile in the open project, for the rail's avatar.
+    /// The operator's profile in the open repo, for the rail's avatar.
     pub(super) operator: Option<(PathBuf, Profile)>,
     /// The Tasks side: the board, its views and the open task.
     pub(super) board: Board,
@@ -245,7 +245,7 @@ pub struct WorkspaceView {
     pub(super) bot_form: Option<BotForm>,
     /// The bot settings open in the main area.
     pub(super) bot_settings: Option<BotSettings>,
-    /// What the bots' file watchers saw changed last, by project.
+    /// What the bots' file watchers saw changed last, by repo.
     pub(super) seen_changes: SeenChanges,
     /// The folders the bots' file watchers look at, held while they do.
     pub(super) watched_folders: Vec<Entity<Folder>>,
@@ -281,7 +281,7 @@ enum Added {
 
 impl WorkspaceView {
     /// `detected` are the agents installed, of which the settings say which
-    /// the user enabled; `project` is the folder the app was opened on, if any.
+    /// the user enabled; `repo` is the folder the app was opened on, if any.
     /// Writes what a document pane has typed in a ticket's plan through the ticket's rules.
     pub(super) fn watch_doc_pane(
         pane: &Entity<super::documents::DocPane>,
@@ -301,33 +301,33 @@ impl WorkspaceView {
     pub fn new(
         detected: Vec<DetectedAgent>,
         settings: Settings,
-        project: Option<PathBuf>,
+        repo: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let agents = enabled(&detected, &settings);
         let enabled_agents = agents.clone();
-        let mut workspace = Workspace::new(settings.repos.clone(), settings.start_project());
-        let explicit = project.is_some();
-        let to_add = project.filter(|project| {
-            if workspace.projects().contains(project) {
-                workspace.select(project);
+        let mut workspace = Workspace::new(settings.repos.clone(), settings.start_repo());
+        let explicit = repo.is_some();
+        let to_add = repo.filter(|repo| {
+            if workspace.repos().contains(repo) {
+                workspace.select(repo);
                 false
             } else {
                 true
             }
         });
         if !explicit
-            && let Some((project, _)) = places::store().read(|state| state.chat.clone())
-            && workspace.has_chats(&project)
+            && let Some((repo, _)) = places::store().read(|state| state.chat.clone())
+            && workspace.has_chats(&repo)
         {
             // The chat open last, in whichever repo.
-            workspace.select(&project);
+            workspace.select(&repo);
         }
         let catalog = Catalog::follow(cx);
         let reviews = cx.new(Reviews::new);
         let tasks = TaskBook::new(cx);
-        // The threads of every project, as the data layer has them; the sidebar reads them.
+        // The threads of every repo, as the data layer has them; the sidebar reads them.
         let threads = Live::new(thread_data::KINDS, threads_snapshot, cx);
         workspace.set_all(threads.read(cx).get().1.clone());
         let threads_seq = threads.read(cx).get().0;
@@ -470,7 +470,7 @@ impl WorkspaceView {
             no_page: super::board::TaskPage::default(),
             app_socket: None,
             subscriptions: HashMap::new(),
-            project_settings: None,
+            repo_settings: None,
             app_settings: None,
             app_settings_events: None,
             _people: people,
@@ -501,12 +501,12 @@ impl WorkspaceView {
         let book = this.review_git.read(cx).get().clone();
         this.follow_review_git(&book, cx);
         // Who's who, for the faces the views show.
-        look_up_operators(this.workspace.projects(), cx);
+        look_up_operators(this.workspace.repos(), cx);
         this.ask_models(cx);
         this.listen(cx);
         this.purge_deleted_bots(cx);
         if let Some(active) = this.workspace.active().map(Path::to_path_buf) {
-            this.show_project(&active, window, cx);
+            this.show_repo(&active, window, cx);
             this.offer_repo_init(&active, window, cx);
             this.restore_places(window, cx);
             this.restore_new_task(window, cx);
@@ -532,9 +532,9 @@ impl WorkspaceView {
         if let Some(id) = places::store().read(|state| state.bot.clone()) {
             this.restore_bot(&id, window, cx);
             if this.open_bot_id.is_some()
-                && let Some((project, id)) = this.sidebar.bot_worker.clone()
+                && let Some((repo, id)) = this.sidebar.bot_worker.clone()
             {
-                this.restore_worker(ar_tasks::ThreadRef { repo: project, id }, window, cx);
+                this.restore_worker(ar_tasks::ThreadRef { repo, id }, window, cx);
             }
         }
         #[cfg(debug_assertions)]
@@ -566,7 +566,7 @@ impl WorkspaceView {
         Self::start_scheduler(cx);
         this.save_settings();
         if let Some(path) = to_add {
-            cx.defer_in(window, move |_, window, cx| Self::project_picked(path, Added::Open, window, cx));
+            cx.defer_in(window, move |_, window, cx| Self::repo_picked(path, Added::Open, window, cx));
         }
         this
     }
@@ -584,8 +584,8 @@ impl WorkspaceView {
         self.app_socket = Some((path, listener));
         cx.spawn(async move |this, cx| {
             while let Ok((request, answer)) = requests.recv().await {
-                let response = if let ipc::Request::Activate { project } = request {
-                    Some(cx.update(|cx| Self::activate(&this, project, cx)))
+                let response = if let ipc::Request::Activate { repo } = request {
+                    Some(cx.update(|cx| Self::activate(&this, repo, cx)))
                 } else {
                     this.update(cx, |this, cx| this.answer(request, &answer, cx))
                         .unwrap_or(Some(ipc::Response::Error { message: "Agent Hub is closing".into() }))
@@ -599,16 +599,16 @@ impl WorkspaceView {
         .detach();
     }
 
-    /// Another launch of the app: brings the window to the front, opening `project` in it.
-    fn activate(this: &gpui::WeakEntity<Self>, project: Option<PathBuf>, cx: &mut App) -> ipc::Response {
+    /// Another launch of the app: brings the window to the front, opening `repo` in it.
+    fn activate(this: &gpui::WeakEntity<Self>, repo: Option<PathBuf>, cx: &mut App) -> ipc::Response {
         cx.activate(true);
         let Some(window) = cx.windows().into_iter().next() else {
             return ipc::Response::Error { message: "Agent Hub has no window".into() };
         };
         let shown = window.update(cx, |_, window, cx| {
             window.activate_window();
-            let Some(project) = project.filter(|project| project.is_dir()) else { return };
-            let _ = this.update(cx, |_, cx| Self::project_picked(project, Added::Open, window, cx));
+            let Some(repo) = repo.filter(|repo| repo.is_dir()) else { return };
+            let _ = this.update(cx, |_, cx| Self::repo_picked(repo, Added::Open, window, cx));
         });
         match shown {
             Ok(()) => ipc::Response::Done,
@@ -692,30 +692,30 @@ impl WorkspaceView {
         }
     }
 
-    /// Asks `agent` what it offers in the active project: its readiness,
+    /// Asks `agent` what it offers in the active repo: its readiness,
     /// models and capabilities. Its connector answers in the background, and
     /// the catalog follows the data; what it said last time shows meanwhile.
     pub(super) fn ask_models_of(&self, agent: &DetectedAgent, cx: &mut Context<Self>) {
-        let project = self.workspace.active().map_or_default(Path::to_path_buf);
-        data::apply(Actor::App, CatalogAction::Ask { agent: agent.kind, project, asked: Asked::Offer }, cx);
+        let repo = self.workspace.active().map_or_default(Path::to_path_buf);
+        data::apply(Actor::App, CatalogAction::Ask { agent: agent.kind, repo, asked: Asked::Offer }, cx);
     }
 
-    /// Opens `project`, with the thread last open in it, or a new one.
-    pub(super) fn show_project(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        self.workspace.select(project);
-        self.look_up_operator(project, cx);
-        if self.project_settings.as_ref().is_some_and(|settings| settings.read(cx).project() != project) {
-            self.project_settings = None;
+    /// Opens `repo`, with the thread last open in it, or a new one.
+    pub(super) fn show_repo(&mut self, repo: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.select(repo);
+        self.look_up_operator(repo, cx);
+        if self.repo_settings.as_ref().is_some_and(|settings| settings.read(cx).repo() != repo) {
+            self.repo_settings = None;
         }
-        if !self.open.contains_key(project) {
+        if !self.open.contains_key(repo) {
             // The thread open when the app last closed, or a new one.
-            if let Some(id) = self.saved_thread(project) {
-                self.place_thread(project, &id, window, cx);
+            if let Some(id) = self.saved_thread(repo) {
+                self.place_thread(repo, &id, window, cx);
             }
-            if !self.open.contains_key(project) {
-                self.place_new_thread(project, window, cx);
+            if !self.open.contains_key(repo) {
+                self.place_new_thread(repo, window, cx);
             }
-            self.restore_files(project, cx);
+            self.restore_files(repo, cx);
         }
         self.save_settings();
         cx.notify();
@@ -726,12 +726,12 @@ impl WorkspaceView {
     /// started yet. With no pick, or one of a repo since removed, it has no
     /// repo until one is picked.
     pub(super) fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (project, worktree) = match places::store().read(|state| state.last_pick.clone()) {
-            Some(RepoPick::Repo { path, worktree }) if self.workspace.projects().contains(&path) => (path, worktree),
+        let (repo, worktree) = match places::store().read(|state| state.last_pick.clone()) {
+            Some(RepoPick::Repo { path, worktree }) if self.workspace.repos().contains(&path) => (path, worktree),
             _ => (self.workspace.no_repo().to_path_buf(), false),
         };
-        self.new_thread(&project, window, cx);
-        if let Some(runner) = self.unsent_chat(&project, cx).map(|chat| chat.read(cx).runner().clone()) {
+        self.new_thread(&repo, window, cx);
+        if let Some(runner) = self.unsent_chat(&repo, cx).map(|chat| chat.read(cx).runner().clone()) {
             runner.update(cx, |runner, cx| {
                 runner.in_worktree = worktree;
                 cx.notify();
@@ -743,30 +743,30 @@ impl WorkspaceView {
     }
 
     /// Remembers where the operator picked for a chat to work, for the next new chat.
-    pub(super) fn note_pick(project: &Path, worktree: bool) {
-        let pick = if settings::is_no_repo(project) {
+    pub(super) fn note_pick(repo: &Path, worktree: bool) {
+        let pick = if settings::is_no_repo(repo) {
             RepoPick::NoRepo
         } else {
-            RepoPick::Repo { path: project.to_path_buf(), worktree }
+            RepoPick::Repo { path: repo.to_path_buf(), worktree }
         };
         places::store().update(|state| state.last_pick = Some(pick));
     }
 
-    /// Opens a new thread in `project` in Conversations, unless the open one hasn't started yet.
-    pub(super) fn new_thread(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens a new thread in `repo` in Conversations, unless the open one hasn't started yet.
+    pub(super) fn new_thread(&mut self, repo: &Path, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_bots(cx);
         self.show_rail(Rail::Conversations, cx);
-        if self.workspace.active() != Some(project) {
-            self.offer_repo_init(project, window, cx);
+        if self.workspace.active() != Some(repo) {
+            self.offer_repo_init(repo, window, cx);
         }
-        self.place_new_thread(project, window, cx);
+        self.place_new_thread(repo, window, cx);
     }
 
-    /// The open chat of `project`, while it's a new one: nothing sent, nor kept.
-    pub(super) fn unsent_chat(&self, project: &Path, cx: &App) -> Option<&Entity<ChatView>> {
-        self.open_chat(project).filter(|chat| {
+    /// The open chat of `repo`, while it's a new one: nothing sent, nor kept.
+    pub(super) fn unsent_chat(&self, repo: &Path, cx: &App) -> Option<&Entity<ChatView>> {
+        self.open_chat(repo).filter(|chat| {
             let runner = chat.read(cx).runner().read(cx);
-            runner.meta(cx).is_none() && self.workspace.thread(project, runner.id()).is_none()
+            runner.meta(cx).is_none() && self.workspace.thread(repo, runner.id()).is_none()
         })
     }
 
@@ -789,8 +789,8 @@ impl WorkspaceView {
             (runner.choice(), runner.in_worktree)
         };
         // The new chat's draft is kept by repo: it moves from one to the other.
-        for (project, draft) in [(to.to_path_buf(), draft), (from.clone(), Draft::default())] {
-            let action = ThreadAction::SaveDraft { project, thread: None, draft };
+        for (repo, draft) in [(to.to_path_buf(), draft), (from.clone(), Draft::default())] {
+            let action = ThreadAction::SaveDraft { repo, thread: None, draft };
             if let Err(err) = data::database().apply(&Actor::Operator, &action) {
                 tracing::error!("Could not move the message being written: {err}");
             }
@@ -812,30 +812,30 @@ impl WorkspaceView {
         }
     }
 
-    /// Drops `project`'s open chat, a new one not sent.
-    fn forget_new_chat(&mut self, project: &Path) {
-        if let Some(id) = self.open.remove(project) {
+    /// Drops `repo`'s open chat, a new one not sent.
+    fn forget_new_chat(&mut self, repo: &Path) {
+        if let Some(id) = self.open.remove(repo) {
             self.chats.remove(&id);
             self.runners.remove(&id);
             self.subscriptions.remove(&id);
         }
     }
 
-    /// Opens a new thread in `project`, unless the open one hasn't started
+    /// Opens a new thread in `repo`, unless the open one hasn't started
     /// yet, where Conversations shows it (behind a bot, if one is shown).
-    fn place_new_thread(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        self.project_settings = None;
-        self.workspace.select(project);
-        if let Some(chat) = self.open_chat(project)
+    fn place_new_thread(&mut self, repo: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.repo_settings = None;
+        self.workspace.select(repo);
+        if let Some(chat) = self.open_chat(repo)
             && chat.read(cx).runner().read(cx).meta(cx).is_none()
         {
             cx.notify();
             return;
         }
         let id = new_thread_id(now_millis());
-        self.add_runner(project, ThreadInit::new(id.clone()), cx);
+        self.add_runner(repo, ThreadInit::new(id.clone()), cx);
         self.add_chat(&id, window, cx);
-        self.open.insert(project.to_path_buf(), id);
+        self.open.insert(repo.to_path_buf(), id);
         self.save_settings();
         cx.notify();
     }
@@ -846,41 +846,41 @@ impl WorkspaceView {
         if order.is_empty() {
             return;
         }
-        let open = self.workspace.active().and_then(|project| Some((project, self.open.get(project)?)));
+        let open = self.workspace.active().and_then(|repo| Some((repo, self.open.get(repo)?)));
         let current = open
             .filter(|_| !self.bot_side())
-            .and_then(|(project, id)| order.iter().position(|(p, open)| p == project && open == id));
+            .and_then(|(repo, id)| order.iter().position(|(p, open)| p == repo && open == id));
         let len = order.len().cast_signed();
         let next = match current {
             Some(at) => (at.cast_signed() + step).rem_euclid(len),
             None if step > 0 => 0,
             None => len - 1,
         };
-        let (project, id) = order[next.cast_unsigned()].clone();
-        self.open_thread(&project, &id, window, cx);
+        let (repo, id) = order[next.cast_unsigned()].clone();
+        self.open_thread(&repo, &id, window, cx);
     }
 
     /// Opens the chat at `index`, as the list shows them.
     fn open_nth_thread(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((project, id)) = self.chat_order(cx).get(index).cloned() {
-            self.open_thread(&project, &id, window, cx);
+        if let Some((repo, id)) = self.chat_order(cx).get(index).cloned() {
+            self.open_thread(&repo, &id, window, cx);
         }
     }
 
-    /// Marks thread `id` of `project` done, archiving it. If it was open, the
-    /// project's most recent other thread opens, or a new one.
-    pub(super) fn mark_done(&mut self, project: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Marks thread `id` of `repo` done, archiving it. If it was open, the
+    /// repo's most recent other thread opens, or a new one.
+    pub(super) fn mark_done(&mut self, repo: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.bot_of_thread(id).is_some() {
             return;
         }
         if let Some(runner) = self.runners.get(id).cloned() {
             runner.update(cx, ThreadRunner::mark_done);
         } else {
-            self.mark_meta_done(project, id);
-            let thread = ar_tasks::ThreadRef { repo: project.to_path_buf(), id: id.to_owned() };
+            self.mark_meta_done(repo, id);
+            let thread = ar_tasks::ThreadRef { repo: repo.to_path_buf(), id: id.to_owned() };
             self.follow_thread(&thread, &ThreadEvent::MarkedDone, cx);
         }
-        self.replace_open_thread(project, id, window, cx);
+        self.replace_open_thread(repo, id, window, cx);
         cx.notify();
     }
 
@@ -898,7 +898,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let ar_tasks::ThreadRef { repo: project, id } = thread;
+        let ar_tasks::ThreadRef { repo, id } = thread;
         if !self.can_delete_chat(thread) {
             return Err("This chat is gone or linked to a bot or ticket.".into());
         }
@@ -914,8 +914,8 @@ impl WorkspaceView {
             runner.update(cx, ThreadRunner::stop_for_delete);
         }
         let delete = || {
-            self.store.remove_chat_files(project, id).map_err(|err| err.to_string())?;
-            let action = ThreadAction::Delete { project: project.clone(), id: id.clone(), worktree };
+            self.store.remove_chat_files(repo, id).map_err(|err| err.to_string())?;
+            let action = ThreadAction::Delete { repo: repo.clone(), id: id.clone(), worktree };
             hub.apply(&Actor::Operator, &action).map_err(|err| err.to_string())
         };
         let applied = match delete() {
@@ -931,81 +931,81 @@ impl WorkspaceView {
         self.chats.remove(id);
         self.runners.remove(id);
         self.threads_seq = self.threads_seq.max(applied.changes.seq);
-        self.workspace.remove_thread(project, id);
+        self.workspace.remove_thread(repo, id);
         places::store().update(|state| {
-            if let Some(ids) = state.unread_threads.get_mut(project) {
+            if let Some(ids) = state.unread_threads.get_mut(repo) {
                 ids.remove(id);
                 if ids.is_empty() {
-                    state.unread_threads.remove(project);
+                    state.unread_threads.remove(repo);
                 }
             }
         });
         if self.open_worker.as_ref() == Some(thread) {
             self.open_worker = None;
         }
-        if self.workspace.active() == Some(project) {
-            self.replace_open_thread(project, id, window, cx);
-        } else if self.open.get(project) == Some(id) {
-            self.open.remove(project);
+        if self.workspace.active() == Some(repo) {
+            self.replace_open_thread(repo, id, window, cx);
+        } else if self.open.get(repo) == Some(id) {
+            self.open.remove(repo);
         }
         cx.notify();
         Ok(())
     }
 
-    fn replace_open_thread(&mut self, project: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open.get(project).map(String::as_str) == Some(id) {
-            self.open.remove(project);
+    fn replace_open_thread(&mut self, repo: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open.get(repo).map(String::as_str) == Some(id) {
+            self.open.remove(repo);
             let user_chats = self.user_chats();
             let next = self
                 .workspace
-                .threads(project)
+                .threads(repo)
                 .iter()
                 .find(|t| t.state != ThreadState::Done && t.id != id && user_chats.contains(&t.id, &t.participants))
                 .map(|t| t.id.clone());
             match next {
-                Some(next) => self.place_thread(project, &next, window, cx),
-                None => self.place_new_thread(project, window, cx),
+                Some(next) => self.place_thread(repo, &next, window, cx),
+                None => self.place_new_thread(repo, window, cx),
             }
         }
     }
 
-    /// Opens the thread `id` of `project` in Conversations, from where it was left.
-    pub(super) fn open_thread(&mut self, project: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the thread `id` of `repo` in Conversations, from where it was left.
+    pub(super) fn open_thread(&mut self, repo: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_bots(cx);
         self.show_rail(Rail::Conversations, cx);
-        if self.workspace.active() != Some(project) {
-            self.offer_repo_init(project, window, cx);
+        if self.workspace.active() != Some(repo) {
+            self.offer_repo_init(repo, window, cx);
         }
-        self.place_thread(project, id, window, cx);
+        self.place_thread(repo, id, window, cx);
     }
 
-    /// Opens the thread `id` of `project` where Conversations shows the
+    /// Opens the thread `id` of `repo` where Conversations shows the
     /// operator's chat (behind a bot, if one is shown).
-    fn place_thread(&mut self, project: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.project_settings = None;
-        self.workspace.select(project);
+    fn place_thread(&mut self, repo: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.repo_settings = None;
+        self.workspace.select(repo);
         if !self.chats.contains_key(id) {
-            if self.load_runner(project, id, cx).is_none() {
+            if self.load_runner(repo, id, cx).is_none() {
                 return;
             }
             self.add_chat(id, window, cx);
         }
-        self.open.insert(project.to_path_buf(), id.to_owned());
+        self.open.insert(repo.to_path_buf(), id.to_owned());
         self.save_settings();
         cx.notify();
     }
 
-    /// The runner of thread `id` of `project`, loaded from where it was left if needed.
+    /// The runner of thread `id` of `repo`, loaded from where it was left if needed.
     pub(crate) fn load_runner(
         &mut self,
-        project: &Path,
+        repo: &Path,
         id: &str,
         cx: &mut Context<Self>,
     ) -> Option<Entity<ThreadRunner>> {
         if let Some(runner) = self.runners.get(id) {
             return Some(runner.clone());
         }
-        let meta = self.workspace.thread(project, id).cloned()?;
+        let meta = self.workspace.thread(repo, id).cloned()?;
         // Its newest items; earlier ones come as the chat scrolls up to them.
         let started = std::time::Instant::now();
         let (offset, items) = data::database()
@@ -1022,13 +1022,13 @@ impl WorkspaceView {
             "Opened the thread"
         );
         let init = ThreadInit { id: id.to_owned(), meta: Some(meta), items, offset, bot: None };
-        Some(self.add_runner(project, init, cx))
+        Some(self.add_runner(repo, init, cx))
     }
 
     /// Starts following a thread: its session, saving it, and its folder.
     pub(crate) fn add_runner(
         &mut self,
-        project: &Path,
+        repo: &Path,
         mut init: ThreadInit,
         cx: &mut Context<Self>,
     ) -> Entity<ThreadRunner> {
@@ -1039,9 +1039,9 @@ impl WorkspaceView {
             init.bot = bot.map(|bot| BotLink { store: self.bot_store.clone(), id: bot.id.clone() });
         }
         // A chat with no repo works in a folder of its own, made as its first session starts.
-        let own_folder = settings::is_no_repo(project).then(|| settings::no_repo_folder(&init.id));
+        let own_folder = settings::is_no_repo(repo).then(|| settings::no_repo_folder(&init.id));
         let workspace = init.meta.as_ref().and_then(|meta| meta.workspace.clone()).filter(|folder| folder.is_dir());
-        let folder = self.folder(workspace.as_deref().or(own_folder.as_deref()).unwrap_or(project), cx);
+        let folder = self.folder(workspace.as_deref().or(own_folder.as_deref()).unwrap_or(repo), cx);
         // A thread on an agent the user turned off stays on it, readable; it takes no messages.
         let mut agents = self.agents.clone();
         if let Some(kind) = init.meta.as_ref().map(|meta| meta.agent)
@@ -1058,15 +1058,15 @@ impl WorkspaceView {
             policies: self.policies.clone(),
             reviews: self.reviews.clone(),
         };
-        let policy = self.policy.entry(project.to_path_buf()).or_insert_with(|| self.policies.policy(project)).clone();
-        let cwd = project.to_path_buf();
+        let policy = self.policy.entry(repo.to_path_buf()).or_insert_with(|| self.policies.policy(repo)).clone();
+        let cwd = repo.to_path_buf();
         let id = init.id.clone();
         let runner = cx.new(|cx| ThreadRunner::new(app, cwd, init, folder, policy, cx));
         let subscriptions = vec![
             cx.subscribe(&runner, |this, runner, _: &SaveThread, cx| this.save_thread(&runner, cx)),
             cx.subscribe(&runner, |this, runner, MoveWorkspace(folder): &MoveWorkspace, cx| {
-                let (project, id) = (runner.read(cx).cwd().to_path_buf(), runner.read(cx).id().to_owned());
-                let folder = this.folder(folder.as_deref().unwrap_or(&project), cx);
+                let (repo, id) = (runner.read(cx).cwd().to_path_buf(), runner.read(cx).id().to_owned());
+                let folder = this.folder(folder.as_deref().unwrap_or(&repo), cx);
                 runner.update(cx, |runner, cx| runner.set_folder(folder.clone(), cx));
                 if let Some(chat) = this.chats.get(&id) {
                     chat.update(cx, |chat, cx| chat.set_folder(folder, cx));
@@ -1117,13 +1117,13 @@ impl WorkspaceView {
     /// Resumes the threads that have messages waiting for their agents from before the app stopped.
     fn resume_waiting(&mut self, cx: &mut Context<Self>) {
         let homes = self.bots.iter().map(|bot| self.bot_store.home(&bot.id));
-        let projects = self.workspace.chat_projects().map(Path::to_path_buf).chain(homes).collect::<Vec<_>>();
+        let repos = self.workspace.chat_repos().map(Path::to_path_buf).chain(homes).collect::<Vec<_>>();
         let hub = data::database();
         let enabled: Vec<AgentKind> = self.agents.iter().map(|agent| agent.kind).collect();
-        for project in projects {
+        for repo in repos {
             let waiting: Vec<String> = self
                 .workspace
-                .threads(&project)
+                .threads(&repo)
                 .iter()
                 .filter(|thread| {
                     waits_at_start(thread, &enabled, || {
@@ -1134,7 +1134,7 @@ impl WorkspaceView {
                 .map(|thread| thread.id.clone())
                 .collect();
             for id in waiting {
-                self.load_runner(&project, &id, cx);
+                self.load_runner(&repo, &id, cx);
             }
         }
         // A bot can have a persisted batch before its first turn creates a thread record.
@@ -1154,15 +1154,15 @@ impl WorkspaceView {
     /// the other agents can still take work.
     fn resume_interrupted(&self, cx: &mut Context<Self>) {
         let homes = self.bots.iter().map(|bot| self.bot_store.home(&bot.id));
-        let projects = self.workspace.chat_projects().map(Path::to_path_buf).chain(homes);
+        let repos = self.workspace.chat_repos().map(Path::to_path_buf).chain(homes);
         let mut pending = VecDeque::new();
-        for project in projects {
+        for repo in repos {
             pending.extend(
                 self.workspace
-                    .threads(&project)
+                    .threads(&repo)
                     .iter()
                     .filter(|thread| thread.resume_on_start)
-                    .map(|thread| ar_tasks::ThreadRef { repo: project.clone(), id: thread.id.clone() }),
+                    .map(|thread| ar_tasks::ThreadRef { repo: repo.clone(), id: thread.id.clone() }),
             );
         }
         if pending.is_empty() {
@@ -1222,7 +1222,7 @@ impl WorkspaceView {
     /// The model of the workspace `path`, made when first needed: a repo's
     /// is kept while it's open, any other only while something uses it.
     pub(super) fn folder(&mut self, path: &Path, cx: &mut Context<Self>) -> Entity<Folder> {
-        let keep = self.workspace.projects().iter().any(|repo| repo == path);
+        let keep = self.workspace.repos().iter().any(|repo| repo == path);
         self.folders.folder(path, keep, cx)
     }
 
@@ -1230,18 +1230,18 @@ impl WorkspaceView {
     /// time), and appends what changed in its conversation to its log.
     fn save_thread(&mut self, runner: &Entity<ThreadRunner>, cx: &mut Context<Self>) {
         let Some(meta) = runner.read(cx).meta(cx) else { return };
-        let project = runner.read(cx).cwd().to_path_buf();
+        let repo = runner.read(cx).cwd().to_path_buf();
         let changed = runner.update(cx, |runner, _| {
             runner.save_queue();
             runner.take_unsaved()
         });
-        let known = self.workspace.thread(&project, &meta.id).is_some();
+        let known = self.workspace.thread(&repo, &meta.id).is_some();
         self.apply_thread(&if known {
-            ThreadAction::Save { project: project.clone(), meta: meta.clone() }
+            ThreadAction::Save { repo: repo.clone(), meta: meta.clone() }
         } else {
-            ThreadAction::Create { project: project.clone(), meta: meta.clone() }
+            ThreadAction::Create { repo: repo.clone(), meta: meta.clone() }
         });
-        self.workspace.save_thread(&project, meta.clone());
+        self.workspace.save_thread(&repo, meta.clone());
         // The conversation as its agent's connector writes it.
         if !changed.is_empty() {
             let connector = Actor::Connector { name: ar_data::usage::key(meta.agent) };
@@ -1271,25 +1271,25 @@ impl WorkspaceView {
     }
 
     /// Asks for a folder to add as a repo, and opens it.
-    pub(super) fn add_project(window: &mut Window, cx: &mut Context<Self>) {
-        Self::pick_project(Added::Open, window, cx);
+    pub(super) fn add_repo(window: &mut Window, cx: &mut Context<Self>) {
+        Self::pick_repo(Added::Open, window, cx);
     }
 
     /// Asks for a folder to add as a repo, and moves the new chat to it.
     pub(super) fn add_repo_to_new_chat(window: &mut Window, cx: &mut Context<Self>) {
-        Self::pick_project(Added::NewChat, window, cx);
+        Self::pick_repo(Added::NewChat, window, cx);
     }
 
     /// Asks for a folder to add as a repo, and shows it in Repos.
     pub(super) fn add_repo_to_repos(window: &mut Window, cx: &mut Context<Self>) {
-        Self::pick_project(Added::Repos, window, cx);
+        Self::pick_repo(Added::Repos, window, cx);
     }
 
-    fn pick_project(then: Added, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick_repo(then: Added, window: &mut Window, cx: &mut Context<Self>) {
         // A test hook, as headless there's no folder chooser to answer: the folder `AR_TEST_ADD_REPO` is picked.
         #[cfg(debug_assertions)]
         if let Some(path) = std::env::var_os("AR_TEST_ADD_REPO") {
-            Self::project_picked(PathBuf::from(path), then, window, cx);
+            Self::repo_picked(PathBuf::from(path), then, window, cx);
             return;
         }
         let picked = cx.prompt_for_paths(PathPromptOptions {
@@ -1301,14 +1301,14 @@ impl WorkspaceView {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            let _ = this.update_in(cx, |_, window, cx| Self::project_picked(path, then, window, cx));
+            let _ = this.update_in(cx, |_, window, cx| Self::repo_picked(path, then, window, cx));
         })
         .detach();
     }
 
     /// Offers initialization for a saved folder while keeping its chats and settings accessible.
     fn offer_repo_init(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.workspace.projects().iter().any(|repo| repo == path)
+        if !self.workspace.repos().iter().any(|repo| repo == path)
             || !path.is_dir()
             || self.folders.get(path).is_some_and(|folder| folder.read(cx).info.root.is_some())
         {
@@ -1328,7 +1328,7 @@ impl WorkspaceView {
     }
 
     /// Checks the picked folder before adding it, then opens it or moves the new chat there.
-    fn project_picked(path: PathBuf, then: Added, window: &mut Window, cx: &mut Context<Self>) {
+    fn repo_picked(path: PathBuf, then: Added, window: &mut Window, cx: &mut Context<Self>) {
         let path = path.canonicalize().unwrap_or(path);
         cx.spawn_in(window, async move |this, cx| {
             if super::repo_init::ensure_repo(path.clone(), cx).await.is_some() {
@@ -1343,7 +1343,7 @@ impl WorkspaceView {
             folder.update(cx, Folder::refresh);
         }
         let from = self.workspace.active().map(Path::to_path_buf);
-        self.workspace.add_project(path.to_path_buf());
+        self.workspace.add_repo(path.to_path_buf());
         if then == Added::Repos {
             // Repos stays, on the repo; the chats stay where they were.
             if let Some(from) = from {
@@ -1362,57 +1362,56 @@ impl WorkspaceView {
         } else {
             self.leave_bots(cx);
             self.show_rail(Rail::Conversations, cx);
-            self.show_project(path, window, cx);
+            self.show_repo(path, window, cx);
         }
     }
 
-    /// Takes `project` off the list, ending its threads' sessions; its threads stay saved.
-    pub(super) fn remove_project(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        self.workspace.remove_project(project);
-        self.open.remove(project);
+    /// Takes `repo` off the list, ending its threads' sessions; its threads stay saved.
+    pub(super) fn remove_repo(&mut self, repo: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.remove_repo(repo);
+        self.open.remove(repo);
         // Filters on its tasks would find nothing.
-        let path = project.display().to_string();
+        let path = repo.display().to_string();
         if self.board.filters.has("repo", &path) {
             self.board.filters.toggle("repo", &path);
         }
-        if self.open_worker.as_ref().is_some_and(|thread| thread.repo == project) {
+        if self.open_worker.as_ref().is_some_and(|thread| thread.repo == repo) {
             self.open_worker = None;
         }
-        self.runners.retain(|_, runner| runner.read(cx).cwd() != project);
+        self.runners.retain(|_, runner| runner.read(cx).cwd() != repo);
         self.chats.retain(|id, _| self.runners.contains_key(id));
         self.subscriptions.retain(|id, _| self.runners.contains_key(id));
-        self.repo_files.remove(project);
+        self.repo_files.remove(repo);
         // Release the cache's ownership; any other view using it keeps it alive.
-        self.folders.release(project);
+        self.folders.release(repo);
         if let Some(active) = self.workspace.active().map(Path::to_path_buf) {
-            self.show_project(&active, window, cx);
+            self.show_repo(&active, window, cx);
             self.offer_repo_init(&active, window, cx);
         }
         self.save_settings();
         cx.notify();
     }
 
-    /// Remembers the projects and the one open; the UI state is noted as it's drawn.
+    /// Remembers the repos and the one open; the UI state is noted as it's drawn.
     pub(super) fn save_settings(&mut self) {
-        let (projects, last) = (self.workspace.projects().to_vec(), self.workspace.active().map(Path::to_path_buf));
-        self.settings.repos.clone_from(&projects);
-        self.settings.last_project.clone_from(&last);
-        let unchanged =
-            app_settings::store().read(|settings| settings.repos == projects && settings.last_project == last);
+        let (repos, last) = (self.workspace.repos().to_vec(), self.workspace.active().map(Path::to_path_buf));
+        self.settings.repos.clone_from(&repos);
+        self.settings.last_repo.clone_from(&last);
+        let unchanged = app_settings::store().read(|settings| settings.repos == repos && settings.last_repo == last);
         if unchanged {
             return;
         }
         let saved = app_settings::store().try_update(|settings| {
-            settings.repos = projects;
-            settings.last_project = last;
+            settings.repos = repos;
+            settings.last_repo = last;
         });
         if let Err(err) = saved {
             tracing::error!("Could not save the settings: {err}");
         }
     }
 
-    pub(super) fn open_chat(&self, project: &Path) -> Option<&Entity<ChatView>> {
-        self.open.get(project).and_then(|id| self.chats.get(id))
+    pub(super) fn open_chat(&self, repo: &Path) -> Option<&Entity<ChatView>> {
+        self.open.get(repo).and_then(|id| self.chats.get(id))
     }
 
     /// Opens the app's settings and their category sidebar.
@@ -1447,21 +1446,20 @@ impl WorkspaceView {
         }
     }
 
-    /// The operator's profile in `project`: their Git identity and GitHub
+    /// The operator's profile in `repo`: their Git identity and GitHub
     /// avatar, asked of the profile connector; the people the workspace
     /// follows bring it.
-    fn look_up_operator(&mut self, project: &Path, cx: &mut Context<Self>) {
-        if self.operator.as_ref().is_some_and(|(of, _)| of == project) {
+    fn look_up_operator(&mut self, repo: &Path, cx: &mut Context<Self>) {
+        if self.operator.as_ref().is_some_and(|(of, _)| of == repo) {
             return;
         }
-        let known =
-            cx.try_global::<crate::ui::avatar::People>().and_then(|people| people.operators.get(project).cloned());
-        self.operator = known.map(|profile| (project.to_path_buf(), profile));
-        crate::ui::avatar::ask_operator(project, false, cx);
+        let known = cx.try_global::<crate::ui::avatar::People>().and_then(|people| people.operators.get(repo).cloned());
+        self.operator = known.map(|profile| (repo.to_path_buf(), profile));
+        crate::ui::avatar::ask_operator(repo, false, cx);
     }
 
     /// Does what the settings page asks: restores a bot, removes a repo, or
-    /// forgets a project's reviewed marks.
+    /// forgets a repo's reviewed marks.
     fn settings_page_event(
         &mut self,
         _: &Entity<SettingsPage>,
@@ -1471,12 +1469,12 @@ impl WorkspaceView {
     ) {
         match event {
             PageEvent::RestoreBot(id) => self.restore_deleted_bot(id, cx),
-            PageEvent::RemoveProject(project) => self.remove_project(project, window, cx),
-            PageEvent::ClearReviewed(project) => {
+            PageEvent::RemoveRepo(repo) => self.remove_repo(repo, window, cx),
+            PageEvent::ClearReviewed(repo) => {
                 // At once, so the settings page shows none left as it draws again.
-                let clear = ar_tasks::reviews::ReviewAction::ClearMarks { project: project.clone() };
+                let clear = ar_tasks::reviews::ReviewAction::ClearMarks { repo: repo.clone() };
                 if let Err(err) = data::hub(cx).apply(&Actor::Operator, &clear) {
-                    tracing::error!("Could not forget the reviewed files of {}: {err}", project.display());
+                    tracing::error!("Could not forget the reviewed files of {}: {err}", repo.display());
                 }
                 if let Some(page) = self.app_settings.clone() {
                     page.update(cx, |_, cx| cx.notify());
@@ -1554,20 +1552,20 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Opens the settings of `project` in place of its thread, or closes them.
-    pub(super) fn toggle_settings(&mut self, project: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.project_settings.as_ref().is_some_and(|settings| settings.read(cx).project() == project);
+    /// Opens the settings of `repo` in place of its thread, or closes them.
+    pub(super) fn toggle_settings(&mut self, repo: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.repo_settings.as_ref().is_some_and(|settings| settings.read(cx).repo() == repo);
         self.leave_bots(cx);
         self.show_rail(Rail::Conversations, cx);
-        self.show_project(project, window, cx);
-        self.offer_repo_init(project, window, cx);
-        // The settings of the agent the project's thread works with.
-        let kind = self.open_chat(project).and_then(|chat| chat.read(cx).runner().read(cx).agent_kind());
+        self.show_repo(repo, window, cx);
+        self.offer_repo_init(repo, window, cx);
+        // The settings of the agent the repo's thread works with.
+        let kind = self.open_chat(repo).and_then(|chat| chat.read(cx).runner().read(cx).agent_kind());
         let agent = kind.and_then(|kind| self.agents.iter().find(|agent| agent.kind == kind)).or(self.agents.first());
-        self.project_settings = match (open, agent) {
+        self.repo_settings = match (open, agent) {
             (false, Some(agent)) => {
-                let (project, agent) = (project.to_path_buf(), agent.clone());
-                Some(cx.new(|cx| ProjectSettingsView::new(project, agent, cx)))
+                let (repo, agent) = (repo.to_path_buf(), agent.clone());
+                Some(cx.new(|cx| RepoSettingsView::new(repo, agent, cx)))
             }
             _ => None,
         };
@@ -1575,11 +1573,11 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// The settings to show: those of the open project.
-    fn shown_settings(&self, cx: &mut Context<Self>) -> Option<Entity<ProjectSettingsView>> {
-        let settings = self.project_settings.clone()?;
-        let project = settings.read(cx).project().to_path_buf();
-        if self.workspace.active() != Some(project.as_path()) {
+    /// The settings to show: those of the open repo.
+    fn shown_settings(&self, cx: &mut Context<Self>) -> Option<Entity<RepoSettingsView>> {
+        let settings = self.repo_settings.clone()?;
+        let repo = settings.read(cx).repo().to_path_buf();
+        if self.workspace.active() != Some(repo.as_path()) {
             return None;
         }
         Some(settings)
@@ -1627,7 +1625,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn active_chat(&self) -> Option<&Entity<ChatView>> {
-        self.workspace.active().and_then(|project| self.open_chat(project))
+        self.workspace.active().and_then(|repo| self.open_chat(repo))
     }
 }
 
@@ -1707,11 +1705,11 @@ impl Render for WorkspaceView {
                 .child(icon(IconName::FolderOpen, IconSize::Xl).text_color(theme.muted_foreground))
                 .child(div().text_color(theme.muted_foreground).child("No repos"))
                 .child(
-                    Button::new("add-first-project")
+                    Button::new("add-first-repo")
                         .icon(icon(IconName::Plus, IconSize::Sm))
                         .label("Add repo")
                         .primary()
-                        .on_click(cx.listener(|_, _, window, cx| Self::add_project(window, cx))),
+                        .on_click(cx.listener(|_, _, window, cx| Self::add_repo(window, cx))),
                 )
                 .into_any_element(),
         };
@@ -1888,7 +1886,7 @@ fn enabled(detected: &[DetectedAgent], settings: &Settings) -> Vec<DetectedAgent
 /// The live queries of who the operator is and who made commits.
 type People = (Entity<Live<Vec<OperatorProfile>>>, Entity<Live<Vec<AuthorProfile>>>);
 
-/// Follows who the operator is in each project and who made each commit, as
+/// Follows who the operator is in each repo and who made each commit, as
 /// the profile connector resolves them: kept in [`crate::ui::avatar::People`]
 /// for every view that shows them.
 fn follow_people(cx: &mut Context<WorkspaceView>) -> People {
@@ -1896,13 +1894,13 @@ fn follow_people(cx: &mut Context<WorkspaceView>) -> People {
     let authors = Live::new(&[<AuthorProfile as ar_data::Entity>::KIND], data::all::<AuthorProfile>, cx);
     let take_operators = |this: &mut WorkspaceView, operators: &[OperatorProfile], cx: &mut Context<WorkspaceView>| {
         for known in operators {
-            remember_operator(&known.project, &known.profile, cx);
+            remember_operator(&known.repo, &known.profile, cx);
             if let Some((of, shown)) = &mut this.operator
-                && *of == known.project
+                && *of == known.repo
             {
                 shown.clone_from(&known.profile);
-            } else if this.operator.is_none() && this.workspace.active() == Some(known.project.as_path()) {
-                this.operator = Some((known.project.clone(), known.profile.clone()));
+            } else if this.operator.is_none() && this.workspace.active() == Some(known.repo.as_path()) {
+                this.operator = Some((known.repo.clone(), known.profile.clone()));
             }
         }
         cx.notify();
@@ -1921,7 +1919,7 @@ fn follow_people(cx: &mut Context<WorkspaceView>) -> People {
     .detach();
     // What was resolved before shows at once.
     for known in operators.read(cx).get().clone() {
-        remember_operator(&known.project, &known.profile, cx);
+        remember_operator(&known.repo, &known.profile, cx);
     }
     let known: HashMap<String, Profile> =
         authors.read(cx).get().iter().map(|author| (author.sha.clone(), author.profile.clone())).collect();
@@ -1929,16 +1927,16 @@ fn follow_people(cx: &mut Context<WorkspaceView>) -> People {
     (operators, authors)
 }
 
-/// Keeps who the operator is in `project`, for every view that shows them.
-fn remember_operator(project: &Path, profile: &Profile, cx: &mut App) {
-    cx.default_global::<crate::ui::avatar::People>().operators.insert(project.to_path_buf(), profile.clone());
+/// Keeps who the operator is in `repo`, for every view that shows them.
+fn remember_operator(repo: &Path, profile: &Profile, cx: &mut App) {
+    cx.default_global::<crate::ui::avatar::People>().operators.insert(repo.to_path_buf(), profile.clone());
     cx.refresh_windows();
 }
 
-/// Asks who the operator is in each of `projects`, for the views that show them.
-fn look_up_operators(projects: &[PathBuf], cx: &mut Context<WorkspaceView>) {
-    for project in projects {
-        crate::ui::avatar::ask_operator(project, false, cx);
+/// Asks who the operator is in each of `repos`, for the views that show them.
+fn look_up_operators(repos: &[PathBuf], cx: &mut Context<WorkspaceView>) {
+    for repo in repos {
+        crate::ui::avatar::ask_operator(repo, false, cx);
     }
 }
 

@@ -10,7 +10,7 @@ struct Note {
     id: String,
     text: String,
     #[serde(default)]
-    project: Option<String>,
+    repo: Option<String>,
 }
 
 impl Entity for Note {
@@ -51,7 +51,7 @@ impl Action for Remove {
 }
 
 fn note(id: &str, text: &str) -> Note {
-    Note { id: id.into(), text: text.into(), project: None }
+    Note { id: id.into(), text: text.into(), repo: None }
 }
 
 #[test]
@@ -101,9 +101,9 @@ fn effects_go_to_the_outbox_with_their_actions_number() {
 fn filters_read_the_entities_json() {
     let hub = Hub::in_memory().unwrap();
     let mut a = note("a", "one");
-    a.project = Some("/work/demo".into());
+    a.repo = Some("/work/demo".into());
     hub.apply(&Actor::App, &Write(vec![a.clone(), note("b", "two")])).unwrap();
-    let found = hub.read(|read| read.filter::<Note>("json_extract(body, '$.project') = ?2", &[&"/work/demo"])).unwrap();
+    let found = hub.read(|read| read.filter::<Note>("json_extract(body, '$.repo') = ?2", &[&"/work/demo"])).unwrap();
     assert_eq!(found, [a]);
 }
 
@@ -338,7 +338,7 @@ fn a_long_sequence_opens_fast() {
     let body = "Some reply text that runs on for a while, as agents' replies do. ".repeat(6);
     let lines: Vec<Line> = (0..5000).map(|n| Line { text: format!("{n} {body}") }).collect();
     let notes: Vec<Note> =
-        (0..5000).map(|n| Note { id: format!("t1.{n:06}"), text: format!("{n} {body}"), project: None }).collect();
+        (0..5000).map(|n| Note { id: format!("t1.{n:06}"), text: format!("{n} {body}"), repo: None }).collect();
     let started = std::time::Instant::now();
     hub.apply(&Actor::App, &Lines { owner: "t1", from: 0, lines, truncate: false }).unwrap();
     let written = started.elapsed();

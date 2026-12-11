@@ -1,7 +1,7 @@
 # A review follows its branch wherever it moves: the git connector reads the
 # new commit into the store and the open review shows it, with nothing asked
 # of the agent. Asking for the review answers at once; the pin comes after.
-# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Say more"
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
 click 835 444
 type review the demo
 key Return
@@ -21,11 +21,11 @@ notext Collapse moved.txt
 shot before
 # The branch moves outside the checkout, which is back on main: a commit made
 # elsewhere, written straight to the branch.
-sh git -C "$PROJECT" checkout -q main
-sh cd "$PROJECT" && export GIT_INDEX_FILE="$(mktemp -u)" && git read-tree work && git update-index --add --cacheinfo "100644,$(printf 'Moved\n' | git hash-object -w --stdin),moved.txt" && git update-ref refs/heads/work "$(git -c user.name=Demo -c user.email=demo@example.com commit-tree -p work -m 'Add a note elsewhere' "$(git write-tree)")" && rm "$GIT_INDEX_FILE"
+sh git -C "$REPO" checkout -q main
+sh cd "$REPO" && export GIT_INDEX_FILE="$(mktemp -u)" && git read-tree work && git update-index --add --cacheinfo "100644,$(printf 'Moved\n' | git hash-object -w --stdin),moved.txt" && git update-ref refs/heads/work "$(git -c user.name=Demo -c user.email=demo@example.com commit-tree -p work -m 'Add a note elsewhere' "$(git write-tree)")" && rm "$GIT_INDEX_FILE"
 within 15 text Collapse moved.txt
 text Collapse README.md
 # The store says where the branch is now; the snapshot still belongs to the request.
-sh python3 -c 'import os, sqlite3, sys; db = sqlite3.connect("file:" + os.environ["HUB"] + "?mode=ro", uri=True); assert db.execute("SELECT json_extract(body, ?) FROM entities WHERE kind = ? AND id = ?", ("$.head.commit", "review_git", "r1")).fetchone() == (sys.argv[1],)' "$(git -C "$PROJECT" rev-parse work)"
+sh python3 -c 'import os, sqlite3, sys; db = sqlite3.connect("file:" + os.environ["HUB"] + "?mode=ro", uri=True); assert db.execute("SELECT json_extract(body, ?) FROM entities WHERE kind = ? AND id = ?", ("$.head.commit", "review_git", "r1")).fetchone() == (sys.argv[1],)' "$(git -C "$REPO" rev-parse work)"
 sql SELECT json_array_length(json_extract(body, '$.request.snapshot.files')) FROM entities WHERE kind = 'review' AND id = 'r1' => 1
 shot after

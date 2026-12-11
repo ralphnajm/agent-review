@@ -23,12 +23,12 @@ HUB = os.path.join(XDG, "data/agent-hub/hub.db")
 
 
 def thread(title):
-    """The project and id of the thread titled `title`."""
+    """The repo and id of the thread titled `title`."""
     with sqlite3.connect(f"file:{HUB}?mode=ro", uri=True) as db:
         for (body,) in db.execute("SELECT body FROM entities WHERE kind = 'thread'"):
             meta = json.loads(body)
             if meta.get("title") == title:
-                return meta.get("project") or os.environ.get("PROJECT", ""), meta["id"]
+                return meta.get("repo") or os.environ.get("REPO", ""), meta["id"]
     sys.exit(f"no thread is titled {title!r}")
 
 
@@ -65,9 +65,9 @@ def resolved(value):
 def main():
     title, tool, arguments = sys.argv[1:4]
     expected = sys.argv[4] if len(sys.argv) > 4 else ""
-    project, thread_id = thread(title)
+    repo, thread_id = thread(title)
     binary = pathlib.Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target") / "debug/agent-hub"
-    command = [str(binary), "--mcp-tools", "--workspace", project, "--thread", thread_id, "--app", app_socket()]
+    command = [str(binary), "--mcp-tools", "--workspace", repo, "--thread", thread_id, "--app", app_socket()]
     requests = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call",

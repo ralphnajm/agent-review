@@ -94,8 +94,12 @@ pub enum AppEvent {
     TaskStatus { status: String },
     /// A review the bot asked for was answered.
     ReviewAnswered,
-    /// Files changed in `project`, matching `pattern` (a glob; `*` and `**`).
-    FilesChanged { project: PathBuf, pattern: String },
+    /// Files changed in `repo`, matching `pattern` (a glob; `*` and `**`).
+    FilesChanged {
+        #[serde(alias = "project")]
+        repo: PathBuf,
+        pattern: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -466,10 +470,9 @@ impl Automation {
             return false;
         }
         match (wanted, event) {
-            (
-                AppEvent::FilesChanged { project, pattern },
-                AppEvent::FilesChanged { project: changed, pattern: path },
-            ) => project == changed && glob_matches(pattern, path),
+            (AppEvent::FilesChanged { repo, pattern }, AppEvent::FilesChanged { repo: changed, pattern: path }) => {
+                repo == changed && glob_matches(pattern, path)
+            }
             (wanted, event) => wanted == event,
         }
     }
@@ -596,8 +599,8 @@ fn parse_event(rest: &str) -> Result<AppEvent, String> {
         ["worker", "finished"] => Ok(AppEvent::WorkerFinished),
         ["review", "answered"] => Ok(AppEvent::ReviewAnswered),
         ["task", status] => Ok(AppEvent::TaskStatus { status: (*status).to_owned() }),
-        ["files", "changed", project, pattern] => {
-            Ok(AppEvent::FilesChanged { project: PathBuf::from(project), pattern: (*pattern).to_owned() })
+        ["files", "changed", repo, pattern] => {
+            Ok(AppEvent::FilesChanged { repo: PathBuf::from(repo), pattern: (*pattern).to_owned() })
         }
         _ => Err(format!(
             "'on {rest}' isn't an event: on worker finished, on task <status>, on review answered, or on files changed <repo folder> <glob>"
@@ -620,7 +623,7 @@ pub fn describe_trigger(trigger: &Trigger, zone: &TimeZone) -> String {
             AppEvent::WorkerFinished => "on worker finished".into(),
             AppEvent::TaskStatus { status } => format!("on task {status}"),
             AppEvent::ReviewAnswered => "on review answered".into(),
-            AppEvent::FilesChanged { project, pattern } => format!("on files changed {} {pattern}", project.display()),
+            AppEvent::FilesChanged { repo, pattern } => format!("on files changed {} {pattern}", repo.display()),
         },
     }
 }
@@ -691,10 +694,9 @@ pub fn event_words(event: &AppEvent) -> String {
             status => format!("When a task moves to {}", status.replace('_', " ")),
         },
         AppEvent::ReviewAnswered => "When a review is answered".into(),
-        AppEvent::FilesChanged { project, pattern } => {
-            let name = project
-                .file_name()
-                .map_or_else(|| project.display().to_string(), |name| name.to_string_lossy().into_owned());
+        AppEvent::FilesChanged { repo, pattern } => {
+            let name =
+                repo.file_name().map_or_else(|| repo.display().to_string(), |name| name.to_string_lossy().into_owned());
             if matches!(pattern.as_str(), "*" | "**") {
                 format!("When files change in {name}")
             } else {
@@ -950,7 +952,7 @@ mod tests {
         let store = AutomationStore::new(Arc::new(Hub::in_memory().unwrap()), "keeper");
         let trigger = parse_trigger("on files changed /p docs/**", &utc()).unwrap();
         let docs = store.add("docs", trigger, Action::Message { text: "Docs changed".into() }, None, 0).unwrap();
-        let changed = |path: &str| AppEvent::FilesChanged { project: "/p".into(), pattern: path.into() };
+        let changed = |path: &str| AppEvent::FilesChanged { repo: "/p".into(), pattern: path.into() };
         assert!(docs.fires_on(&changed("docs/guide/a.md"), 100));
         assert!(!docs.fires_on(&changed("src/a.rs"), 100));
         store.record_run(&docs.id, 100, "Sent").unwrap();
@@ -1055,7 +1057,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            event_words(&AppEvent::FilesChanged { project: "/work/demo".into(), pattern: "docs/**".into() }),
+            event_words(&AppEvent::FilesChanged { repo: "/work/demo".into(), pattern: "docs/**".into() }),
             "When files change in demo (docs/**)"
         );
         assert_eq!(event_words(&AppEvent::TaskStatus { status: "done".into() }), "When a task is done");

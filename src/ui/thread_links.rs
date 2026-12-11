@@ -24,7 +24,7 @@ use ar_tools::threads::{self as thread_tools, Call};
 /// The most of one message notices show.
 const MESSAGE_MOST: usize = 4000;
 
-/// The thread `target` names among the `reachable` ones (project and id)
+/// The thread `target` names among the `reachable` ones (repo and id)
 /// for the agent of thread `caller`: a thread's id, or a bot (`bot:<id>`, or
 /// its name in any case) for the bot's own thread.
 fn find_thread<'a>(
@@ -49,7 +49,7 @@ fn find_thread<'a>(
     reachable
         .into_iter()
         .find(|(_, known)| *known == id)
-        .map(|(project, id)| ThreadRef { repo: project, id: id.to_owned() })
+        .map(|(repo, id)| ThreadRef { repo, id: id.to_owned() })
         .ok_or_else(|| format!("There's no thread {target} you can reach; thread_list lists them"))
 }
 
@@ -99,18 +99,18 @@ impl WorkspaceView {
     }
 
     /// The threads the agent of `caller` may reach, a bot's or not: those of
-    /// every project and every bot's own thread. Not its own.
+    /// every repo and every bot's own thread. Not its own.
     fn reachable(&self, caller: &ThreadRef) -> Vec<(PathBuf, &ThreadMeta)> {
-        let mut projects: Vec<PathBuf> = self.workspace.chat_projects().map(Path::to_path_buf).collect();
-        projects.extend(self.bots.iter().map(|bot| self.bot_store.home(&bot.id)));
-        projects.push(caller.repo.clone());
+        let mut repos: Vec<PathBuf> = self.workspace.chat_repos().map(Path::to_path_buf).collect();
+        repos.extend(self.bots.iter().map(|bot| self.bot_store.home(&bot.id)));
+        repos.push(caller.repo.clone());
         let mut threads = Vec::new();
-        for project in projects {
-            for meta in self.workspace.threads(&project) {
+        for repo in repos {
+            for meta in self.workspace.threads(&repo) {
                 if meta.id != caller.id
                     && !threads.iter().any(|(_, known): &(PathBuf, &ThreadMeta)| known.id == meta.id)
                 {
-                    threads.push((project.clone(), meta));
+                    threads.push((repo.clone(), meta));
                 }
             }
         }
@@ -120,7 +120,7 @@ impl WorkspaceView {
     /// The thread `id` names (a thread's id, or a bot for its own thread),
     /// if the agent of `caller` may reach it.
     pub(super) fn reachable_thread(&self, caller: &ThreadRef, id: &str) -> Result<ThreadRef, String> {
-        let reachable = self.reachable(caller).into_iter().map(|(project, meta)| (project, meta.id.as_str()));
+        let reachable = self.reachable(caller).into_iter().map(|(repo, meta)| (repo, meta.id.as_str()));
         find_thread(&caller.id, reachable, &self.bots, id)
     }
 
@@ -133,8 +133,8 @@ impl WorkspaceView {
         }
         let lines: Vec<String> = threads
             .iter()
-            .map(|(project, meta)| {
-                let thread = ThreadRef { repo: project.clone(), id: meta.id.clone() };
+            .map(|(repo, meta)| {
+                let thread = ThreadRef { repo: repo.clone(), id: meta.id.clone() };
                 let mut line = format!(
                     "{} [{}] {} ({})",
                     meta.id,
@@ -456,7 +456,7 @@ impl WorkspaceView {
                 continue;
             }
             let body = if watch.reply && event == WatchEvent::TurnEnd { said } else { shortened_body.as_deref() };
-            let to = ThreadRef { repo: watch.watcher.project.clone(), id: watch.watcher.id.clone() };
+            let to = ThreadRef { repo: watch.watcher.repo.clone(), id: watch.watcher.id.clone() };
             match self.load_runner(&to.repo, &to.id, cx) {
                 Some(runner) => {
                     if let Some(since) = pause {
@@ -516,19 +516,19 @@ impl WorkspaceView {
         MessageCard { title, text, source: self.message_source(thread) }
     }
 
-    /// Finds the source of a message saved before its card stored the project.
+    /// Finds the source of a message saved before its card stored the repo.
     pub(super) fn message_thread(&self, id: &str) -> Option<ThreadRef> {
         self.workspace
-            .chat_projects()
+            .chat_repos()
             .map(Path::to_path_buf)
             .chain(self.bots.iter().chain(&self.deleted_bots).map(|bot| self.bot_store.home(&bot.id)))
-            .find(|project| self.workspace.thread(project, id).is_some())
-            .map(|project| ThreadRef { repo: project, id: id.to_owned() })
+            .find(|repo| self.workspace.thread(repo, id).is_some())
+            .map(|repo| ThreadRef { repo, id: id.to_owned() })
     }
 
     pub(super) fn message_source(&self, thread: &ThreadRef) -> Option<MessageSource> {
         let meta = self.workspace.thread(&thread.repo, &thread.id)?;
-        Some(MessageSource { project: thread.repo.clone(), thread: thread.id.clone(), agent: meta.agent })
+        Some(MessageSource { repo: thread.repo.clone(), thread: thread.id.clone(), agent: meta.agent })
     }
 
     /// How a thread is named to another: its id and title.
@@ -592,7 +592,7 @@ fn notice(name: &str, event: WatchEvent, reply: bool, said: Option<&str>) -> Str
 }
 
 fn link(thread: &ThreadRef) -> Thread {
-    Thread { project: thread.repo.clone(), id: thread.id.clone() }
+    Thread { repo: thread.repo.clone(), id: thread.id.clone() }
 }
 
 /// `text`, cut to [`MESSAGE_MOST`] characters.
@@ -660,7 +660,7 @@ mod tests {
         let bots = [bot("hubie", "Hubie"), bot("docs", "Docs Keeper")];
         let reachable = || {
             [("/work/app", "worker"), ("/work/wg", "other"), ("/bots/hubie", "home-hubie"), ("/bots/docs", "home-docs")]
-                .map(|(project, id)| (PathBuf::from(project), id))
+                .map(|(repo, id)| (PathBuf::from(repo), id))
         };
         let find = |caller: &str, target: &str| find_thread(caller, reachable(), &bots, target);
         let home = ThreadRef { repo: "/bots/hubie".into(), id: "home-hubie".into() };

@@ -11,7 +11,7 @@ type hello watcher
 key Return
 item OK: hello watcher
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\":\"Keep the notes\",\"repo\":\"$PROJECT\",\"agent\":\"codex\",\"review\":\"none\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\":\"Keep the notes\",\"repo\":\"$REPO\",\"agent\":\"codex\",\"review\":\"none\"}"
 sql SELECT count(*) FROM entities WHERE kind = 'routing_work' => 0
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id":"t1","status":"in_development"}'
 sql SELECT json_extract(body, '$.task') || ' ' || json_extract(body, '$.picks[0].agent') FROM entities WHERE kind = 'routing_work' => t1 codex

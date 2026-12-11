@@ -1,4 +1,4 @@
-//! The user's projects, found from where they used their agents.
+//! The user's repos, found from where they used their agents.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use ar_agents::AgentKind;
 use ar_repo::git;
 
-/// The projects the user worked on with `agents`, most recently used first.
+/// The repos the user worked on with `agents`, most recently used first.
 pub fn discover(agents: &[AgentKind]) -> Vec<PathBuf> {
     let Some(home) = std::env::home_dir() else { return Vec::new() };
     let used = agents
@@ -15,12 +15,12 @@ pub fn discover(agents: &[AgentKind]) -> Vec<PathBuf> {
         .flat_map(|adapter| adapter.used_folders(&home))
         .collect();
     let temporary = [std::env::temp_dir(), PathBuf::from("/tmp"), PathBuf::from("/var/tmp")];
-    projects(used, &home, &temporary, git::main_checkout)
+    repos(used, &home, &temporary, git::main_checkout)
 }
 
-/// The projects among the `used` folders: each repository's main checkout,
+/// The repos among the `used` folders: each repository's main checkout,
 /// once, for folders that still exist and aren't temporary or tool folders.
-fn projects(
+fn repos(
     used: Vec<(PathBuf, u64)>,
     home: &Path,
     temporary: &[PathBuf],
@@ -32,16 +32,16 @@ fn projects(
         if !folder.is_dir() || is_ignored(&folder, home, temporary) {
             continue;
         }
-        let project = match main_checkout(&folder) {
+        let repo = match main_checkout(&folder) {
             Some(checkout) if !is_ignored(&checkout, home, temporary) => checkout,
             _ => continue,
         };
-        let last = last_used.entry(project).or_default();
+        let last = last_used.entry(repo).or_default();
         *last = (*last).max(time);
     }
-    let mut projects: Vec<_> = last_used.into_iter().collect();
-    projects.sort_by(|(a, a_time), (b, b_time)| b_time.cmp(a_time).then_with(|| a.cmp(b)));
-    projects.into_iter().map(|(path, _)| path).collect()
+    let mut repos: Vec<_> = last_used.into_iter().collect();
+    repos.sort_by(|(a, a_time), (b, b_time)| b_time.cmp(a_time).then_with(|| a.cmp(b)));
+    repos.into_iter().map(|(path, _)| path).collect()
 }
 
 /// The home folder itself, temporary folders, and hidden folders such as
@@ -91,6 +91,6 @@ mod tests {
             (home.clone(), 80),
             (app.clone(), 0),
         ];
-        assert_eq!(projects(used, &home, &[temp], main_checkout), [app]);
+        assert_eq!(repos(used, &home, &[temp], main_checkout), [app]);
     }
 }

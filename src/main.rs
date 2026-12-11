@@ -11,8 +11,8 @@ mod logging;
 mod mcp;
 mod migrations;
 mod processes;
-mod projects;
 mod quick_open;
+mod repo_discovery;
 mod reviews;
 mod runner;
 mod signals;
@@ -63,8 +63,8 @@ fn main() -> ExitCode {
         eprintln!("agent-hub: {err}");
         return ExitCode::FAILURE;
     }
-    // `agent-hub [path]` opens the project in `path`, or else the first of the user's projects.
-    let project = match std::env::args_os().nth(1).map(PathBuf::from) {
+    // `agent-hub [path]` opens the repo in `path`, or else the first of the user's repos.
+    let repo = match std::env::args_os().nth(1).map(PathBuf::from) {
         None => None,
         Some(path) => match path.canonicalize() {
             Ok(path) if path.is_dir() => Some(path),
@@ -80,7 +80,7 @@ fn main() -> ExitCode {
     // writing the same files.
     let _instance = match ar_store::instance::claim(&ar_store::settings::state_dir()) {
         Ok(ar_store::instance::Instance::First(lock)) => Some(lock),
-        Ok(ar_store::instance::Instance::Running { pid }) => return hand_over(pid, project),
+        Ok(ar_store::instance::Instance::Running { pid }) => return hand_over(pid, repo),
         // Without a lock (no state folder, say) the app still runs.
         Err(err) => {
             eprintln!("agent-hub: can't check for another running Agent Hub: {err}");
@@ -104,17 +104,17 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let detected = agents::with_settings_paths(ar_agents::detect(), &data::settings().settings());
-    ui::run(detected, project);
+    ui::run(detected, repo);
     ExitCode::SUCCESS
 }
 
-/// Asks the running app `pid` to come to the front (opening `project`), for a second launch.
-fn hand_over(pid: Option<u32>, project: Option<PathBuf>) -> ExitCode {
+/// Asks the running app `pid` to come to the front (opening `repo`), for a second launch.
+fn hand_over(pid: Option<u32>, repo: Option<PathBuf>) -> ExitCode {
     let Some(pid) = pid else {
         eprintln!("agent-hub: Agent Hub is already running");
         return ExitCode::FAILURE;
     };
-    let request = ar_tools::ipc::Request::Activate { project };
+    let request = ar_tools::ipc::Request::Activate { repo };
     match ar_tools::ipc::ask(&ar_tools::ipc::socket_path_of(pid), &request) {
         Ok(ar_tools::ipc::Response::Done) => {
             eprintln!("agent-hub: Agent Hub is already running; switched to it");

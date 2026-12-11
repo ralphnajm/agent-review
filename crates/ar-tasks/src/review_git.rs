@@ -645,8 +645,8 @@ pub fn current(kept: &ReviewGit, tips: Option<&(String, String)>) -> bool {
 pub fn read(review: &CodeReview, kept: Option<&ReviewGit>, cache: &Path, now: i64) -> ReviewGit {
     let mut git = ReviewGit::new(review.id, now);
     let Some(snapshot) = review.request.snapshot.as_ref() else { return git };
-    let Some(project) = review.repo.as_deref() else { return git };
-    let read = Repo::discover(project).and_then(|repo| {
+    let Some(repo) = review.repo.as_deref() else { return git };
+    let read = Repo::discover(repo).and_then(|repo| {
         git.root = Some(repo.root.clone());
         read_into(&repo, review, snapshot, cache, &mut git)
     });

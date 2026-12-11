@@ -19,8 +19,7 @@ or bot.
   into our entities, so the mapping rules exist once.
 - Pulls poll. Pushes are outbox effects, one per field edited, and a conflict is settled per
   field: the remote value wins and a toast says so.
-- The ticket field `project` (a repo folder) becomes `repo`. `project` becomes the Linear-style
-  project, local or hosted.
+- A ticket's repo folder is `repo`. Its Linear-style project, local or hosted, is `project`.
 - Hosted items keep their own keys (`WW-9514`, `agent-review#123`) and don't use up `AH-N` or
   `CR-N` numbers.
 
@@ -38,7 +37,7 @@ Everything below was read on `gpui-rewrite` at `2a4b4742`.
 | A ticket's reference to another tracker | `Task.external: Option<ExternalRef>` (`source`, `id`, `url`), [`crates/ar-tasks/src/model.rs`](../crates/ar-tasks/src/model.rs) | Nothing sets it |
 | A person's id in each tracker | `Person.external: BTreeMap<String, String>`, [`people.rs`](../crates/ar-tasks/src/people.rs) | Nothing sets it |
 | A host on rows | `host: Option<String>` on `ReviewRow` ([`src/ui/review_row.rs`](../src/ui/review_row.rs)) and on quick open's `Row` ([`src/quick_open.rs`](../src/quick_open.rs)) | Always `None` |
-| `project` meaning a repo folder | `Task`, `NewTask`, `Edit`, the query, `CodeReview`, `ThreadRef`, `Settings.projects`, the indexes `tasks_by_project` and `marks_by_project`, the `project` parameter of `task_list`, `task_create`, `task_update`, `review_list` and automations | To rename (section 4) |
+| Repo folders | `repo` in tickets, reviews, thread references, settings, filters, and tools | Local (section 4) |
 | Secrets in the system keyring, never in an action, effect or log | `keyring::Item` in [`src/keyring.rs`](../src/keyring.rs); `Kind::Secret` settings | Two items: MCP values, the OpenAI key |
 | HTTP | `curl` and `gh` as subprocesses ([`ar-profiles`](../crates/ar-profiles), `src/update.rs`, `ar-voice`, the gateway's client). No HTTP crate, no async runtime | |
 | Settings → Integrations | `Tab::Integrations` in [`settings/schema.rs`](../crates/ar-data/src/settings/schema.rs), hidden while it has no settings | Empty |
@@ -500,39 +499,13 @@ through the `linear` connector like any other. The two connectors never talk to 
 | Commit comments, discussions, issues | Out of scope: Ralph asked for pull requests |
 | Our side: `Reviewer.note`, reviewed marks, a round's `Chose` items | Local only |
 
-## 4. "Project" becomes "repo", and projects arrive
+## 4. Repos and projects
 
-### The rename
+### Repo folders
 
-`project` meaning a folder becomes `repo` wherever it's stored or named in a tool. The UI already
-says Repo and Repos.
-
-| Where | From | To |
-| --- | --- | --- |
-| `Task`, `NewTask`, `Edit`, the query's `Filter`, `CodeReview`, `NewReview`, `ThreadRef` | `project` | `repo` |
-| Reviewed marks | `project_key` | `repo_key` |
-| `Settings` | `projects` | `repos` |
-| Indexes | `tasks_by_project`, `marks_by_project` | `tasks_by_repo`, `marks_by_repo` (one `STEPS` entry: drop, create) |
-| MCP: `task_list`, `task_create`, `task_update`, `review_list`, an automation's `task` | `project` | `repo` |
-| `Tab::Projects`, `SidebarSection`, filter field `"project"` | | `Repos`, `"repo"`; saved filters are converted |
-
-Folder names on disk (`threads/<project-hash>/`) don't change; they're hashes, not names.
-
-**Migration.** One script, `<date>_project_as_repo`, raw rows only, listed before every script
-that reads tasks typed:
-
-- tasks, reviews and thread records: where `json_type(body, '$.project') = 'text'` and the value
-  is an absolute path, move it to `$.repo`
-- reviewed marks: `$.project_key` → `$.repo_key`
-- settings: `projects` → `repos`; saved filters: field `project` → `repo`
-
-The path test is what makes it idempotent once the new `project` field exists: a project's id
-(`p3`) is never an absolute path, so a converted row is never matched again.
-
-**Tools.** The parameter is `repo`. For one release, a `project` argument whose value is an
-absolute path is read as `repo` at the edge (as `FromStr` reads old key forms), so running
-sessions and bots' memories that still say `project` don't break; the bot prompt says the new
-name. After that, `project` only means a project.
+A repo folder is `repo` in tickets, reviews, thread references and tools. Workspace state, settings,
+catalog entries and reviewed marks use the same terminology. Startup data migrations upgrade older
+rows and saved filters. Repo hashes and the folders named by them stay the same.
 
 ### Projects
 
@@ -723,19 +696,10 @@ In build order. Sizes: S about a day, M two or three, L about a week of agent wo
 Each purpose is written to stand alone beside this document; the section numbers say where the
 detail is.
 
-### 1. Repo folders are `repo`, not `project`
+### 1. Name repo folders consistently
 
-- **Purpose.** The ticket field `project` holds a repo folder; that name is needed for Linear-style
-  projects. Rename it to `repo` everywhere it's stored or named in a tool, exactly as the table in
-  section 4 ("The rename") lists: `Task`, `NewTask`, `Edit`, the query's `Filter`, `CodeReview`,
-  `NewReview`, `ThreadRef`, the reviewed marks' `project_key`, `Settings.projects`, the two
-  indexes (one new `STEPS` entry), the saved filters' field, `Tab::Projects`, and the `project`
-  parameter of `task_list`, `task_create`, `task_update`, `review_list` and automations. Add the
-  data migration `<date>_project_as_repo` with its test. For one release, a `project` argument
-  whose value is an absolute path is read as `repo`. No behaviour or UI text changes, and no
-  `project` entity yet. Update architecture.md and the tools' descriptions.
-- **Depends on.** Nothing.
-- **Size.** M.
+- **Purpose.** Use `repo` for folders in the data model and tools. Upgrade stored rows, reviewed
+  marks, settings and saved filters through startup data migrations.
 
 ### 2. Items have a host
 

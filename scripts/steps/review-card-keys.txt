@@ -1,6 +1,6 @@
 # Open the conversation’s review card and use its shortcuts without clicking inside the review.
 # env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1,src/main.rs
-# setup: seq 120 | sed 's/^/Demo line /' > "$PROJECT/README.md" && seq 120 | sed 's/^/Code line /' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
+# setup: seq 120 | sed 's/^/Demo line /' > "$REPO/README.md" && seq 120 | sed 's/^/Code line /' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
 text Approve
 click 392 19
 notext Filter files

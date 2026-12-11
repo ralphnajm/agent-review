@@ -1,7 +1,7 @@
 # A ticket's review is one quiet row under its title, above the description,
 # alike in every state: its review id, its title, and where it stands said
 # once (the icon's colour and a few muted words), waiting on you or merged.
-# setup: printf 'fn main() {\n    println!("demo, changed");\n}\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Change the greeting"
+# setup: printf 'fn main() {\n    println!("demo, changed");\n}\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO" "Change the greeting"
 click 835 444
 type review the demo
 key Return

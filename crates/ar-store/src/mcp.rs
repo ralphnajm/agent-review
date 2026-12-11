@@ -246,7 +246,7 @@ pub struct McpSignIn {
     /// The server's id.
     pub server: String,
     /// The folder the agent signs in from.
-    pub project: PathBuf,
+    pub repo: PathBuf,
     #[serde(flatten)]
     pub status: SignInStatus,
     /// When it was asked, or answered (Unix seconds).
@@ -280,17 +280,17 @@ pub enum McpAction {
         servers: Vec<McpServer>,
         seen: Vec<String>,
     },
-    /// Asks `agent`'s connector to sign the user in to the server `server`, from `project`.
+    /// Asks `agent`'s connector to sign the user in to the server `server`, from `repo`.
     SignIn {
         agent: AgentKind,
         server: String,
-        project: PathBuf,
+        repo: PathBuf,
     },
     /// What came of it, from the connector.
     SignedIn {
         agent: AgentKind,
         server: String,
-        project: PathBuf,
+        repo: PathBuf,
         result: Result<(), String>,
     },
 }
@@ -342,12 +342,12 @@ impl Action for McpAction {
                     tx.put(&McpSeen { key: key.clone() });
                 }
             }
-            Self::SignIn { agent, server, project } => {
+            Self::SignIn { agent, server, repo } => {
                 get(tx, server)?;
                 let entry = McpSignIn {
                     agent: *agent,
                     server: server.clone(),
-                    project: project.clone(),
+                    repo: repo.clone(),
                     status: SignInStatus::Pending,
                     at: tx.now(),
                 };
@@ -355,7 +355,7 @@ impl Action for McpAction {
                 let payload = serde_json::to_value(&entry).map_err(|err| Refused::Invalid(err.to_string()))?;
                 tx.effect(&key(*agent), SIGN_IN, payload);
             }
-            Self::SignedIn { agent, server, project, result } => {
+            Self::SignedIn { agent, server, repo, result } => {
                 if !matches!(tx.actor(), Actor::Connector { name } if *name == key(*agent)) {
                     return Err(Refused::NotAllowed("Only the agent's connector says how a sign-in went".into()));
                 }
@@ -364,7 +364,7 @@ impl Action for McpAction {
                     Err(message) => SignInStatus::Failed { message: message.clone() },
                 };
                 let at = tx.now();
-                tx.put(&McpSignIn { agent: *agent, server: server.clone(), project: project.clone(), status, at });
+                tx.put(&McpSignIn { agent: *agent, server: server.clone(), repo: repo.clone(), status, at });
             }
         }
         Ok(())
@@ -453,19 +453,19 @@ pub fn applying(servers: &[McpServer]) -> Vec<&McpServer> {
 pub struct Own {
     pub agent: AgentKind,
     /// The repo whose files it was read with, for one that isn't the user's everywhere.
-    pub project: Option<PathBuf>,
+    pub repo: Option<PathBuf>,
     pub found: Found,
 }
 
 impl Own {
     /// What marks it as dealt with: the agent, the file it's in and its name.
     pub fn key(&self) -> String {
-        let (scope, project) = match (self.found.scope, &self.project) {
+        let (scope, repo) = match (self.found.scope, &self.repo) {
             (FileScope::User, _) | (_, None) => ("user", String::new()),
-            (FileScope::Project, Some(project)) => ("project", project.display().to_string()),
-            (FileScope::Local, Some(project)) => ("local", project.display().to_string()),
+            (FileScope::Project, Some(repo)) => ("project", repo.display().to_string()),
+            (FileScope::Local, Some(repo)) => ("local", repo.display().to_string()),
         };
-        format!("{}:{scope}:{project}:{}", key(self.agent), self.found.name)
+        format!("{}:{scope}:{repo}:{}", key(self.agent), self.found.name)
     }
 }
 
@@ -693,34 +693,34 @@ mod tests {
 
     #[test]
     fn the_agents_own_servers_come_in_once_with_their_values_apart() {
-        let project = PathBuf::from("/a");
+        let repo = PathBuf::from("/a");
         let own = [
             Own {
                 agent: AgentKind::Claude,
-                project: Some(project.clone()),
+                repo: Some(repo.clone()),
                 found: found("search", FileScope::User, "s-1", false),
             },
             // Read again with another repo: the same server of the user's.
             Own {
                 agent: AgentKind::Claude,
-                project: Some("/b".into()),
+                repo: Some("/b".into()),
                 found: found("search", FileScope::User, "s-1", false),
             },
             Own {
                 agent: AgentKind::Claude,
-                project: Some(project.clone()),
+                repo: Some(repo.clone()),
                 found: found("docs", FileScope::Project, "d-1", true),
             },
             // Codex has the same search, on, and a docs of its own for the repo.
-            Own { agent: AgentKind::Codex, project: None, found: found("search", FileScope::User, "s-1", true) },
+            Own { agent: AgentKind::Codex, repo: None, found: found("search", FileScope::User, "s-1", true) },
             Own {
                 agent: AgentKind::Codex,
-                project: Some(project.clone()),
+                repo: Some(repo.clone()),
                 found: found("docs", FileScope::Project, "d-2", true),
             },
             Own {
                 agent: AgentKind::Codex,
-                project: Some(project.clone()),
+                repo: Some(repo.clone()),
                 found: found("agent-hub", FileScope::Project, "x", true),
             },
         ];
@@ -759,7 +759,7 @@ mod tests {
         // They're in the list now, whatever their name there; another isn't.
         let existing = hub.read(all).unwrap();
         assert!(own.iter().all(|own| own.found.name == "agent-hub" || listed(own, &existing)));
-        let mail = Own { agent: AgentKind::Claude, project: None, found: found("mail", FileScope::User, "m-1", true) };
+        let mail = Own { agent: AgentKind::Claude, repo: None, found: found("mail", FileScope::User, "m-1", true) };
         assert!(!listed(&mail, &existing));
         let mut secrets = Secrets::default();
         for (id, values) in &imports.values {
@@ -786,14 +786,14 @@ mod tests {
         let hub = Hub::in_memory().unwrap();
         let server = stdio("docs", true);
         hub.apply(&Actor::Operator, &McpAction::Save { server: server.clone() }).unwrap();
-        let ask = McpAction::SignIn { agent: AgentKind::Codex, server: server.id.clone(), project: "/a".into() };
+        let ask = McpAction::SignIn { agent: AgentKind::Codex, server: server.id.clone(), repo: "/a".into() };
         let applied = hub.apply(&Actor::Operator, &ask).unwrap();
         assert_eq!((applied.effects[0].connector.as_str(), applied.effects[0].kind.as_str()), ("codex", SIGN_IN));
         assert_eq!(hub.read(sign_ins).unwrap()[0].status, SignInStatus::Pending);
         let failed = McpAction::SignedIn {
             agent: AgentKind::Codex,
             server: server.id.clone(),
-            project: "/a".into(),
+            repo: "/a".into(),
             result: Err("No browser".into()),
         };
         assert!(hub.apply(&Actor::Connector { name: "claude".into() }, &failed).is_err());

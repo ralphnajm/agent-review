@@ -58,11 +58,11 @@ impl Account {
     }
 }
 
-pub(crate) fn git(project: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn git(repo: &Path, args: &[&str]) -> Option<String> {
     let output = Command::new("git")
         .arg("--no-optional-locks")
         .arg("-C")
-        .arg(project)
+        .arg(repo)
         .args(args)
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -72,8 +72,8 @@ pub(crate) fn git(project: &Path, args: &[&str]) -> Option<String> {
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-pub(crate) fn repository(project: &Path) -> Option<Repository> {
-    let remotes = git(project, &["remote", "-v"])?;
+pub(crate) fn repository(repo: &Path) -> Option<Repository> {
+    let remotes = git(repo, &["remote", "-v"])?;
     let mut github = remotes.lines().filter_map(|line| {
         let (remote, value) = line.split_once('\t')?;
         let url = value.strip_suffix(" (fetch)")?;
@@ -115,8 +115,8 @@ pub(crate) fn normalize_login(login: &str) -> Option<String> {
         .then(|| login.to_ascii_lowercase())
 }
 
-pub(crate) fn current_user(runner: &dyn CommandRunner, project: &Path) -> Result<Account, CommandError> {
-    let bytes = runner.gh(project, &["api", "user", "--hostname", "github.com"])?;
+pub(crate) fn current_user(runner: &dyn CommandRunner, repo: &Path) -> Result<Account, CommandError> {
+    let bytes = runner.gh(repo, &["api", "user", "--hostname", "github.com"])?;
     let account: Account = serde_json::from_slice(&bytes).map_err(|_| CommandError::Failed)?;
     normalize_login(&account.login).ok_or(CommandError::Failed)?;
     Ok(account)
@@ -153,7 +153,7 @@ struct GitActor {
 /// errors leave that commit eligible for a later refresh.
 pub(crate) fn commit_accounts(
     runner: &dyn CommandRunner,
-    project: &Path,
+    folder: &Path,
     repo: &Repository,
     shas: &[String],
 ) -> Vec<(String, Option<Account>)> {
@@ -167,7 +167,7 @@ pub(crate) fn commit_accounts(
     query.push_str("} }");
     let field = format!("query={query}");
     let response: Option<BatchResponse> = runner
-        .gh(project, &["api", "graphql", "--hostname", "github.com", "-f", &field])
+        .gh(folder, &["api", "graphql", "--hostname", "github.com", "-f", &field])
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok());
     let Some(BatchResponse { data: Some(BatchData { repository: Some(mut commits) }), errors }) = response else {

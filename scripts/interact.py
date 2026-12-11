@@ -33,7 +33,7 @@ in the window, from its top left, in pixels:
     shot after-click          a screenshot now, as OUT/NAME-after-click.png
     clipboard some text       fails unless the clipboard holds the text
     copy TYPE PATH            puts the file's bytes on the clipboard as TYPE (`image/png`,
-                              `UTF8_STRING` for text), for a later paste; $PROJECT works
+                              `UTF8_STRING` for text), for a later paste; $REPO works
     drop X Y PATH...          drags the files from outside onto that point and drops them
 
 Condition checks poll for up to 5 seconds by default, longer in proportion (up to
@@ -59,11 +59,11 @@ Other checks (the app saves in the background):
     item text                 an item of a thread's conversation holds the text
     noitem text               none does
     file GLOB text            a file matching GLOB (under the app's XDG folders, or
-                              absolute; $PROJECT works) holds the text
+                              absolute; $REPO works) holds the text
     nofile GLOB               no file matches
     log text                  the app's log (its output, or its log files) has the text
     nolog text                the app's log hasn't it (checked once, not retried)
-    sh command                runs in a shell (with $PROJECT, $XDG and $HUB); fails on a
+    sh command                runs in a shell (with $REPO, $XDG and $HUB); fails on a
                               nonzero status
 
 In check-ui, `# setup:` commands run before launch and share the fixture's HOME
@@ -372,7 +372,7 @@ def drop_files(target, paths):
 XDG = os.environ.get("AR_UI_XDG", "")
 LOG = os.environ.get("AR_UI_LOG", "")
 ENV = {**os.environ, "XDG": XDG, "HUB": os.path.join(XDG, "data/agent-hub/hub.db"),
-       "PROJECT": os.environ.get("AR_UI_PROJECT", "")}
+       "REPO": os.environ.get("AR_UI_REPO", "")}
 
 
 def grab(window):
@@ -541,8 +541,8 @@ def entities_matching(kind, wanted):
 
 
 def expand(path):
-    """A path with $PROJECT, $XDG and other variables filled in."""
-    return os.path.expandvars(path.replace("$PROJECT", ENV["PROJECT"]).replace("$XDG", XDG))
+    """A path with $REPO, $XDG and other variables filled in."""
+    return os.path.expandvars(path.replace("$REPO", ENV["REPO"]).replace("$XDG", XDG))
 
 
 def matching(pattern):

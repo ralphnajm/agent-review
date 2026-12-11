@@ -94,7 +94,7 @@ pub(super) fn render(
             .child(mark.size(IconSize::Sm.px()).flex_none())
             .child(div().min_w_0().truncate().child(title.clone()));
         let header = if let (Some(source), Some(workspace)) = (&card.source, workspace.clone()) {
-            let source = ThreadRef { repo: source.project.clone(), id: source.thread.clone() };
+            let source = ThreadRef { repo: source.repo.clone(), id: source.thread.clone() };
             let target = Target::Thread(source.clone());
             let button = Button::new(("update-source", number))
                 .link()

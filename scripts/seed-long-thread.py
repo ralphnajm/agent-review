@@ -2,9 +2,9 @@
 """Seeds a long thread for the UI checks, as Agent Hub kept threads before the
 data layer (so the app imports it as it starts):
 
-    seed-long-thread.py XDG PROJECT ID COUNT
+    seed-long-thread.py XDG REPO ID COUNT
 
-writes XDG/data/agent-hub/threads/<project hash>/{index.json, ID.jsonl} with
+writes XDG/data/agent-hub/threads/<repo hash>/{index.json, ID.jsonl} with
 COUNT items: a first message "the first of them all", then replies and tool calls.
 """
 
@@ -12,9 +12,9 @@ import json
 import os
 import sys
 
-xdg, project, thread, count = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+xdg, repo, thread, count = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 key = 0xCBF29CE484222325
-for byte in os.fsencode(project):
+for byte in os.fsencode(repo):
     key = ((key ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
 folder = os.path.join(xdg, "data", "agent-hub", "threads", f"{key:016x}")
 os.makedirs(folder, exist_ok=True)

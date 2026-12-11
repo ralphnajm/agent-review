@@ -27,8 +27,8 @@ use ar_repo::files::WorkspaceInfo;
 use ar_store::settings;
 use ar_store::ui_state::RepoPick;
 
-pub(super) fn checkout_label(info: &WorkspaceInfo, project: &Path) -> String {
-    if info.worktree_of.is_some() && info.folder != project {
+pub(super) fn checkout_label(info: &WorkspaceInfo, repo: &Path) -> String {
+    if info.worktree_of.is_some() && info.folder != repo {
         return info.name();
     }
     info.branch.clone().unwrap_or_else(|| if info.root.is_some() { "Detached HEAD" } else { "Local folder" }.into())
@@ -70,7 +70,7 @@ impl Choice {
 pub(super) struct WorkspacePicker {
     chat: WeakEntity<ChatView>,
     /// Where the chat works now: one of `repos`, or no repo.
-    project: PathBuf,
+    repo: PathBuf,
     /// Where the chats with no repo are kept.
     no_repo: PathBuf,
     /// Whether no repo was picked for the chat, rather than none yet.
@@ -131,7 +131,7 @@ impl ChatView {
         let workspace = self.workspace.as_ref().and_then(WeakEntity::upgrade);
         if let Some(workspace) = &workspace {
             workspace.update(cx, |workspace, cx| {
-                for path in workspace.workspace.projects().to_vec() {
+                for path in workspace.workspace.repos().to_vec() {
                     if path != self.cwd {
                         let folder = workspace.folder(&path, cx);
                         repos.push(Repo { path, folder });
@@ -150,7 +150,7 @@ impl ChatView {
         let chat = cx.weak_entity();
         let picker = WorkspacePicker {
             chat: chat.clone(),
-            project: self.cwd.clone(),
+            repo: self.cwd.clone(),
             no_repo,
             no_repo_picked: in_no_repo && no_repo_picked(),
             repos,
@@ -213,7 +213,7 @@ impl WorkspacePicker {
         let info = &repo.folder.read(cx).info;
         let label = checkout_label(info, &repo.path);
         let offer_new = self.offers_worktrees && info.root.is_some();
-        let here = repo.path == self.project;
+        let here = repo.path == self.repo;
         let mut choices = Vec::new();
         if row_matches(&self.query, &repo.path, &label) {
             let glyph = if info.root.is_some() { IconName::GitBranch } else { IconName::Folder };
@@ -235,7 +235,7 @@ impl WorkspacePicker {
 
     fn apply(&self, action: Action, window: &mut Window, cx: &mut App) {
         let Some(chat) = self.chat.upgrade() else { return };
-        let Some((workspace, project, runner)) = chat.update(cx, |chat, cx| {
+        let Some((workspace, current_repo, runner)) = chat.update(cx, |chat, cx| {
             chat.workspace_picker = None;
             cx.notify();
             chat.thread(cx).meta(cx).is_none().then(|| (chat.workspace.clone(), chat.cwd.clone(), chat.runner.clone()))
@@ -256,14 +256,14 @@ impl WorkspacePicker {
         match action {
             Action::NoRepo => {
                 if let Some(workspace) = workspace
-                    && project != self.no_repo
+                    && current_repo != self.no_repo
                 {
                     workspace.update(cx, |workspace, cx| workspace.move_new_chat(&self.no_repo, window, cx));
                 }
             }
             Action::Checkout { repo, worktree } => {
                 let target = &self.repos[repo].path;
-                let runner = if *target == project {
+                let runner = if *target == current_repo {
                     Some(runner)
                 } else {
                     workspace.and_then(|workspace| {

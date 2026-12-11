@@ -1162,8 +1162,8 @@ agent-neutral [`UsageUpdate`](../crates/ar-agents/src/usage.rs)s:
 | Codex | `account/rateLimits/read` on `codex app-server`: primary and secondary windows per limit (percent, length, Unix reset), credits, the plan, whether ordinary usage is allowed | `account/rateLimits/updated` notifications | `turn/completed` failed with `codexErrorInfo: usageLimitExceeded` (no reset time: the full window's reset tells) |
 
 The agents' catalog lives in the data layer too ([`ar_data::catalog`](../crates/ar-data/src/catalog.rs)):
-each agent's readiness, models and defaults (`AgentOffer`), what it offers in a repo (`ProjectOffer`:
-commands, skills, subagents, MCP servers) and the repo's setup as its files say (`ProjectSetup`). The app
+each agent's readiness, models and defaults (`AgentOffer`), what it offers in a repo (`RepoOffer`:
+commands, skills, subagents, MCP servers) and the repo's setup as its files say (`RepoSetup`). The app
 asks with `catalog.ask`, which puts a `CatalogRequest`; the agent's connector pulls on it, answering an
 offer with a short session in the repo and a setup from the agent's files, and retires the request
 unless it was asked again meanwhile. The workspace's `Catalog` and the repo settings follow these
@@ -1181,14 +1181,14 @@ below show the defaults when the corresponding XDG variables are unset.
 | --- | --- | --- |
 | `~/.config/agent-hub/settings.json` | Setup, enabled agents, repos, window, and the settings page's settings. Imported once into `hub.db` and no longer written. The import ignores retired per-agent model, effort and instruction settings | 4 |
 | `~/.config/agent-hub/themes/` | User theme files in gpui-component format | Theme format |
-| `~/.local/share/agent-hub/policies/<project-hash>.json` | Per-repo Always allow rules, as Agent Hub kept them before the data layer: imported once into `hub.db` (a `policy` entity per repo, changed by `PolicyAction`s) and no longer written | 1 |
-| `~/.local/share/agent-hub/threads/<project-hash>/index.json` | Thread metadata, including state, session ID and plan, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
-| `~/.local/share/agent-hub/threads/<project-hash>/<id>.jsonl`, `<id>.json` | A thread's record and conversation (a log with its version first, or before logs all at once), as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
-| `~/.local/share/agent-hub/threads/<project-hash>/<id>.queue.json` | Pending messages, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
-| `~/.local/share/agent-hub/threads/<project-hash>/<id>.draft.json`, `new.draft.json` | The message being written in a thread, or in the repo's new thread, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
-| `~/.local/share/agent-hub/threads/<project-hash>/<id>.scratch/` | Agent scratch files, pasted images in `attachments/`, and thread exports in `threads/` | File-specific |
+| `~/.local/share/agent-hub/policies/<repo-hash>.json` | Per-repo Always allow rules, as Agent Hub kept them before the data layer: imported once into `hub.db` (a `policy` entity per repo, changed by `PolicyAction`s) and no longer written | 1 |
+| `~/.local/share/agent-hub/threads/<repo-hash>/index.json` | Thread metadata, including state, session ID and plan, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
+| `~/.local/share/agent-hub/threads/<repo-hash>/<id>.jsonl`, `<id>.json` | A thread's record and conversation (a log with its version first, or before logs all at once), as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
+| `~/.local/share/agent-hub/threads/<repo-hash>/<id>.queue.json` | Pending messages, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
+| `~/.local/share/agent-hub/threads/<repo-hash>/<id>.draft.json`, `new.draft.json` | The message being written in a thread, or in the repo's new thread, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
+| `~/.local/share/agent-hub/threads/<repo-hash>/<id>.scratch/` | Agent scratch files, pasted images in `attachments/`, and thread exports in `threads/` | File-specific |
 | `~/.local/share/agent-hub/reviewed/drafts/t<id>.json` | The comments written on an open review and not sent yet, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
-| `~/.local/share/agent-hub/reviewed/<project-hash>.jsonl` | Reviewed marks (which versions of each repo's files the operator reviewed), as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
+| `~/.local/share/agent-hub/reviewed/<repo-hash>.jsonl` | Reviewed marks (which versions of each repo's files the operator reviewed), as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/reviewed/blobs/` | The contents of each file version reviewed or asked to be reviewed, by git blob id, to show what changed since | Content-addressed |
 | `~/.local/share/agent-hub/bots/<id>/` | A bot's home: `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with, `checkpoint.md` (its last handoff to a fresh session). Its definition is a `bot` entity in `hub.db` (changed by `BotAction`s); `bot.json` from before the data layer is imported once and no longer written. Its thread works in the bot's home folder. A bot isn't tied to repos: it works in any and keeps the repos it looks after in its memory; the data migration `2026_12_08_bots_without_access` drops the `access` older bots kept | 3 |
 | `~/.local/share/agent-hub/trash/bots/<id>/` | A deleted bot's home, moved here whole; its entity is stamped `deleted` (Unix seconds). Restoring moves it back with its automations paused; it's removed (home and entity) at startup 30 days after its deletion. Its id stays taken meanwhile, so the move back never collides | 3 |
@@ -1257,15 +1257,9 @@ entity per task (deleted ones too, with what restoring needs), a `task_entry` pe
 the `task_counter`, and a `review` entity per code review with its `review_counter`, with expression indexes for the board's queries (status, kind of
 assignee, repo, parent, last change) and for a task's history.
 
-A repo's folder is `repo` wherever it's stored or named in a tool: a task's and a review's `repo`, the
-`repo` in a thread reference (`ThreadRef`, `{repo, id}`), a reviewed mark's `repo_key`, the settings'
-`repos`, the `repo` filter field, `Tab::Repos` and the `repo` parameter of `task_list`, `task_create`,
-`task_update`, `review_list` and an automation's task, with the indexes `tasks_by_repo` and
-`marks_by_repo`. The name `project` is kept for projects, as in Linear. The data migrations
-`2026_12_11_project_as_repo` and `2026_12_11_project_history_as_repo` convert rows from before (they
-run first, on raw rows, and only move a `project` that is an absolute path, or a history entry of the
-field `project` holding one, so a project's id never matches). The tools never read `project` as a
-folder: it's a project's name or id, and a path given there is an unknown project.
+A repo's folder is `repo` in tools and stored state. Startup data migrations upgrade older
+ticket and review references, catalog rows, conversation and sidebar state, and settings.
+Tools take a repo folder as `repo` and a Linear-style project by name or id as `project`.
 
 #### Projects
 

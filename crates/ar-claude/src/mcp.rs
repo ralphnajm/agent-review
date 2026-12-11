@@ -67,7 +67,7 @@ pub fn config(plan: &Plan, launcher: Option<&Path>) -> Value {
 /// opens in the user's browser, and takes the sign-in back itself. Waits
 /// until the server is connected. Claude Code keeps the sign-in with its
 /// own, for every later session given the same server.
-pub fn sign_in(agent: &DetectedAgent, project: &Path, name: &str, options: &StartOptions) -> anyhow::Result<()> {
+pub fn sign_in(agent: &DetectedAgent, repo: &Path, name: &str, options: &StartOptions) -> anyhow::Result<()> {
     let Some(server) = options.mcp_servers.iter().find(|server| server.name == name) else {
         bail!("There's no MCP server named {name}.");
     };
@@ -90,7 +90,7 @@ pub fn sign_in(agent: &DetectedAgent, project: &Path, name: &str, options: &Star
         .arg(given)
         .arg("--strict-mcp-config")
         .envs(plan.env.iter().map(|(name, value)| (name, value.expose())))
-        .current_dir(project)
+        .current_dir(repo)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

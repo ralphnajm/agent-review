@@ -3,7 +3,7 @@
 # doesn't, and the branch cut from it shows only its own work. The Overview's
 # header says where it lands, "main ← work", each branch copied by a click,
 # and Merge squashes into local main, leaving origin/main where it was.
-# setup: git -C "$PROJECT" update-ref refs/remotes/origin/main HEAD && git -C "$PROJECT" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main && printf 'Landed\n' > "$PROJECT/landed.txt" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Land work" main && printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Say more"
+# setup: git -C "$REPO" update-ref refs/remotes/origin/main HEAD && git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main && printf 'Landed\n' > "$REPO/landed.txt" && "$ROOT/scripts/commit-work.sh" "$REPO" "Land work" main && printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
 click 835 444
 type review the demo
 key Return
@@ -12,7 +12,7 @@ sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check th
 sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
 sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the demo","summary":"Says more."}' "Review CR-1 is open for the operator on AH-1"
 entity review id=r1 request.snapshot.base_branch=main request.snapshot.branch=work
-sh test "$(git -C "$PROJECT" rev-list --count origin/main..main)" = 1
+sh test "$(git -C "$REPO" rev-list --count origin/main..main)" = 1
 click 26 105
 text Search tasks
 click 1166 19
@@ -36,7 +36,7 @@ text Copied
 click Merge
 within 30 entity review id=r1 status=closed
 entity task id=t1 status=done
-sh test "$(git -C "$PROJECT" log -1 --format=%s main)" = "Merge the work of work"
-sh test "$(git -C "$PROJECT" rev-list --count origin/main..main)" = 2
-sh git -C "$PROJECT" show main:landed.txt | grep -q Landed
-sh test -z "$(git -C "$PROJECT" ls-tree --name-only origin/main landed.txt)"
+sh test "$(git -C "$REPO" log -1 --format=%s main)" = "Merge the work of work"
+sh test "$(git -C "$REPO" rev-list --count origin/main..main)" = 2
+sh git -C "$REPO" show main:landed.txt | grep -q Landed
+sh test -z "$(git -C "$REPO" ls-tree --name-only origin/main landed.txt)"

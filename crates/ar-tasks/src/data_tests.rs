@@ -25,14 +25,14 @@ use crate::sync::{self, Effect};
 use crate::tasks::{Applied, NewTask, Op};
 use crate::{FileStore, Tasks, legacy, trash};
 
-const PROJECT: &str = "/home/user/projects/demo";
+const REPO: &str = "/home/user/projects/demo";
 
-fn project() -> PathBuf {
-    PathBuf::from(PROJECT)
+fn repo() -> PathBuf {
+    PathBuf::from(REPO)
 }
 
 fn thread(id: &str) -> ThreadRef {
-    ThreadRef { repo: project(), id: id.into() }
+    ThreadRef { repo: repo(), id: id.into() }
 }
 
 /// Applies `op` for `role` as its own actor.
@@ -61,7 +61,7 @@ fn create(hub: &Hub, role: &Role, new: NewTask) -> TaskId {
 }
 
 fn work(title: &str) -> NewTask {
-    NewTask { title: title.into(), repo: Some(project()), ready: true, ..NewTask::default() }
+    NewTask { title: title.into(), repo: Some(repo()), ready: true, ..NewTask::default() }
 }
 
 fn load(hub: &Hub) -> Tasks {
@@ -80,7 +80,7 @@ fn pickup_checks_the_caller_and_running_worker_before_changing_the_ticket() {
             "title": thread.id, "state": state, "created": 1, "updated": 1
         }))
         .unwrap();
-        hub.apply(&DataActor::App, &ThreadAction::Create { project: thread.repo.clone(), meta }).unwrap();
+        hub.apply(&DataActor::App, &ThreadAction::Create { repo: thread.repo.clone(), meta }).unwrap();
     }
     let party = Assignee::Bot { id: "planner".into() };
     let old_agent = crate::AgentSpec { kind: ar_agents::AgentKind::Claude, model: None, effort: None };
@@ -257,7 +257,7 @@ fn delete_forever_removes_reviews_and_preserves_conversations_and_other_tasks() 
         "id": worker.id, "agent": "codex", "title": "Conversation", "state": "idle", "created": 1, "updated": 1
     }))
     .unwrap();
-    hub.apply(&DataActor::App, &ThreadAction::Create { project: worker.repo.clone(), meta }).unwrap();
+    hub.apply(&DataActor::App, &ThreadAction::Create { repo: worker.repo.clone(), meta }).unwrap();
     apply(&hub, &Role::Operator, Op::Attach { id, thread: worker.clone(), executing: false }).unwrap();
     let new = NewReview {
         title: "Review".into(),
@@ -399,11 +399,11 @@ fn the_boards_queries_answer_from_the_data() {
     let agent = crate::AgentSpec { kind: ar_agents::AgentKind::Claude, model: None, effort: None };
     let one = create(&hub, &Role::Operator, NewTask { agent: Some(agent), ..work("One") });
     let two = create(&hub, &Role::Operator, NewTask { parent: Some(one), ..work("Two") });
-    let other = create(&hub, &Role::Operator, NewTask { repo: None, ..work("No project") });
+    let other = create(&hub, &Role::Operator, NewTask { repo: None, ..work("No repo") });
     apply(&hub, &Role::Operator, Op::SetStatus { id: two, status: Status::Done, comment: None }).unwrap();
     let ids = |tasks: Vec<Task>| tasks.into_iter().map(|task| task.id).collect::<Vec<_>>();
     let select = |filter: Filter| ids(hub.read(|read| data::select(read, &filter)).unwrap());
-    assert_eq!(select(Filter { repo: Some(Some(project())), ..Filter::default() }).len(), 2);
+    assert_eq!(select(Filter { repo: Some(Some(repo())), ..Filter::default() }).len(), 2);
     assert_eq!(select(Filter { repo: Some(None), ..Filter::default() }), [other]);
     assert_eq!(select(Filter { statuses: vec![Status::Done], ..Filter::default() }), [two]);
     assert_eq!(select(Filter { parent: Some(one), ..Filter::default() }), [two]);
@@ -463,7 +463,7 @@ fn answering_a_review_delivers_it_and_forgets_its_draft() {
 }
 
 #[test]
-fn reviewed_marks_are_kept_by_project_and_cleared() {
+fn reviewed_marks_are_kept_by_repo_and_cleared() {
     let hub = Hub::in_memory().unwrap();
     let mark = |blob: &str, reviewed: bool| Mark {
         path: "a.rs".into(),
@@ -474,18 +474,17 @@ fn reviewed_marks_are_kept_by_project_and_cleared() {
         review: Some("t1".into()),
     };
     for (blob, reviewed) in [("b1", true), ("b2", true), ("b2", false)] {
-        hub.apply(&DataActor::Operator, &ReviewAction::Mark { project: project(), mark: mark(blob, reviewed) })
-            .unwrap();
+        hub.apply(&DataActor::Operator, &ReviewAction::Mark { repo: repo(), mark: mark(blob, reviewed) }).unwrap();
     }
     let other = Path::new("/elsewhere");
-    hub.apply(&DataActor::Operator, &ReviewAction::Mark { project: other.into(), mark: mark("b1", true) }).unwrap();
-    let marks = hub.read(|read| reviews::marks(read, &project())).unwrap();
+    hub.apply(&DataActor::Operator, &ReviewAction::Mark { repo: other.into(), mark: mark("b1", true) }).unwrap();
+    let marks = hub.read(|read| reviews::marks(read, &repo())).unwrap();
     assert!(marks.reviewed("a.rs", "b1").is_some() && marks.reviewed("a.rs", "b2").is_none());
     assert_eq!(marks.history("a.rs").count(), 3);
-    let by_agent = ReviewAction::Mark { project: project(), mark: mark("b3", true) };
+    let by_agent = ReviewAction::Mark { repo: repo(), mark: mark("b3", true) };
     assert!(hub.apply(&DataActor::Agent { thread: "a".into() }, &by_agent).is_err());
-    hub.apply(&DataActor::Operator, &ReviewAction::ClearMarks { project: project() }).unwrap();
-    assert_eq!(hub.read(|read| reviews::marks(read, &project())).unwrap().files(), 0);
+    hub.apply(&DataActor::Operator, &ReviewAction::ClearMarks { repo: repo() }).unwrap();
+    assert_eq!(hub.read(|read| reviews::marks(read, &repo())).unwrap().files(), 0);
     assert_eq!(hub.read(|read| reviews::marks(read, other)).unwrap().files(), 1);
 }
 
@@ -665,15 +664,15 @@ fn reviewed_marks_and_drafts_are_imported_once_and_left_as_they_were() {
     let hub = Hub::in_memory().unwrap();
     let store = ReviewedStore::new(dir.clone());
     reviews::import(&hub, &store, data.path()).unwrap();
-    let marks = hub.read(|read| reviews::marks(read, &project())).unwrap();
+    let marks = hub.read(|read| reviews::marks(read, &repo())).unwrap();
     assert!(marks.reviewed("src/parse.rs", "ce013625030ba8dba906f756967f9e9ca394464a").is_some());
     assert!(marks.reviewed("src/lib.rs", "8ab686eafeb1f44702738c8b0f24f2567c36da6d").is_none());
     assert_eq!(marks.history("src/lib.rs").count(), 2);
     // Filed under its review's task id, for the migration that makes reviews records to re-file.
     assert_eq!(hub.read(crate::legacy_reviews::left).unwrap(), 1);
     let review = crate::legacy_reviews::ReviewRow(serde_json::json!({
-        "id": "t5", "title": "Review", "project": project(), "kind": {"type": "review", "summary": ""},
-        "status": "to_do", "created_by": {"type": "agent", "thread": {"project": project(), "id": "a"}},
+        "id": "t5", "title": "Review", "project": repo(), "kind": {"type": "review", "summary": ""},
+        "status": "to_do", "created_by": {"type": "agent", "thread": {"project": repo(), "id": "a"}},
         "created": 1, "updated": 1
     }));
     hub.apply(&DataActor::App, &Put(review)).unwrap();
@@ -685,9 +684,9 @@ fn reviewed_marks_and_drafts_are_imported_once_and_left_as_they_were() {
     let backup = backups(data.path());
     assert!(backup[0].join("reviewed-v1/drafts/t5.json").exists());
     // Once.
-    hub.apply(&DataActor::Operator, &ReviewAction::ClearMarks { project: project() }).unwrap();
+    hub.apply(&DataActor::Operator, &ReviewAction::ClearMarks { repo: repo() }).unwrap();
     reviews::import(&hub, &store, data.path()).unwrap();
-    assert_eq!(hub.read(|read| reviews::marks(read, &project())).unwrap().files(), 0);
+    assert_eq!(hub.read(|read| reviews::marks(read, &repo())).unwrap().files(), 0);
 }
 
 #[test]

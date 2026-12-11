@@ -1,16 +1,16 @@
 # Setup ends with the MCP servers found in the agents' own files (Claude
-# Code's user servers and the project's .mcp.json here), all selected, to
+# Code's user servers and the repo's .mcp.json here), all selected, to
 # Import or Skip; the claude.ai connectors aren't used, which it says. Only the
 # chosen ones come in, after the files are copied aside; the others aren't
 # offered again. Nothing came in before.
 # setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['setup_done'] = False; json.dump(settings, open(path, 'w'))"
-# setup: printf '%s' '{"mcpServers":{"notes":{"command":"notes-mcp","env":{"NOTES_KEY":"user-key-1"}}}}' > "$HOME/.claude.json" && printf '%s' '{"mcpServers":{"docs":{"command":"npx","args":["-y","docs-mcp"]}}}' > "$PROJECT/.mcp.json"
+# setup: printf '%s' '{"mcpServers":{"notes":{"command":"notes-mcp","env":{"NOTES_KEY":"user-key-1"}}}}' > "$HOME/.claude.json" && printf '%s' '{"mcpServers":{"docs":{"command":"npx","args":["-y","docs-mcp"]}}}' > "$REPO/.mcp.json"
 text Next
 sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 0
 shot agents
 click Next
 text Add repos…
-shot projects
+shot repos
 click Next
 text Import 2
 shot mcp

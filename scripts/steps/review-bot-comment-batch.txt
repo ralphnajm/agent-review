@@ -1,7 +1,7 @@
 # A reviewer bot posts on a line, a file and the conversation in quick
 # succession. The author hears all three together after the quiet window.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json"
-# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Say more"
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/watcher" 19d0000000a-1-0 "Watcher chat"
 click 835 444
 type review the demo

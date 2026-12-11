@@ -33,10 +33,10 @@ impl Channel {
 /// the desktop notifications setting, on unless set).
 const SETTINGS_VERSION: u64 = 4;
 
-const MAX_RECENT_PROJECTS: usize = 20;
+const MAX_RECENT_REPOS: usize = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RecentProject {
+pub struct RecentRepo {
     pub path: PathBuf,
     pub opened_at: i64,
 }
@@ -58,11 +58,13 @@ impl Default for WindowGeometry {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OnStart {
-    /// The project open when the app last closed.
+    /// The repo open when the app last closed.
     #[default]
-    LastProject,
-    /// The default project.
-    DefaultProject,
+    #[serde(alias = "last_project")]
+    LastRepo,
+    /// The default repo.
+    #[serde(alias = "default_project")]
+    DefaultRepo,
 }
 
 /// The settings of the General tab.
@@ -70,15 +72,16 @@ pub enum OnStart {
 #[serde(default)]
 pub struct General {
     pub on_start: OnStart,
-    /// The project opened on start, when [`OnStart::DefaultProject`]; the first project when unset.
-    pub default_project: Option<PathBuf>,
+    /// The repo opened on start, when [`OnStart::DefaultRepo`]; the first repo when unset.
+    #[serde(alias = "default_project")]
+    pub default_repo: Option<PathBuf>,
     /// Whether another thread finishing, failing or asking shows a desktop notification.
     pub desktop_notifications: bool,
 }
 
 impl Default for General {
     fn default() -> Self {
-        Self { on_start: OnStart::default(), default_project: None, desktop_notifications: true }
+        Self { on_start: OnStart::default(), default_repo: None, desktop_notifications: true }
     }
 }
 
@@ -132,7 +135,7 @@ pub struct AgentDefaults {
 pub struct Settings {
     /// The version of the legacy JSON format.
     pub version: u64,
-    /// Whether the user went through setup, choosing their agents and projects.
+    /// Whether the user went through setup, choosing their agents and repos.
     pub setup_done: bool,
     /// The agents the user enabled.
     pub agents: Vec<AgentKind>,
@@ -143,8 +146,9 @@ pub struct Settings {
     /// built-in theme of its mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
-    pub recent: Vec<RecentProject>,
-    pub last_project: Option<PathBuf>,
+    pub recent: Vec<RecentRepo>,
+    #[serde(alias = "last_project")]
+    pub last_repo: Option<PathBuf>,
     pub window: WindowGeometry,
     /// The main window's size and whether it's maximized; `None` until it
     /// first changes, when the window opens maximized.
@@ -172,7 +176,7 @@ impl Default for Settings {
             repos: Vec::new(),
             theme: None,
             recent: Vec::new(),
-            last_project: None,
+            last_repo: None,
             window: WindowGeometry::default(),
             main_window: None,
             channel: None,
@@ -200,16 +204,16 @@ impl Settings {
         self.agent_defaults.get(&kind).cloned().unwrap_or_default()
     }
 
-    /// Moves `path` to the top of the recent projects.
-    pub fn touch_project(&mut self, path: &Path, now: i64) {
+    /// Moves `path` to the top of the recent repos.
+    pub fn touch_repo(&mut self, path: &Path, now: i64) {
         self.recent.retain(|p| p.path != path);
-        self.recent.insert(0, RecentProject { path: path.to_path_buf(), opened_at: now });
-        self.recent.truncate(MAX_RECENT_PROJECTS);
-        self.last_project = Some(path.to_path_buf());
+        self.recent.insert(0, RecentRepo { path: path.to_path_buf(), opened_at: now });
+        self.recent.truncate(MAX_RECENT_REPOS);
+        self.last_repo = Some(path.to_path_buf());
     }
 
-    /// Adds `path` to the projects unless it is one already; returns whether it was added.
-    pub fn add_project(&mut self, path: PathBuf) -> bool {
+    /// Adds `path` to the repos unless it is one already; returns whether it was added.
+    pub fn add_repo(&mut self, path: PathBuf) -> bool {
         if self.repos.contains(&path) {
             return false;
         }
@@ -217,19 +221,19 @@ impl Settings {
         true
     }
 
-    pub fn forget_project(&mut self, path: &Path) {
+    pub fn forget_repo(&mut self, path: &Path) {
         self.recent.retain(|p| p.path != path);
-        if self.last_project.as_deref() == Some(path) {
-            self.last_project = None;
+        if self.last_repo.as_deref() == Some(path) {
+            self.last_repo = None;
         }
     }
 
-    /// The project to open on start: the last one or the default one, as the
-    /// user chose, if it's still among the projects; else the first project.
-    pub fn start_project(&self) -> Option<PathBuf> {
+    /// The repo to open on start: the last one or the default one, as the
+    /// user chose, if it's still among the repos; else the first repo.
+    pub fn start_repo(&self) -> Option<PathBuf> {
         let chosen = match self.general.on_start {
-            OnStart::LastProject => self.last_project.as_ref(),
-            OnStart::DefaultProject => self.general.default_project.as_ref(),
+            OnStart::LastRepo => self.last_repo.as_ref(),
+            OnStart::DefaultRepo => self.general.default_repo.as_ref(),
         };
         chosen.filter(|path| self.repos.contains(path)).or(self.repos.first()).cloned()
     }
@@ -413,16 +417,16 @@ mod tests {
     }
 
     #[test]
-    fn the_start_project_follows_the_choice() {
+    fn the_start_repo_follows_the_choice() {
         let mut settings = Settings { repos: vec!["/a".into(), "/b".into()], ..Settings::default() };
-        assert_eq!(settings.start_project(), Some("/a".into()));
-        settings.last_project = Some("/b".into());
-        assert_eq!(settings.start_project(), Some("/b".into()));
+        assert_eq!(settings.start_repo(), Some("/a".into()));
+        settings.last_repo = Some("/b".into());
+        assert_eq!(settings.start_repo(), Some("/b".into()));
         settings.general =
-            General { on_start: OnStart::DefaultProject, default_project: Some("/a".into()), ..General::default() };
-        assert_eq!(settings.start_project(), Some("/a".into()));
-        // A project no longer on the list falls back to the first.
-        settings.general.default_project = Some("/gone".into());
-        assert_eq!(settings.start_project(), Some("/a".into()));
+            General { on_start: OnStart::DefaultRepo, default_repo: Some("/a".into()), ..General::default() };
+        assert_eq!(settings.start_repo(), Some("/a".into()));
+        // A repo no longer on the list falls back to the first.
+        settings.general.default_repo = Some("/gone".into());
+        assert_eq!(settings.start_repo(), Some("/a".into()));
     }
 }

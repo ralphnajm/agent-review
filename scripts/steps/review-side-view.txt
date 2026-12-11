@@ -1,6 +1,6 @@
 # A review clicked in a chat opens beside it: the chat stays, its message box
 # takes typing, Files and Close work, and Open full shows the whole-app page.
-# setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs" && printf 'Notes\n' > "$PROJECT/tips.md" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
+# setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$REPO/src/main.rs" && printf 'Notes\n' > "$REPO/tips.md" && "$ROOT/scripts/commit-work.sh" "$REPO"
 click 835 444
 type hello there
 key Return

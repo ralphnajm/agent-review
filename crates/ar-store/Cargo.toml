@@ -3,7 +3,7 @@ name = "ar-store"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
-description = "What the app keeps on disk: settings, projects and threads"
+description = "What the app keeps on disk: settings, repos and threads"
 license = "MIT"
 publish = false
 

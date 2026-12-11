@@ -9,7 +9,7 @@ click 835 444
 type hello watcher
 key Return
 item OK: hello watcher
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Check access\", \"repo\": \"$PROJECT\", \"assignee\": \"claude\", \"watch\": true}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Check access\", \"repo\": \"$REPO\", \"assignee\": \"claude\", \"watch\": true}"
 rclick Watcher
 click Delete
 text Cancel

@@ -1,7 +1,7 @@
 # The review's one answer button: Approve with nothing pending, Request changes · N
 # once there are comments, back to Approve when the last one is deleted. No dialog:
 # the button sends the answer, with the comments as threads.
-# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && printf '\n// Demo entry point.\n' >> "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && printf '\n// Demo entry point.\n' >> "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
 click 835 444
 type review the demo
 key Return

@@ -1,5 +1,5 @@
 //! What the operator does with reviews, in the data layer: the versions of
-//! files they marked reviewed (one entity per mark, by project, kept for
+//! files they marked reviewed (one entity per mark, by repo, kept for
 //! good) and the comments written on an open review and not sent yet (one
 //! entity per review). Answering a review is a task change that also
 //! forgets its draft, in one [`ReviewAction`].
@@ -14,7 +14,7 @@ use serde_json::Value;
 use ar_data::import::{ImportFailed, ImportProblem};
 use ar_data::usage::Imported;
 use ar_data::{Action, Actor, Entity, Error, Hub, Reader, Refused, Tx};
-use ar_store::reviewed::{Mark, Marks, ReviewedStore, project_key};
+use ar_store::reviewed::{Mark, Marks, ReviewedStore, repo_key};
 
 use crate::data::invalid;
 use crate::model::ReviewAnswer;
@@ -25,10 +25,10 @@ use crate::tasks::{Applied, Op, Tasks};
 /// What marks the reviews imported.
 pub const DOMAIN: &str = "reviews";
 
-/// One mark on a version of a project's file, numbered in the project's order.
+/// One mark on a version of a repo's file, numbered in the repo's order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewedMark {
-    /// The repo folder, as [`project_key`] keys it.
+    /// The repo folder, as [`repo_key`] keys it.
     pub repo_key: String,
     pub n: u64,
     #[serde(flatten)]
@@ -74,9 +74,9 @@ impl Entity for ReviewDraft {
 /// The kinds the review views follow.
 pub const KINDS: &[&str] = &[ReviewedMark::KIND, ReviewDraft::KIND];
 
-/// `project`'s marks, oldest first.
-pub fn marks(read: &Reader<'_>, project: &Path) -> Result<Marks, Error> {
-    let key = project_key(project);
+/// `repo`'s marks, oldest first.
+pub fn marks(read: &Reader<'_>, repo: &Path) -> Result<Marks, Error> {
+    let key = repo_key(repo);
     let marks = read.filter::<ReviewedMark>("json_extract(body, '$.repo_key') = ?2", &[&key])?;
     Ok(marks.into_iter().map(|mark| mark.mark).collect())
 }
@@ -91,10 +91,10 @@ pub fn drafts(read: &Reader<'_>) -> Result<Vec<ReviewDraft>, Error> {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum ReviewAction {
-    /// Marks a version of a file of `project` reviewed, or takes the mark back.
-    Mark { project: PathBuf, mark: Mark },
-    /// Forgets every mark of `project`.
-    ClearMarks { project: PathBuf },
+    /// Marks a version of a file of `repo` reviewed, or takes the mark back.
+    Mark { repo: PathBuf, mark: Mark },
+    /// Forgets every mark of `repo`.
+    ClearMarks { repo: PathBuf },
     /// Keeps what was written on `review`; none forgets it.
     Draft { review: ReviewId, draft: Option<Value> },
     /// Answers `review` (a task change, by the operator's rules) and forgets its draft.
@@ -131,16 +131,16 @@ impl Action for ReviewAction {
         }
         ar_data::import::refuse_while_unimported(tx, DOMAIN)?;
         match self {
-            Self::Mark { project, mark } => {
-                let key = project_key(project);
+            Self::Mark { repo, mark } => {
+                let key = repo_key(repo);
                 let n = tx
                     .read()
                     .count_where::<ReviewedMark>("json_extract(body, '$.repo_key') = ?2", &[&key])
                     .map_err(invalid)? as u64;
                 tx.put(&ReviewedMark { repo_key: key, n: n + 1, mark: mark.clone() });
             }
-            Self::ClearMarks { project } => {
-                let key = project_key(project);
+            Self::ClearMarks { repo } => {
+                let key = repo_key(repo);
                 let marks = tx
                     .read()
                     .filter::<ReviewedMark>("json_extract(body, '$.repo_key') = ?2", &[&key])

@@ -38,10 +38,10 @@ mod places;
 mod plans;
 mod process_tools;
 pub(crate) mod processes;
-mod project_settings;
 mod projects_page;
 mod quick_open;
 mod repo_init;
+mod repo_settings;
 mod repos;
 mod requests;
 mod resize_handle;
@@ -89,11 +89,11 @@ actions!(
     [
         /// Shows or hides the section sidebar.
         ToggleSidebar,
-        /// Starts a new thread in the open project.
+        /// Starts a new thread in the open repo.
         NewThread,
         /// Puts the cursor in the message box.
         FocusComposer,
-        /// Opens the next thread of the project, as the sidebar lists them.
+        /// Opens the next thread of the repo, as the sidebar lists them.
         NextThread,
         /// Opens the thread before.
         PreviousThread,
@@ -105,7 +105,7 @@ actions!(
         QuickOpenNext,
         /// Selects the result before.
         QuickOpenPrevious,
-        /// Opens the project's first to ninth thread.
+        /// Opens the repo's first to ninth thread.
         OpenThread1,
         OpenThread2,
         OpenThread3,
@@ -253,8 +253,8 @@ pub fn apply_key_bindings(cx: &mut App) {
 
 pub use data_error::run_data_error;
 
-/// `project` is the folder the app was opened on, if any.
-pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
+/// `repo` is the folder the app was opened on, if any.
+pub fn run(agents: Vec<DetectedAgent>, repo: Option<PathBuf>) {
     gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
         gpui_component::init(cx);
         settings::init(cx);
@@ -321,7 +321,7 @@ pub fn run(agents: Vec<DetectedAgent>, project: Option<PathBuf>) {
         };
         let opened = cx.open_window(options, |window, cx| {
             window.set_window_title(config::APP_NAME);
-            let main = cx.new(|cx| MainView::new(agents, project, window, cx));
+            let main = cx.new(|cx| MainView::new(agents, repo, window, cx));
             cx.new(|cx| Root::new(main, window, cx))
         });
         if let Err(err) = opened {
@@ -343,10 +343,10 @@ enum Screen {
     DocEditorTest(Entity<doc_editor::TestScreen>),
 }
 
-/// Setup until the user has chosen their agents and projects, then the chat.
+/// Setup until the user has chosen their agents and repos, then the chat.
 struct MainView {
     installed: Vec<DetectedAgent>,
-    project: Option<PathBuf>,
+    repo: Option<PathBuf>,
     settings: Settings,
     screen: Screen,
     /// The window's size and state as last saved.
@@ -356,26 +356,16 @@ struct MainView {
 }
 
 impl MainView {
-    fn new(
-        installed: Vec<DetectedAgent>,
-        project: Option<PathBuf>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(installed: Vec<DetectedAgent>, repo: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = settings::store().settings();
         let set_up = settings.setup_done && !settings.agents.is_empty() && !settings.repos.is_empty();
         let screen = if let Some(test) = Self::test_screen(window, cx) {
             test
         } else if set_up {
-            Screen::Workspace(Self::workspace(&installed, settings.clone(), project.clone(), window, cx))
+            Screen::Workspace(Self::workspace(&installed, settings.clone(), repo.clone(), window, cx))
         } else {
             let view = cx.new(|_| {
-                setup::SetupView::new(
-                    installed.clone(),
-                    settings.agents.clone(),
-                    settings.repos.clone(),
-                    project.clone(),
-                )
+                setup::SetupView::new(installed.clone(), settings.agents.clone(), settings.repos.clone(), repo.clone())
             });
             let subscription = cx.subscribe_in(&view, window, |this, _, done: &setup::SetupDone, window, cx| {
                 this.finish_setup(done.clone(), window, cx);
@@ -388,7 +378,7 @@ impl MainView {
         let appearance = cx.observe_window_appearance(window, |_, _, cx| theme::apply(cx));
         let geometry = settings.main_window;
         Self::report_newer_files(window, cx);
-        Self { installed, project, settings, screen, geometry, _bounds: bounds, _appearance: appearance }
+        Self { installed, repo, settings, screen, geometry, _bounds: bounds, _appearance: appearance }
     }
 
     /// A test hook (debug builds): the window on one component alone, as `AR_TEST_DOC_EDITOR` says.
@@ -455,14 +445,14 @@ impl MainView {
         self.settings.setup_done = true;
         self.settings.agents = done.agents;
         self.settings.repos.clear();
-        for project in done.projects {
-            self.settings.add_project(project);
+        for repo in done.repos {
+            self.settings.add_repo(repo);
         }
-        let (agents, projects) = (self.settings.agents.clone(), self.settings.repos.clone());
+        let (agents, repos) = (self.settings.agents.clone(), self.settings.repos.clone());
         let saved = settings::store().try_update(|settings| {
             settings.setup_done = true;
             settings.agents = agents;
-            settings.repos = projects;
+            settings.repos = repos;
         });
         if let Err(err) = saved {
             tracing::error!("Could not save the settings: {err}");
@@ -471,22 +461,22 @@ impl MainView {
         if !done.mcp_shown.is_empty() {
             crate::mcp::import_chosen(&done.mcp, &done.mcp_shown, &self.settings.repos, cx);
         }
-        let project = self.project.clone().filter(|path| self.settings.repos.contains(path));
-        let workspace = Self::workspace(&self.installed, self.settings.clone(), project, window, cx);
+        let repo = self.repo.clone().filter(|path| self.settings.repos.contains(path));
+        let workspace = Self::workspace(&self.installed, self.settings.clone(), repo, window, cx);
         self.screen = Screen::Workspace(workspace);
         cx.notify();
     }
 
-    /// The projects and their threads, with the agents the user enabled.
+    /// The repos and their threads, with the agents the user enabled.
     fn workspace(
         installed: &[DetectedAgent],
         settings: Settings,
-        project: Option<PathBuf>,
+        repo: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<workspace::WorkspaceView> {
         let installed = installed.to_vec();
-        cx.new(|cx| workspace::WorkspaceView::new(installed, settings, project, window, cx))
+        cx.new(|cx| workspace::WorkspaceView::new(installed, settings, repo, window, cx))
     }
 }
 

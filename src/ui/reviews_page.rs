@@ -81,10 +81,10 @@ impl WorkspaceView {
         let host = self.sidebar.review_host.as_deref();
         let mut repos: Vec<(PathBuf, String)> = Vec::new();
         for review in inbox.all() {
-            if let Some(project) = &review.repo
-                && !repos.iter().any(|(path, _)| path == project)
+            if let Some(repo) = &review.repo
+                && !repos.iter().any(|(path, _)| path == repo)
             {
-                repos.push((project.clone(), super::sidebar::path_name(project)));
+                repos.push((repo.clone(), super::sidebar::path_name(repo)));
             }
         }
         repos.sort_by_key(|repo| repo.1.to_lowercase());

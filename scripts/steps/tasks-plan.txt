@@ -11,7 +11,7 @@ click Message Claude Code
 type hello hubie
 key Return
 within 15 item OK: hello hubie
-sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Export the board\", \"purpose\": \"Teams paste the board into spreadsheets by hand.\", \"repo\": \"$PROJECT\", \"assignee\": \"operator\", \"plan\": \"1. Add **Export** to the board's menu\n2. Write the tasks shown as CSV, subtasks after their parent\n3. Check that it opens in a spreadsheet\"}" "Made"
+sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Export the board\", \"purpose\": \"Teams paste the board into spreadsheets by hand.\", \"repo\": \"$REPO\", \"assignee\": \"operator\", \"plan\": \"1. Add **Export** to the board's menu\n2. Write the tasks shown as CSV, subtasks after their parent\n3. Check that it opens in a spreadsheet\"}" "Made"
 entity task_plan task=t1 versions.0.state=proposed
 sql SELECT json_extract(body, '$.author.id') FROM entities WHERE kind = 'doc_version' AND id = 'DOC-1.0000000001' => hubie
 # Its plan is DOC-1, in the Plans folder, linked to the ticket as its Implementation plan.

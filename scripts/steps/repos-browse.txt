@@ -3,10 +3,10 @@
 # overview; its disclosure shows its files, without what git ignores, and a file
 # opens in the main area. Repos, the repo open, its open folders and the file
 # come back after a restart.
-# setup: printf 'target/\n.claude/\n' > "$PROJECT/.gitignore" && mkdir -p "$PROJECT/target" && printf 'built\n' > "$PROJECT/target/built.txt"
-# setup: git -C "$PROJECT" worktree add -q -b worktree-fix "$PROJECT/.claude/worktrees/fix"
-# setup: alpha="$(dirname "$PROJECT")/alpha" && mkdir -p "$alpha" && printf 'alpha\n' > "$alpha/notes.txt" && git -C "$alpha" init -q -b trunk && git -C "$alpha" add -A && git -C "$alpha" commit -qm Start
-# setup: sed -i "s|\"repos\": \[|\"repos\": [\"$(dirname "$PROJECT")/alpha\", |" "$XDG/config/agent-hub/settings.json"
+# setup: printf 'target/\n.claude/\n' > "$REPO/.gitignore" && mkdir -p "$REPO/target" && printf 'built\n' > "$REPO/target/built.txt"
+# setup: git -C "$REPO" worktree add -q -b worktree-fix "$REPO/.claude/worktrees/fix"
+# setup: alpha="$(dirname "$REPO")/alpha" && mkdir -p "$alpha" && printf 'alpha\n' > "$alpha/notes.txt" && git -C "$alpha" init -q -b trunk && git -C "$alpha" add -A && git -C "$alpha" commit -qm Start
+# setup: sed -i "s|\"repos\": \[|\"repos\": [\"$(dirname "$REPO")/alpha\", |" "$XDG/config/agent-hub/settings.json"
 # Hold only the tree's batched ignore check. The loading row has to paint before
 # releasing Git, both for the repo root and for a newly expanded subfolder.
 # setup: mkdir -p "$HOME/bin" "$HOME/real" && ln -s "$(command -v git)" "$HOME/real/git" && printf '%s\n' '#!/bin/bash' 'if [[ " $* " == *" check-ignore -z --stdin "* && -f "$HOME/hold-tree" ]]; then' '  touch "$HOME/tree-reading"' '  for ((i=0; i<200; i++)); do [[ -f "$HOME/hold-tree" ]] || break; sleep .1; done' 'fi' 'exec "$HOME/real/git" "$@"' > "$HOME/bin/git" && chmod +x "$HOME/bin/git"

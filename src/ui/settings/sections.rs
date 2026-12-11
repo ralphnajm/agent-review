@@ -1,5 +1,5 @@
 //! The parts of the settings tabs the app draws itself, after the tab's
-//! declared settings: the MCP servers, each project's setup and reviewed marks, the deleted
+//! declared settings: the MCP servers, each repo's setup and reviewed marks, the deleted
 //! bots to restore, and who the user is.
 
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use super::page::{PageEvent, SettingsPage};
 use super::store;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::mcp_servers::McpServersView;
-use crate::ui::project_settings::ProjectSettingsView;
+use crate::ui::repo_settings::RepoSettingsView;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::{Actor, Entity as _};
 use ar_profiles::{Avatar, GithubStatus, Profile};
@@ -37,7 +37,7 @@ impl SettingsPage {
     pub(super) fn render_sections(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match self.tab {
             Tab::Agents => self.render_servers(cx),
-            Tab::Repos => self.render_projects(window, cx),
+            Tab::Repos => self.render_repos(window, cx),
             Tab::Tasks => Self::render_reviewed(cx),
             Tab::Storage => Self::render_deleted_bots(cx),
             _ => Vec::new(),
@@ -50,85 +50,85 @@ impl SettingsPage {
         vec![column(div().pt_6().child(view.clone())).into_any_element()]
     }
 
-    /// The project chosen in the Projects tab: the one picked, or the first.
-    fn chosen_project(&self) -> Option<PathBuf> {
-        let projects = store().read(|settings| settings.repos.clone());
-        self.project.clone().filter(|project| projects.contains(project)).or_else(|| projects.first().cloned())
+    /// The repo chosen in the Repos tab: the one picked, or the first.
+    fn chosen_repo(&self) -> Option<PathBuf> {
+        let repos = store().read(|settings| settings.repos.clone());
+        self.repo.clone().filter(|repo| repos.contains(repo)).or_else(|| repos.first().cloned())
     }
 
     /// Opens the Repos tab on `repo`.
     pub fn open_repo(&mut self, repo: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.open_tab(Tab::Repos, window, cx);
-        self.choose_project(repo, cx);
+        self.choose_repo(repo, cx);
     }
 
-    /// Picks `project` in the Projects tab.
-    fn choose_project(&mut self, project: PathBuf, cx: &mut Context<Self>) {
-        self.project = Some(project);
-        self.project_view = None;
+    /// Picks `repo` in the Repos tab.
+    fn choose_repo(&mut self, repo: PathBuf, cx: &mut Context<Self>) {
+        self.repo = Some(repo);
+        self.repo_view = None;
         cx.notify();
     }
 
-    fn render_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(project) = self.chosen_project() else {
+    fn render_repos(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(repo) = self.chosen_repo() else {
             return vec![column(muted("No repos yet. Add one from the chat’s repo menu.", cx)).into_any_element()];
         };
-        let projects = store().read(|settings| settings.repos.clone());
+        let repos = store().read(|settings| settings.repos.clone());
         let entity = cx.entity();
         let picker = menu(
-            "project-pick",
-            path_name(&project),
-            projects
+            "repo-pick",
+            path_name(&repo),
+            repos
                 .iter()
                 .map(|other| {
                     let (entity, other) = (entity.clone(), other.clone());
                     (
                         path_name(&other),
-                        *other == project,
+                        *other == repo,
                         Box::new(move |cx: &mut App| {
-                            entity.update(cx, |this, cx| this.choose_project(other.clone(), cx));
+                            entity.update(cx, |this, cx| this.choose_repo(other.clone(), cx));
                         }) as Action,
                     )
                 })
                 .collect(),
         );
         // Taking it off the list leaves its folder and its chats alone.
-        let removed = project.clone();
-        let remove = Button::new("remove-project")
+        let removed = repo.clone();
+        let remove = Button::new("remove-repo")
             .icon(icon(IconName::X, IconSize::Sm))
             .label("Remove repo")
             .small()
             .outline()
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.project = None;
-                this.project_view = None;
-                cx.emit(PageEvent::RemoveProject(removed.clone()));
+                this.repo = None;
+                this.repo_view = None;
+                cx.emit(PageEvent::RemoveRepo(removed.clone()));
                 cx.notify();
             }));
         let controls = h_flex().gap_2().child(picker).child(remove);
         let mut rows = vec![
-            column(row("Repo", &project.display().to_string(), controls.into_any_element(), cx).into_any_element())
+            column(row("Repo", &repo.display().to_string(), controls.into_any_element(), cx).into_any_element())
                 .into_any_element(),
-            column(self.render_worktrees(&project, cx)).into_any_element(),
+            column(self.render_worktrees(&repo, cx)).into_any_element(),
         ];
         let enabled = store().read(|settings| settings.agents.clone());
-        // The project's setup, as its agent reads it: skills, hooks and the like.
+        // The repo's setup, as its agent reads it: skills, hooks and the like.
         let agent = enabled.first().and_then(|kind| self.detected.iter().find(|agent| agent.kind == *kind)).cloned();
         if let Some(agent) = agent {
-            let stale = self.project_view.as_ref().is_none_or(|view| {
+            let stale = self.repo_view.as_ref().is_none_or(|view| {
                 let view = view.read(cx);
-                view.project() != project.as_path() || view.agent_kind() != agent.kind
+                view.repo() != repo.as_path() || view.agent_kind() != agent.kind
             });
             if stale {
                 let view = cx.new(|cx| {
-                    let mut view = ProjectSettingsView::new(project.clone(), agent.clone(), cx);
+                    let mut view = RepoSettingsView::new(repo.clone(), agent.clone(), cx);
                     view.embed();
                     view
                 });
-                self.project_view = Some(view);
+                self.repo_view = Some(view);
             }
             rows.push(group(&format!("{}'s setup", agent.kind.name()), cx));
-            if let Some(view) = &self.project_view {
+            if let Some(view) = &self.repo_view {
                 rows.push(column(div().child(view.clone())).into_any_element());
             }
         }
@@ -136,21 +136,21 @@ impl SettingsPage {
         rows
     }
 
-    /// The worktrees the agents made in `project`, with their disk use as last
+    /// The worktrees the agents made in `repo`, with their disk use as last
     /// swept, and Clean up now, which sweeps it again.
-    fn render_worktrees(&mut self, project: &Path, cx: &mut Context<Self>) -> AnyElement {
+    fn render_worktrees(&mut self, repo: &Path, cx: &mut Context<Self>) -> AnyElement {
         let live = match &self.worktrees {
-            Some((repo, live)) if repo == project => live.clone(),
+            Some((path, live)) if path == repo => live.clone(),
             _ => {
-                let repo = project.to_path_buf();
+                let path = repo.to_path_buf();
                 let kinds = &[WorktreeSummary::KIND, SweepRequest::KIND];
                 let live = crate::data::Live::new(
                     kinds,
-                    move |read| Ok((worktree_sweep::summary(read, &repo)?, worktree_sweep::asked(read, &repo)?)),
+                    move |read| Ok((worktree_sweep::summary(read, &path)?, worktree_sweep::asked(read, &path)?)),
                     cx,
                 );
                 cx.observe(&live, |_, _, cx| cx.notify()).detach();
-                self.worktrees = Some((project.to_path_buf(), live.clone()));
+                self.worktrees = Some((repo.to_path_buf(), live.clone()));
                 live
             }
         };
@@ -163,7 +163,7 @@ impl SettingsPage {
                 format!("{worktrees} · {}", super::page::size_label(summary.bytes()))
             },
         );
-        let repo = project.to_path_buf();
+        let repo = repo.to_path_buf();
         let clean = Button::new("clean-up-worktrees")
             .label(if asked { "Cleaning up…" } else { "Clean up now" })
             .small()
@@ -210,23 +210,23 @@ impl SettingsPage {
 
     fn render_reviewed(cx: &mut Context<Self>) -> Vec<AnyElement> {
         let hub = crate::data::hub(cx);
-        let projects = store().read(|settings| settings.repos.clone());
+        let repos = store().read(|settings| settings.repos.clone());
         let mut rows = vec![group("Reviewed files", cx)];
-        for project in projects {
-            let count = hub.read(|read| ar_tasks::reviews::marks(read, &project)).map_or(0, |marks| marks.files());
-            let name = path_name(&project);
+        for repo in repos {
+            let count = hub.read(|read| ar_tasks::reviews::marks(read, &repo)).map_or(0, |marks| marks.files());
+            let name = path_name(&repo);
             let description = match count {
                 0 => "No files marked reviewed".to_owned(),
                 1 => "1 file marked reviewed".to_owned(),
                 count => format!("{count} files marked reviewed"),
             };
-            let clear = Button::new(SharedString::from(format!("reviewed-clear-{}", project.display())))
+            let clear = Button::new(SharedString::from(format!("reviewed-clear-{}", repo.display())))
                 .label("Clear")
                 .small()
                 .outline()
                 .disabled(count == 0)
                 .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(PageEvent::ClearReviewed(project.clone()));
+                    cx.emit(PageEvent::ClearReviewed(repo.clone()));
                     cx.notify();
                 }));
             rows.push(column(row(&name, &description, clear.into_any_element(), cx)).into_any_element());
@@ -241,10 +241,10 @@ impl SettingsPage {
     }
 
     fn render_profiles(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let projects = store().read(|settings| settings.repos.clone());
-        self.look_up_profiles(&projects, false, cx);
-        let project = projects.first().map_or_else(|| Path::new("."), PathBuf::as_path);
-        let detail = match seen(project, cx).as_ref() {
+        let repos = store().read(|settings| settings.repos.clone());
+        self.look_up_profiles(&repos, false, cx);
+        let repo = repos.first().map_or_else(|| Path::new("."), PathBuf::as_path);
+        let detail = match seen(repo, cx).as_ref() {
             Some(profile) => match profile.github_status {
                 GithubStatus::SignedIn => h_flex()
                     .gap_2()
@@ -262,35 +262,35 @@ impl SettingsPage {
         };
         let mut rows = vec![column(row("GitHub status", "", detail, cx)).into_any_element()];
         rows.push(group("Git identity, by repo", cx));
-        for project in projects {
-            let detail = match seen(&project, cx).as_ref() {
+        for repo in repos {
+            let detail = match seen(&repo, cx).as_ref() {
                 Some(profile) => person(profile, profile.email.as_deref().unwrap_or("No email set"), cx),
                 None => muted("Reading…", cx).into_any_element(),
             };
             rows.push(
-                column(row(&path_name(&project), "From git config, as commits here are made", detail, cx))
+                column(row(&path_name(&repo), "From git config, as commits here are made", detail, cx))
                     .into_any_element(),
             );
         }
         rows
     }
 
-    /// Asks who the user is in each of `projects`, once, or again when
+    /// Asks who the user is in each of `repos`, once, or again when
     /// `refresh` (the GitHub account looked up again now, for the first);
     /// the answers come through the people the workspace follows.
-    pub(super) fn look_up_profiles(&mut self, projects: &[PathBuf], refresh: bool, cx: &mut Context<Self>) {
+    pub(super) fn look_up_profiles(&mut self, repos: &[PathBuf], refresh: bool, cx: &mut Context<Self>) {
         let fallback = [PathBuf::from(".")];
-        let projects = if projects.is_empty() { &fallback } else { projects };
-        for (index, project) in projects.iter().enumerate() {
-            if !refresh && !self.profiles_asked.insert(project.clone()) {
+        let repos = if repos.is_empty() { &fallback } else { repos };
+        for (index, repo) in repos.iter().enumerate() {
+            if !refresh && !self.profiles_asked.insert(repo.clone()) {
                 continue;
             }
             let refresh_account = refresh && index == 0;
-            if refresh_account && let Some(Profile { avatar: Avatar::Image(path), .. }) = seen(project, cx) {
+            if refresh_account && let Some(Profile { avatar: Avatar::Image(path), .. }) = seen(repo, cx) {
                 // The picture at the same path may change: it's read again.
                 gpui::ImageSource::from(path).remove_asset(cx);
             }
-            crate::ui::avatar::ask_operator(project, refresh_account, cx);
+            crate::ui::avatar::ask_operator(repo, refresh_account, cx);
         }
     }
 }
@@ -403,7 +403,7 @@ fn path_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
 }
 
-/// Who the user is in `project`, as resolved so far.
-fn seen(project: &Path, cx: &App) -> Option<Profile> {
-    cx.try_global::<crate::ui::avatar::People>()?.operators.get(project).cloned()
+/// Who the user is in `repo`, as resolved so far.
+fn seen(repo: &Path, cx: &App) -> Option<Profile> {
+    cx.try_global::<crate::ui::avatar::People>()?.operators.get(repo).cloned()
 }

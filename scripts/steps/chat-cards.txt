@@ -2,7 +2,7 @@
 # read where they stand from the tasks, live; a hover card on an id; no
 # Approve or Request changes; and a reply action sends its message as the user.
 # The operator's name comes from git, which the fixture's repo doesn't set.
-# setup: git -C "$PROJECT" config user.name "Alex Morgan" && git -C "$PROJECT" config user.email alex@example.com && printf 'fn main() { println!("changed"); }\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT" && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000d-1-0 "Where things stand" "" idle "$(cat "$ROOT/scripts/steps/chat-cards.md")"
+# setup: git -C "$REPO" config user.name "Alex Morgan" && git -C "$REPO" config user.email alex@example.com && printf 'fn main() { println!("changed"); }\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO" && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e0000000d-1-0 "Where things stand" "" idle "$(cat "$ROOT/scripts/steps/chat-cards.md")"
 # env: AR_TEST_THREAD=19e0000000d-1-0
 item Here's where the greeting work stands
 sh python3 scripts/mcp-call.py "Where things stand" task_create '{"title":"Check the greeting"}'

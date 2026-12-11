@@ -2,8 +2,8 @@
 # Enter opens the review, Escape returns to the list, and Ctrl+Shift+R jumps to the next
 # review waiting on you from anywhere. A review keeps what's being written in it when you
 # switch away and back.
-# Every review is of the fixture's own repo ($PROJECT): both chats work in it.
-# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && printf '\n// Demo entry point.\n' >> "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Say more"
+# Every review is of the fixture's own repo ($REPO): both chats work in it.
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && printf '\n// Demo entry point.\n' >> "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
 click 835 444
 type review the demo
 key Return

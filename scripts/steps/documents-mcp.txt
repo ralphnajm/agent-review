@@ -1,5 +1,5 @@
 # The agent creates, versions and archives a linked document through MCP.
-# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e00000027-1-0 "Document library" "" idle "Keep the implementation plan"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e00000027-1-0 "Document library" "" idle "Keep the implementation plan"
 # env: AR_TEST_THREAD=19e00000027-1-0
 item Keep the implementation plan
 sh python3 scripts/mcp-call.py "Document library" task_create '{"title":"Write the guide"}' AH-1

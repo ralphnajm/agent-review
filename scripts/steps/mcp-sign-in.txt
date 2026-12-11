@@ -17,14 +17,14 @@ key Tab
 type https://docs.example.com/mcp
 click Add
 entity mcp_server name=oauth-docs transport.type=remote
-within 30 sql SELECT json_extract(body, '$.capabilities.mcp_servers[0].status') FROM entities WHERE kind = 'project_offer' => needs_sign_in
+within 30 sql SELECT json_extract(body, '$.capabilities.mcp_servers[0].status') FROM entities WHERE kind = 'repo_offer' => needs_sign_in
 text oauth-docs · Needs sign-in
 shot needs
 click Sign in
 within 30 entity mcp_sign_in agent=claude status=done
-within 30 sql SELECT json_extract(body, '$.capabilities.mcp_servers[0].status') FROM entities WHERE kind = 'project_offer' => connected
+within 30 sql SELECT json_extract(body, '$.capabilities.mcp_servers[0].status') FROM entities WHERE kind = 'repo_offer' => connected
 text oauth-docs · Connected
 notext Sign in
 shot signed-in
 # Nothing of it is in the agent's own files.
-sh test ! -e "$HOME/.claude.json" && test ! -e "$PROJECT/.mcp.json"
+sh test ! -e "$HOME/.claude.json" && test ! -e "$REPO/.mcp.json"

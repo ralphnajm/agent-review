@@ -14,7 +14,7 @@ use crate::{Actor, Hub, Refused, sections};
 pub enum Change {
     /// The setting with this id, from the settings page.
     Setting(String),
-    /// Some part of the settings the app keeps for itself, such as the open projects.
+    /// Some part of the settings the app keeps for itself, such as the open repos.
     State,
 }
 
@@ -342,13 +342,13 @@ mod tests {
         assert!(matches!(store.set("about.version", "2".into()), Err(SetError::NotStored(_))));
         assert!(matches!(store.set("no.such", Value::Null), Err(SetError::Unknown(_))));
 
-        store.set("general.on_start", "default_project".into()).unwrap();
-        store.set("general.default_project", "/p".into()).unwrap();
+        store.set("general.on_start", "default_repo".into()).unwrap();
+        store.set("general.default_repo", "/p".into()).unwrap();
         let general = store.read(|settings| settings.general.clone());
-        assert_eq!((general.on_start, general.default_project), (OnStart::DefaultProject, Some("/p".into())));
+        assert_eq!((general.on_start, general.default_repo), (OnStart::DefaultRepo, Some("/p".into())));
         // Empty text clears an optional setting.
-        store.set("general.default_project", "  ".into()).unwrap();
-        assert_eq!(store.get("general.default_project"), Value::Null);
+        store.set("general.default_repo", "  ".into()).unwrap();
+        assert_eq!(store.get("general.default_repo"), Value::Null);
     }
 
     #[test]

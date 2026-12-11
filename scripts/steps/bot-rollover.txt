@@ -5,7 +5,7 @@
 # the fresh session. Nothing asks for a click: no Stopped notice, no Retry.
 # The stand-in reports just over 150,000 tokens after a message with `fills`, and
 # waits for the fixture to release the handoff so the message can be queued first.
-# env: AR_TEST_HANDOFF_GATE=$PROJECT/../xdg/finish-handoff
+# env: AR_TEST_HANDOFF_GATE=$REPO/../xdg/finish-handoff
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click Conversations
 text Start a chat

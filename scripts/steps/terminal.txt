@@ -11,7 +11,7 @@ item OK: hello
 key ctrl+grave
 text bash in demo
 textmatch .*\$
-sh for i in $(seq 50); do for p in $(pgrep -P "$AR_UI_PID" -x bash); do [ "$(readlink /proc/$p/cwd)" = "$PROJECT" ] && exit 0; done; sleep 0.1; done; exit 1
+sh for i in $(seq 50); do for p in $(pgrep -P "$AR_UI_PID" -x bash); do [ "$(readlink /proc/$p/cwd)" = "$REPO" ] && exit 0; done; sleep 0.1; done; exit 1
 type printf '\033[1;31mred\033[0m \033[32mgreen\033[0m \033[30;44mblue\033[0m \033[4;35munderlined\033[0m\n'; ls --color=always -F
 key Return
 text red green blue underlined

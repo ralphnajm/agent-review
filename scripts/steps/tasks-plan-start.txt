@@ -14,7 +14,7 @@ click Message Claude Code
 type hello hubie
 key Return
 within 15 item OK: hello hubie
-sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Fix the typo\", \"purpose\": \"whichsetup\", \"repo\": \"$PROJECT\", \"agent\": \"claude\", \"plan\": \"1. Fix the typo in the README's first line\"}" "Made"
+sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Fix the typo\", \"purpose\": \"whichsetup\", \"repo\": \"$REPO\", \"agent\": \"claude\", \"plan\": \"1. Fix the typo in the README's first line\"}" "Made"
 entity task_plan task=t1 versions.0.state=approved
 sql SELECT json_extract(body, '$.author.id') FROM entities WHERE kind = 'doc_version' AND id = 'DOC-1.0000000001' => hubie
 # The plan is a document in the Plans folder, linked to its ticket as the Implementation plan.
@@ -25,7 +25,7 @@ sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t1", "status":
 within 20 item Model: opusplan; mode: auto; agents: Explore on haiku.
 within 10 sql SELECT count(*) FROM sequences WHERE owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Fix the typo') AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') LIKE '%## Approved plan%1. Fix the typo in the README''s first line%without planning again%' => 1
 # Without a plan, its worker plans first, and its plan is the ticket's, proposed.
-sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Fix the other typo\", \"purpose\": \"planfirst\", \"repo\": \"$PROJECT\", \"agent\": \"claude\"}" "Made"
+sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Fix the other typo\", \"purpose\": \"planfirst\", \"repo\": \"$REPO\", \"agent\": \"claude\"}" "Made"
 sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t2", "status": "in_development"}'
 within 20 entity task_plan task=t2 versions.0.state=proposed
 sql SELECT json_extract(body, '$.author.type') FROM entities WHERE kind = 'doc_version' AND id = 'DOC-2.0000000001' => agent
@@ -41,7 +41,7 @@ sh R=$(python3 -c 'import os, sqlite3, json; print(json.loads(sqlite3.connect(os
 entity task_plan task=t2 versions.0.state=approved versions.0.decided.by.type=bot versions.0.decided.by.id=hubie
 within 20 item Going ahead with the plan.
 # A worker for the operator asks them: approving its plan card approves the version.
-sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Fix a third typo\", \"purpose\": \"planfirst\", \"repo\": \"$PROJECT\", \"assignee\": \"operator\", \"agent\": \"claude\"}" "Made"
+sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Fix a third typo\", \"purpose\": \"planfirst\", \"repo\": \"$REPO\", \"assignee\": \"operator\", \"agent\": \"claude\"}" "Made"
 sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t3", "status": "in_development"}'
 within 20 entity task_plan task=t3 versions.0.state=proposed
 click Tasks

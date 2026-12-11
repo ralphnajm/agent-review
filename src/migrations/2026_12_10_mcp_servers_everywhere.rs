@@ -178,7 +178,7 @@ mod tests {
             tx.put(&McpSignIn {
                 agent: AgentKind::Codex,
                 server: self.0.into(),
-                project: "/work/a".into(),
+                repo: "/work/a".into(),
                 status: SignInStatus::Done,
                 at: 1,
             });
@@ -281,8 +281,7 @@ mod tests {
             server("mail-bot", "mail", &bot, 2),
         ];
         hub.apply(&Actor::App, &BeforeEverywhere(rows)).unwrap();
-        let sign_in =
-            McpAction::SignIn { agent: AgentKind::Codex, server: "mail-bot".into(), project: "/work/a".into() };
+        let sign_in = McpAction::SignIn { agent: AgentKind::Codex, server: "mail-bot".into(), repo: "/work/a".into() };
         hub.apply(&Actor::Operator, &sign_in).unwrap();
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute("UPDATE entities SET updated_at = 100 WHERE kind = 'mcp_server' AND id = 'mail-bot'", []).unwrap();

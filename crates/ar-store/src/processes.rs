@@ -644,7 +644,7 @@ mod tests {
                 "id": id, "agent": "claude", "title": "Serve", "created": 1, "updated": 1
             }))
             .unwrap();
-            hub.apply(&Actor::App, &ThreadAction::Create { project: "/p".into(), meta }).unwrap();
+            hub.apply(&Actor::App, &ThreadAction::Create { repo: "/p".into(), meta }).unwrap();
         }
         let running = start(&hub, &Actor::Operator, "a").unwrap();
         hub.apply(&connector(), &ProcessAction::Started { id: running.clone(), run: 1, pid: 42 }).unwrap();
@@ -658,7 +658,7 @@ mod tests {
         // One the connector hadn't started yet ends at once.
         assert_eq!(process(&hub, &not_started).status, Status::Exited);
         assert_eq!(process(&hub, &other).status, Status::Starting);
-        let delete = ThreadAction::Delete { project: "/p".into(), id: "b".into(), worktree: None };
+        let delete = ThreadAction::Delete { repo: "/p".into(), id: "b".into(), worktree: None };
         hub.apply(&Actor::App, &delete).unwrap();
         assert_eq!(process(&hub, &other).stopped, Some(Stopped::ThreadDeleted));
     }

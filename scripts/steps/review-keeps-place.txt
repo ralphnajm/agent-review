@@ -1,7 +1,7 @@
 # A review that updates while it's read moves nothing: the Overview holds its
 # place when what's above it grows, and Files stays at the file being read
 # through comments and through a new commit that changes another file.
-# setup: seq 70 | sed 's/^/Demo line /' > "$PROJECT/README.md" && seq 70 | sed 's/^/Code line /' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Lengthen the demo"
+# setup: seq 70 | sed 's/^/Demo line /' > "$REPO/README.md" && seq 70 | sed 's/^/Code line /' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO" "Lengthen the demo"
 click 835 444
 type review the demo
 key Return
@@ -63,8 +63,8 @@ shot commented
 changed 255 160 90 22
 settled
 mark
-sh printf 'A line above.\n' >> "$PROJECT/README.md"
-sh scripts/commit-work.sh "$PROJECT" "Add a line above"
+sh printf 'A line above.\n' >> "$REPO/README.md"
+sh scripts/commit-work.sh "$REPO" "Add a line above"
 sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the lines","summary":"A line more."}' "Review CR-1 on AH-1 is updated"
 log Kept the review's place at src/main.rs
 text Collapse src/main.rs

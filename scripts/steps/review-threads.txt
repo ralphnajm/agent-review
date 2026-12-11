@@ -4,7 +4,7 @@
 # (a resolved thread offers only Reply), the comment on lines that changed
 # shows as outdated and the agent resolves it without a reply. On approval,
 # the agent squash-merges the branch and the ticket is done.
-# setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Greet by name"
+# setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO" "Greet by name"
 click 835 444
 type review the demo
 key Return
@@ -51,8 +51,8 @@ shot changes-requested
 # The agent replies in the thread on line 7, changes line 3 and asks again:
 # the same review, updated, and the user's turn again.
 sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","thread":1,"text":"Kept hello: it matches the README."}' "Said in thread 1 of review CR-1"
-sh printf 'fn main() {\n    println!("demo, changed");\n    greet(&signed_in());\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs"
-sh scripts/commit-work.sh "$PROJECT" "Greet the signed-in user"
+sh printf 'fn main() {\n    println!("demo, changed");\n    greet(&signed_in());\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$REPO/src/main.rs"
+sh scripts/commit-work.sh "$REPO" "Greet the signed-in user"
 sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the greeting","summary":"Greets the signed-in user now."}' "Review CR-1 on AH-1 is updated"
 sql SELECT count(*) FROM entities WHERE kind = 'review' => 1
 entity task id=t1 status=in_review
@@ -111,8 +111,8 @@ within 30 entity task id=t1 status=done
 entity review id=r1 status=closed request.answer.verdict.type=approved
 sql SELECT count(*) FROM entities WHERE kind = 'review' => 1
 sql SELECT json_extract(body, '$.request.merged.subject') FROM entities WHERE kind = 'review' AND id = 'r1' => Merge the work of work
-sh test "$(git -C "$PROJECT" rev-list --count main)" = 2
-sh test -z "$(git -C "$PROJECT" rev-list --merges main)"
+sh test "$(git -C "$REPO" rev-list --count main)" = 2
+sh test -z "$(git -C "$REPO" rev-list --merges main)"
 # On the ticket, its row says it was merged, its work having landed.
 text Merged
 shot approved

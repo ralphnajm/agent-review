@@ -22,7 +22,7 @@ const OLD_APP_DIR: &str = "agent-review";
 /// What a review is kept under: a commit's id, or this for the uncommitted changes.
 pub const WORKTREE_KEY: &str = "worktree";
 
-/// The review of what `key` names in the project at `path`; `None` if there is none yet.
+/// The review of what `key` names in the repo at `path`; `None` if there is none yet.
 pub fn find_review(path: &Path, key: &str) -> Option<ReviewState> {
     read_json(&review_file(path, key))
 }
@@ -35,7 +35,7 @@ pub fn save_review(path: &Path, key: &str, review: &ReviewState) -> std::io::Res
     write_json(&review_file(path, key), review)
 }
 
-/// The commits of the project at `path` whose every file the user marked reviewed.
+/// The commits of the repo at `path` whose every file the user marked reviewed.
 pub fn load_checked(path: &Path) -> BTreeSet<String> {
     read_json(&reviews_dir(path).join("checked.json")).unwrap_or_default()
 }
@@ -79,12 +79,12 @@ pub fn bots_trash_dir() -> PathBuf {
     data_dir().join("trash").join("bots")
 }
 
-/// Where the tool calls each project always allows are kept.
+/// Where the tool calls each repo always allows are kept.
 pub fn policies_dir() -> PathBuf {
     data_dir().join("policies")
 }
 
-/// Where the tasks are kept: one store for every project.
+/// Where the tasks are kept: one store for every repo.
 pub fn tasks_dir() -> PathBuf {
     data_dir().join("tasks")
 }
@@ -104,16 +104,16 @@ pub fn hub_file() -> PathBuf {
     data_dir().join("hub.db")
 }
 
-/// Where the operator's chats with no repo are kept: the project they're
+/// Where the operator's chats with no repo are kept: the repo they're
 /// stored under, a plain folder outside any repository, with a folder of
 /// its own for each chat to work in ([`no_repo_folder`]).
 pub fn no_repo_dir() -> PathBuf {
     data_dir().join("no-repo")
 }
 
-/// Whether `project` is where the chats with no repo are kept.
-pub fn is_no_repo(project: &Path) -> bool {
-    project == no_repo_dir()
+/// Whether `repo` is where the chats with no repo are kept.
+pub fn is_no_repo(repo: &Path) -> bool {
+    repo == no_repo_dir()
 }
 
 /// The folder the chat `id`, which has no repo, works in.
@@ -121,7 +121,7 @@ pub fn no_repo_folder(id: &str) -> PathBuf {
     no_repo_dir().join(id)
 }
 
-/// Where the projects' threads are kept.
+/// Where the repos' threads are kept.
 pub fn threads_dir() -> PathBuf {
     data_dir().join("threads")
 }
@@ -275,24 +275,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recent_projects_are_ordered_and_deduplicated() {
+    fn recent_repos_are_ordered_and_deduplicated() {
         let mut settings = Settings::default();
-        settings.touch_project(Path::new("/a"), 1);
-        settings.touch_project(Path::new("/b"), 2);
-        settings.touch_project(Path::new("/a"), 3);
+        settings.touch_repo(Path::new("/a"), 1);
+        settings.touch_repo(Path::new("/b"), 2);
+        settings.touch_repo(Path::new("/a"), 3);
         let paths: Vec<_> = settings.recent.iter().map(|p| p.path.clone()).collect();
         assert_eq!(paths, [PathBuf::from("/a"), PathBuf::from("/b")]);
-        settings.forget_project(Path::new("/a"));
-        assert_eq!(settings.last_project, None);
+        settings.forget_repo(Path::new("/a"));
+        assert_eq!(settings.last_repo, None);
         assert_eq!(settings.recent.len(), 1);
     }
 
     #[test]
-    fn projects_are_added_once_in_order() {
+    fn repos_are_added_once_in_order() {
         let mut settings = Settings::default();
-        assert!(settings.add_project(PathBuf::from("/b")));
-        assert!(settings.add_project(PathBuf::from("/a")));
-        assert!(!settings.add_project(PathBuf::from("/b")));
+        assert!(settings.add_repo(PathBuf::from("/b")));
+        assert!(settings.add_repo(PathBuf::from("/a")));
+        assert!(!settings.add_repo(PathBuf::from("/b")));
         assert_eq!(settings.repos, [PathBuf::from("/b"), PathBuf::from("/a")]);
     }
 

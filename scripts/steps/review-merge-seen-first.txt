@@ -1,7 +1,7 @@
 # Agent Hub can see an approved review's work on its base branch before the agent
 # says it merged it, and close the review as merged itself. The agent's word then
 # comes after: it hears the merge went through, not that the review is already merged.
-# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Say more" late-work
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more" late-work
 click 835 444
 type review the demo
 key Return

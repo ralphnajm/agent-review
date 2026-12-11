@@ -42,7 +42,7 @@ pub struct Task {
     pub id: TaskId,
     pub title: String,
     pub purpose: String,              // markdown: what to do and why, the done criteria
-    pub project: Option<PathBuf>,     // None for a bot's cross-repo task
+    pub repo: Option<PathBuf>,     // None for a bot's cross-repo task
     pub kind: TaskKind,
     pub assignee: Assignee,
     pub status: Status,
@@ -74,7 +74,7 @@ pub enum Status { Backlog, ToDo, InProgress, InReview, Blocked, Done, Cancelled 
 
 pub enum Priority { Urgent, High, #[default] Normal, Low }
 
-pub struct ThreadRef { pub project: PathBuf, pub id: String }
+pub struct ThreadRef { pub repo: PathBuf, pub id: String }
 
 pub struct TaskThreads {
     pub executing: Option<ThreadRef>, // the one thread whose state drives the task
@@ -133,7 +133,7 @@ Following `ThreadStore`, through `ar_store::durable`:
 
 - Appending never rewrites; a cut-off last line is skipped; a grown log is compacted when read.
 - Tasks are one store for the whole app, not per repo, because bots plan across repos and
-  the board filters by repo. `project` is a path, like thread storage keys.
+  the board filters by repo. `repo` is a path, like thread storage keys.
 - **One writer**: the app process. A second app instance takes `tasks/.lock` failing and opens
   tasks read-only (the board says so).
 - All tasks load into memory at start (thousands are fine); queries run on the index.
@@ -234,7 +234,7 @@ tools of its role (`--role agent|bot` added to `server_command`).
 
 | Tool | Does | Agent threads | Bot threads |
 |---|---|---|---|
-| `task_create` | title, purpose, `project`, assignee, priority, parent, blocked_by, review, ready, start_when_unblocked | subtasks of its own task (parent forced), or backlog tasks for triage; assignee operator or agent; can't start them | any task in its repos |
+| `task_create` | title, purpose, `repo`, assignee, priority, parent, blocked_by, review, ready, start_when_unblocked | subtasks of its own task (parent forced), or backlog tasks for triage; assignee operator or agent; can't start them | any task in its repos |
 | `task_update` | any field, status, with an optional comment | its own task and the subtasks it made | tasks it created or is assigned |
 | `task_assign` | operator, a bot, or an agent with model and effort | no | yes |
 | `task_attach` | attach a thread (or make it the executing one); detach | its own thread to a task | yes |

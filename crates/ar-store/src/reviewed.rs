@@ -1,9 +1,9 @@
-//! Which versions of a project's files the operator reviewed.
+//! Which versions of a repo's files the operator reviewed.
 //!
-//! A mark is keyed by the project, the file's path and the git blob id of
+//! A mark is keyed by the repo, the file's path and the git blob id of
 //! the version reviewed (`ar_repo::hash::git_blob`), so the same version
 //! shows as reviewed wherever it turns up again: in a later review, in
-//! another worktree of the project. Marks are kept for good, with who made
+//! another worktree of the repo. Marks are kept for good, with who made
 //! them, when and in which review; unmarking adds a mark that says so.
 //!
 //! The marks and the review drafts live in the data layer (`ar_tasks::reviews`);
@@ -12,7 +12,7 @@
 //!
 //! ```text
 //! reviewed/
-//!   <project>.jsonl     { version }, then one mark a line, the latest for a version wins
+//!   <repo>.jsonl     { version }, then one mark a line, the latest for a version wins
 //!   drafts/t<id>.json   { version, draft }: a review's unsent comments
 //!   blobs/<id>          the contents of each version reviewed or asked to be reviewed,
 //!                       to show what changed since
@@ -28,7 +28,7 @@ use ar_repo::hash;
 
 use crate::durable::{self, Migration};
 
-/// The current version of a project's marks.
+/// The current version of a repo's marks.
 const VERSION: u64 = 1;
 /// Migrations of a mark's line from older versions (see [`durable::read_versioned`]);
 /// version 0 never existed, so the first is the identity.
@@ -41,7 +41,7 @@ fn identity(value: Value) -> Value {
 /// The operator's mark on one version of a file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mark {
-    /// The file's path in the project.
+    /// The file's path in the repo.
     pub path: String,
     /// The git blob id of the version marked, or "deleted" for a file deletion.
     pub blob: String,
@@ -57,7 +57,7 @@ pub struct Mark {
     pub review: Option<String>,
 }
 
-/// One line of a project's marks.
+/// One line of a repo's marks.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Line {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -66,7 +66,7 @@ struct Line {
     mark: Option<Mark>,
 }
 
-/// A project's marks, as they stand.
+/// A repo's marks, as they stand.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Marks {
     /// Every mark, oldest first.
@@ -126,9 +126,9 @@ struct ReviewDraft {
     draft: Value,
 }
 
-/// The key a project's marks are kept under: its path, hashed.
-pub fn project_key(project: &Path) -> String {
-    hash::hex(project.as_os_str().as_encoded_bytes())
+/// The key a repo's marks are kept under: its path, hashed.
+pub fn repo_key(repo: &Path) -> String {
+    hash::hex(repo.as_os_str().as_encoded_bytes())
 }
 
 /// The reviewed folder: the versions' contents, and the files marks and
@@ -147,17 +147,17 @@ impl ReviewedStore {
         &self.dir
     }
 
-    /// Every project's marks as their files keep them, by [`project_key`],
+    /// Every repo's marks as their files keep them, by [`repo_key`],
     /// oldest first; refused when one is from a newer version.
     pub fn legacy_marks(&self) -> std::io::Result<Vec<(String, Vec<Mark>)>> {
-        let mut projects = Vec::new();
+        let mut repos = Vec::new();
         for entry in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
             let path = entry.path();
             let Some(key) = path.file_name().and_then(|name| name.to_str()?.strip_suffix(".jsonl")) else { continue };
-            projects.push((key.to_owned(), read_marks(&path)?));
+            repos.push((key.to_owned(), read_marks(&path)?));
         }
-        projects.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(projects)
+        repos.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(repos)
     }
 
     /// Every review's unsent comments as their files keep them, by review
@@ -272,7 +272,7 @@ mod tests {
     fn the_old_files_read_skipping_cut_off_lines_and_refuse_newer_ones() {
         let dir = tempfile::tempdir().unwrap();
         let store = ReviewedStore::new(dir.path().to_path_buf());
-        let key = project_key(Path::new("/p"));
+        let key = repo_key(Path::new("/p"));
         let line = serde_json::to_string(&Line { version: None, mark: Some(mark("a.rs", "b1", true, 1)) }).unwrap();
         std::fs::write(
             dir.path().join(format!("{key}.jsonl")),

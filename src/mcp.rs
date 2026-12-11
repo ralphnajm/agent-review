@@ -252,16 +252,16 @@ fn after_load(cx: &mut App) {
     scan(data::settings().read(|settings| settings.repos.clone()), cx);
 }
 
-/// The servers in the agents' own files: the user's, and those of `projects`.
-fn read_own(projects: &[PathBuf]) -> Vec<Own> {
+/// The servers in the agents' own files: the user's, and those of `repos`.
+fn read_own(repos: &[PathBuf]) -> Vec<Own> {
     let Some(home) = std::env::home_dir() else { return Vec::new() };
     let mut own = Vec::new();
     for agent in AgentKind::ALL {
         let Some(adapter) = agents::adapter(agent) else { continue };
-        let places = std::iter::once(None).chain(projects.iter().map(Some));
-        for project in places {
-            for found in adapter.own_mcp_servers(project.map(PathBuf::as_path), &home) {
-                own.push(Own { agent, project: project.cloned(), found });
+        let places = std::iter::once(None).chain(repos.iter().map(Some));
+        for repo in places {
+            for found in adapter.own_mcp_servers(repo.map(PathBuf::as_path), &home) {
+                own.push(Own { agent, repo: repo.cloned(), found });
             }
         }
     }
@@ -270,15 +270,15 @@ fn read_own(projects: &[PathBuf]) -> Vec<Own> {
 
 /// Copies the agents' files that can hold servers into today's backup
 /// folder, under `mcp` with each file's whole path.
-fn back_up(projects: &[PathBuf]) {
+fn back_up(repos: &[PathBuf]) {
     let Some(home) = std::env::home_dir() else { return };
     let data_dir = settings::data_dir();
     let mut files = Vec::new();
     for agent in AgentKind::ALL {
         let Some(adapter) = agents::adapter(agent) else { continue };
         files.extend(adapter.mcp_config_files(None, &home));
-        for project in projects {
-            files.extend(adapter.mcp_config_files(Some(project), &home));
+        for repo in repos {
+            files.extend(adapter.mcp_config_files(Some(repo), &home));
         }
     }
     files.sort();
@@ -306,13 +306,13 @@ pub struct Candidate {
 }
 
 /// Looks, off the UI thread, for what an import from the agents' own files
-/// (the user's, and those of `projects`) can bring in: each server once.
-pub fn candidates(projects: Vec<PathBuf>, cx: &mut App) -> Task<Vec<Candidate>> {
+/// (the user's, and those of `repos`) can bring in: each server once.
+pub fn candidates(repos: Vec<PathBuf>, cx: &mut App) -> Task<Vec<Candidate>> {
     let hub = data::hub(cx);
     cx.background_spawn(async move {
         let existing = servers(&hub);
         let mut keys = std::collections::BTreeSet::new();
-        read_own(&projects)
+        read_own(&repos)
             .into_iter()
             .filter(|own| keys.insert(own.key()))
             .filter(|own| !store::reserved(&own.found.name))
@@ -322,11 +322,11 @@ pub fn candidates(projects: Vec<PathBuf>, cx: &mut App) -> Task<Vec<Candidate>> 
 }
 
 /// Brings `chosen` into the app's list, with their values, after copying the
-/// agents' files (the user's and those of `projects`) aside. The others of
+/// agents' files (the user's and those of `repos`) aside. The others of
 /// `shown` aren't offered again.
-pub fn import_chosen(chosen: &[Own], shown: &[Own], projects: &[PathBuf], cx: &mut App) {
+pub fn import_chosen(chosen: &[Own], shown: &[Own], repos: &[PathBuf], cx: &mut App) {
     if !chosen.is_empty() {
-        back_up(projects);
+        back_up(repos);
     }
     let hub = data::hub(cx);
     import(chosen, shown.iter().map(Own::key).collect(), &hub, cx);
@@ -373,26 +373,26 @@ fn import(own: &[Own], dealt_with: Vec<String>, hub: &Hub, cx: &mut App) {
 }
 
 /// Looks, off the UI thread, for servers in the agents' own files (the
-/// user's and those of `projects`) that the app hasn't dealt with.
-pub fn scan(projects: Vec<PathBuf>, cx: &mut App) {
+/// user's and those of `repos`) that the app hasn't dealt with.
+pub fn scan(repos: Vec<PathBuf>, cx: &mut App) {
     let hub = data::hub(cx);
     cx.spawn(async move |cx| {
         let found = cx
             .background_spawn(async move {
                 let seen = hub.read(store::seen).unwrap_or_default();
-                let mut own = read_own(&projects);
+                let mut own = read_own(&repos);
                 own.retain(|own| !seen.contains(&own.key()));
                 let mut keys = std::collections::BTreeSet::new();
                 own.retain(|own| keys.insert(own.key()));
-                (projects, own)
+                (repos, own)
             })
             .await;
         cx.update(|cx| {
-            let (projects, own) = found;
+            let (repos, own) = found;
             let fresh = {
                 let mut state = state();
                 // What was looked at is as found now; the rest stays.
-                let looked = |found: &Own| found.project.as_ref().is_none_or(|project| projects.contains(project));
+                let looked = |found: &Own| found.repo.as_ref().is_none_or(|repo| repos.contains(repo));
                 let before = state.found.clone();
                 state.found.retain(|found| !looked(found));
                 state.found.extend(own);
@@ -409,8 +409,8 @@ pub fn scan(projects: Vec<PathBuf>, cx: &mut App) {
 /// Brings the found server with `key` into the app's list.
 pub fn import_found(key: &str, cx: &mut App) {
     let own: Vec<Own> = state().found.iter().filter(|found| found.key() == key).cloned().collect();
-    let projects = data::settings().read(|settings| settings.repos.clone());
-    import_chosen(&own, &own, &projects, cx);
+    let repos = data::settings().read(|settings| settings.repos.clone());
+    import_chosen(&own, &own, &repos, cx);
 }
 
 /// Leaves the found server with `key` where it is, for good.

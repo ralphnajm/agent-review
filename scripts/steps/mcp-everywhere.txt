@@ -32,7 +32,7 @@ sh test "$(stat -c %a "$XDG/data/agent-hub/mcp-secrets.json")" = 600
 sh ! grep -a -q s3cret-value "$HUB"
 # A short session of the agent says how it's doing, without the account's connector.
 within 30 text docs · Connected
-sql SELECT count(*) FROM entities WHERE kind = 'project_offer' AND instr(body, '"name":"claude.ai Demo"') > 0 => 0
+sql SELECT count(*) FROM entities WHERE kind = 'repo_offer' AND instr(body, '"name":"claude.ai Demo"') > 0 => 0
 shot added
 # The repo's settings have no MCP servers of their own.
 click Repos settings
@@ -71,8 +71,8 @@ sh ! grep -r -q s3cret-value "$XDG_RUNTIME_DIR/agent-hub"
 sh test "$(stat -c %a "$XDG_RUNTIME_DIR"/agent-hub/mcp/claude-*.json | sort -u)" = 600
 nolog s3cret-value
 # The agent's own files and the repo are as they were.
-sh test ! -e "$HOME/.claude.json" && test ! -e "$HOME/.claude" && test ! -e "$PROJECT/.mcp.json" && test ! -e "$PROJECT/.claude"
-sh test -z "$(git -C "$PROJECT" status --porcelain)"
+sh test ! -e "$HOME/.claude.json" && test ! -e "$HOME/.claude" && test ! -e "$REPO/.mcp.json" && test ! -e "$REPO/.claude"
+sh test -z "$(git -C "$REPO" status --porcelain)"
 # Turned off in Settings, a new chat's session hasn't it.
 click Demo · Settings
 text Search settings

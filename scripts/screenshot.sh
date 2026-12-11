@@ -30,7 +30,7 @@
 #
 #   AR_TEST_MESSAGE=text   a new thread's message starts as text (debug builds)
 #   AR_TEST_CHIPS=1        ... with its @path words as chips
-#   AR_TEST_THREAD=id      the project's thread id opens (debug builds)
+#   AR_TEST_THREAD=id      the repo's thread id opens (debug builds)
 #   AR_TEST_DRAFT=text     the open thread's message box has text in it, saved as its draft (debug builds)
 #   AR_TEST_FILE=path      the open thread shows path in the conversation's place (debug builds)
 #   AR_TEST_BUSY=1         ... with a turn running, as the file view's pill tells

@@ -25,5 +25,5 @@ within 10 entity process id=p1 status=exited
 sql SELECT json_extract(body, '$.stopped.by') FROM entities WHERE kind = 'process' => asked
 text Stopped
 text Restart web
-sh for p in $(pgrep -f "http[.]server 0"); do [ "$(readlink /proc/$p/cwd)" != "$PROJECT" ] || exit 1; done    # the server is gone
+sh for p in $(pgrep -f "http[.]server 0"); do [ "$(readlink /proc/$p/cwd)" != "$REPO" ] || exit 1; done    # the server is gone
 shot stopped

@@ -1,5 +1,5 @@
 # Both files fit in the viewport. The file-list highlight follows clicks and J/K.
-# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && printf '\n// Demo entry point.\n' >> "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && printf '\n// Demo entry point.\n' >> "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
 # env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1,src/main.rs
 # The filter is visible while the diff is still loading. Wait for both expanded files.
 click Files

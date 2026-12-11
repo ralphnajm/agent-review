@@ -1,7 +1,7 @@
 //! Which tool calls run without asking: the rules the user made with
-//! "Always allow", per project (kept by `ar_store::policy`).
+//! "Always allow", per repo (kept by `ar_store::policy`).
 //!
-//! A session gets the project's [`ToolPolicy`] when it starts, and answers
+//! A session gets the repo's [`ToolPolicy`] when it starts, and answers
 //! the agent's permission requests a rule covers itself, so the user isn't
 //! asked again. The policy is shared: a rule added while the session runs
 //! applies to its next request.

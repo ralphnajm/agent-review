@@ -1,6 +1,6 @@
 # Viewed carries through a review's updates until the marked content changes.
-# setup: mkdir -p "$PROJECT/tests/payment_requests/integration" && printf 'assert original_version\n' > "$PROJECT/tests/payment_requests/integration/test_payment_requests_with_a_very_long_filename.py" && git -C "$PROJECT" add tests && git -C "$PROJECT" commit -qm "Add payment test"
-# setup: printf '\nKeep this version.\n' >> "$PROJECT/README.md" && printf 'assert first_version\n' > "$PROJECT/tests/payment_requests/integration/test_payment_requests_with_a_very_long_filename.py" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Change the payment test"
+# setup: mkdir -p "$REPO/tests/payment_requests/integration" && printf 'assert original_version\n' > "$REPO/tests/payment_requests/integration/test_payment_requests_with_a_very_long_filename.py" && git -C "$REPO" add tests && git -C "$REPO" commit -qm "Add payment test"
+# setup: printf '\nKeep this version.\n' >> "$REPO/README.md" && printf 'assert first_version\n' > "$REPO/tests/payment_requests/integration/test_payment_requests_with_a_very_long_filename.py" && "$ROOT/scripts/commit-work.sh" "$REPO" "Change the payment test"
 click 835 444
 type review the demo
 key Return
@@ -38,9 +38,9 @@ entity review id=r1 request.waiting_on=author status=open
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review CR-1: changes requested%Please update the payment test.%' => 1
 # Requesting changes sends the ticket back to development.
 entity task id=t1 status=in_development
-sh printf 'assert second_version\n' > "$PROJECT/tests/payment_requests/integration/test_payment_requests_with_a_very_long_filename.py"
-sh printf '\n// New in the update.\n' >> "$PROJECT/src/main.rs"
-sh scripts/commit-work.sh "$PROJECT" "Update the payment test"
+sh printf 'assert second_version\n' > "$REPO/tests/payment_requests/integration/test_payment_requests_with_a_very_long_filename.py"
+sh printf '\n// New in the update.\n' >> "$REPO/src/main.rs"
+sh scripts/commit-work.sh "$REPO" "Update the payment test"
 sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Updated the payment test"}' "Review CR-1 on AH-1 is updated"
 sql SELECT count(*) FROM entities WHERE kind = 'review' => 1
 entity task id=t1 status=in_review

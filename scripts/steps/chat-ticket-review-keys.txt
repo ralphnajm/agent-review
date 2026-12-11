@@ -1,7 +1,7 @@
 # Ticket and review keys link in chat: AH-1 opens its ticket and CR-1 its
 # review. Another tracker's key (WW-9512) and a review there isn't (CR-9999)
 # stay plain. Tools take the keys too.
-# setup: printf 'fn main() { println!("changed"); }\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
+# setup: printf 'fn main() { println!("changed"); }\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
 click 835 444
 type hello there
 key Return

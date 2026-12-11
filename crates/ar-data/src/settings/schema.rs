@@ -338,11 +338,11 @@ fn build() -> Vec<Def> {
             "general.on_start",
             General,
             "On start, open",
-            Kind::Choice(vec![choice("last_project", "The last repo"), choice("default_project", "The default repo")]),
+            Kind::Choice(vec![choice("last_repo", "The last repo"), choice("default_repo", "The default repo")]),
         )
         .describe("Which repo opens when the app starts")
         .group("Startup and notifications"),
-        Def::new("general.default_project", General, "Default repo", Kind::Pick(Source::Repos))
+        Def::new("general.default_repo", General, "Default repo", Kind::Pick(Source::Repos))
             .describe("The repo opened on start; the first one when unset")
             .group("Startup and notifications"),
         Def::new("general.desktop_notifications", General, "Desktop notifications", Kind::Toggle)

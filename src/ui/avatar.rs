@@ -16,7 +16,7 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_profiles::{Avatar, Profile};
 use ar_tasks::Actor;
 
-/// Who the operator is in each project and who made each commit, as the
+/// Who the operator is in each repo and who made each commit, as the
 /// profile connector resolved them (`ar_profiles::data`); kept by the
 /// workspace from its live queries.
 #[derive(Default)]
@@ -28,10 +28,10 @@ pub struct People {
 
 impl Global for People {}
 
-/// The operator in `project`, or in any project when it isn't known there yet.
-pub fn operator(project: Option<&Path>, cx: &App) -> Option<Profile> {
+/// The operator in `repo`, or in any repo when it isn't known there yet.
+pub fn operator(repo: Option<&Path>, cx: &App) -> Option<Profile> {
     let people = cx.try_global::<People>()?;
-    project.and_then(|project| people.operators.get(project)).or_else(|| people.operators.values().next()).cloned()
+    repo.and_then(|repo| people.operators.get(repo)).or_else(|| people.operators.values().next()).cloned()
 }
 
 /// Who made commit `sha`, once resolved.
@@ -39,12 +39,12 @@ pub fn author(sha: &str, cx: &App) -> Option<Profile> {
     cx.try_global::<People>()?.authors.get(sha).cloned()
 }
 
-/// Asks the profile connector who the operator is in `project` (again now, when `refresh`).
-pub fn ask_operator(project: &Path, refresh: bool, cx: &mut App) {
+/// Asks the profile connector who the operator is in `repo` (again now, when `refresh`).
+pub fn ask_operator(repo: &Path, refresh: bool, cx: &mut App) {
     let ask = ar_profiles::data::Ask::Operator { refresh };
     crate::data::apply(
         ar_data::Actor::App,
-        ar_profiles::data::ProfileAction::Ask { project: project.to_path_buf(), ask },
+        ar_profiles::data::ProfileAction::Ask { repo: repo.to_path_buf(), ask },
         cx,
     );
 }
@@ -105,10 +105,10 @@ pub fn avatar(profile: Option<&Profile>, size: IconSize, cx: &App) -> AnyElement
 
 /// Who did something, as a mark at `size`: the operator's face, or the
 /// icon of an agent, a bot or the app.
-pub fn actor_mark(actor: &Actor, project: Option<&Path>, size: IconSize, cx: &App) -> AnyElement {
+pub fn actor_mark(actor: &Actor, repo: Option<&Path>, size: IconSize, cx: &App) -> AnyElement {
     let theme = cx.theme();
     match actor {
-        Actor::Operator => avatar(operator(project, cx).as_ref(), size, cx),
+        Actor::Operator => avatar(operator(repo, cx).as_ref(), size, cx),
         Actor::Agent { .. } => icon(IconName::Sparkles, size).text_color(theme.muted_foreground).into_any_element(),
         Actor::Bot { .. } => icon(IconName::Bot, size).text_color(theme.muted_foreground).into_any_element(),
         Actor::App => icon(IconName::CircleDot, size).text_color(theme.muted_foreground).into_any_element(),

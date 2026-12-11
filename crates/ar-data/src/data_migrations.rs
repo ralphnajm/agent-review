@@ -61,6 +61,109 @@ impl Run<'_> {
     }
 }
 
+/// An entity read by its stored key, without interpreting the old domain shape.
+#[derive(Debug)]
+pub struct EntityRow {
+    pub id: String,
+    pub body: serde_json::Value,
+}
+
+impl EntityRow {
+    /// Reads the rows of `kind` matching SQL over `id` and `body`.
+    pub fn matching(
+        read: &Reader<'_>,
+        kind: &str,
+        condition: &str,
+        values: &[&dyn crate::ToSql],
+    ) -> Result<Vec<Self>, Error> {
+        let sql = format!("SELECT id, body FROM entities WHERE kind = ?1 AND ({condition}) ORDER BY id");
+        let mut statement = read.conn.prepare(&sql)?;
+        let params = std::iter::once(&kind as &dyn crate::ToSql).chain(values.iter().copied());
+        let rows = statement.query_map(rusqlite::params_from_iter(params), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (id, body) = row?;
+            let body = serde_json::from_str(&body).map_err(|err| Error::Corrupt(format!("{kind} {id}: {err}")))?;
+            Ok(Self { id, body })
+        })
+        .collect()
+    }
+
+    /// Writes the row through the action, keeping the stored key.
+    pub fn put(&self, tx: &mut crate::Tx<'_>, kind: &'static str) {
+        tx.put_entity(kind, self.id.clone(), &self.body);
+    }
+
+    /// Removes the old row through the action.
+    pub fn delete(&self, tx: &mut crate::Tx<'_>, kind: &'static str) {
+        tx.delete_entity(kind, &self.id);
+    }
+}
+/// An ordered item without interpreting its old domain shape.
+#[derive(Debug)]
+pub struct SequenceRow<T> {
+    pub owner: String,
+    pub index: usize,
+    pub body: serde_json::Value,
+    item: std::marker::PhantomData<T>,
+}
+
+impl<T: crate::SeqItem> SequenceRow<T> {
+    /// Reads only the items of this kind matching SQL over their bodies.
+    pub fn matching(read: &Reader<'_>, condition: &str) -> Result<Vec<Self>, Error> {
+        let sql = format!("SELECT owner, idx, body FROM sequences WHERE kind = ?1 AND ({condition})");
+        let mut statement = read.conn.prepare(&sql)?;
+        let rows = statement.query_map([T::KIND], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?))
+        })?;
+        rows.map(|row| {
+            let (owner, index, body) = row?;
+            let body = serde_json::from_str(&body)
+                .map_err(|err| Error::Corrupt(format!("{} {owner}.{index}: {err}", T::KIND)))?;
+            Ok(Self { owner, index: usize::try_from(index).unwrap_or_default(), body, item: std::marker::PhantomData })
+        })
+        .collect()
+    }
+
+    /// Replaces the item at its original position.
+    pub fn put(&self, tx: &mut crate::Tx<'_>) {
+        tx.put_sequence_item(T::KIND, &self.owner, self.index, &self.body);
+    }
+}
+
+/// The payload of an existing outbox effect. Its id, state and retry schedule stay as they were.
+#[derive(Debug)]
+pub struct EffectPayload {
+    pub id: String,
+    pub body: serde_json::Value,
+}
+
+impl EffectPayload {
+    /// Reads the payloads of this effect kind matching SQL over `payload`.
+    pub fn matching(read: &Reader<'_>, kind: &str, condition: &str) -> Result<Vec<Self>, Error> {
+        let sql = format!("SELECT id, payload FROM outbox WHERE kind = ?1 AND ({condition})");
+        let mut statement = read.conn.prepare(&sql)?;
+        let rows = statement.query_map([kind], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        rows.map(|row| {
+            let (id, body) = row?;
+            let body = serde_json::from_str(&body).map_err(|err| Error::Corrupt(format!("{kind} {id}: {err}")))?;
+            Ok(Self { id, body })
+        })
+        .collect()
+    }
+
+    /// Rewrites the payload in place, keeping the effect's retry state.
+    pub fn put(&self, tx: &mut crate::Tx<'_>) {
+        if let Err(err) = tx
+            .tx
+            .execute("UPDATE outbox SET payload = ?1 WHERE id = ?2", rusqlite::params![self.body.to_string(), self.id])
+        {
+            tx.fail(err.into());
+        }
+    }
+}
+
 /// What a start's scripts did.
 #[derive(Debug, Default)]
 pub struct Report {

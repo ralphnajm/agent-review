@@ -108,29 +108,29 @@ impl Adapter for CodexAdapter {
         used_folders(home)
     }
 
-    fn project_config(&self, project: &Path, home: &Path) -> ar_agents::config::ProjectConfig {
-        config::project_config(project, home)
+    fn repo_config(&self, repo: &Path, home: &Path) -> ar_agents::config::RepoConfig {
+        config::repo_config(repo, home)
     }
 
-    fn own_mcp_servers(&self, project: Option<&Path>, home: &Path) -> Vec<ar_agents::mcp::Found> {
-        config::own_servers(project, home)
+    fn own_mcp_servers(&self, repo: Option<&Path>, home: &Path) -> Vec<ar_agents::mcp::Found> {
+        config::own_servers(repo, home)
     }
 
-    fn mcp_config_files(&self, project: Option<&Path>, home: &Path) -> Vec<PathBuf> {
-        config::mcp_files(project, home)
+    fn mcp_config_files(&self, repo: Option<&Path>, home: &Path) -> Vec<PathBuf> {
+        config::mcp_files(repo, home)
     }
 
     fn sign_in_mcp(
         &self,
         agent: &DetectedAgent,
-        project: &Path,
+        repo: &Path,
         server: &str,
         options: &StartOptions,
     ) -> anyhow::Result<()> {
         let Some(server) = options.mcp_servers.iter().find(|given| given.name == server) else {
             anyhow::bail!("There's no MCP server named {server}.");
         };
-        config::sign_in_mcp(agent, project, server)
+        config::sign_in_mcp(agent, repo, server)
     }
 
     fn hint(&self, error: &str) -> Option<String> {
@@ -191,7 +191,7 @@ impl Adapter for CodexAdapter {
         if let (Some(name), None) = (&options.worktree, &options.resume) {
             match add_worktree(cwd, name) {
                 Ok(worktree) => folder = worktree,
-                Err(err) => tracing::warn!("Couldn't make a worktree for Codex, so it works in the project: {err:#}"),
+                Err(err) => tracing::warn!("Couldn't make a worktree for Codex, so it works in the repo: {err:#}"),
             }
         }
         let mut protocol = Codex::new(options.clone(), folder);
@@ -208,7 +208,7 @@ impl Adapter for CodexAdapter {
 #[derive(Debug, Default)]
 pub struct Codex {
     options: StartOptions,
-    /// Where the thread works: the project, or a worktree made for it.
+    /// Where the thread works: the repo, or a worktree made for it.
     folder: PathBuf,
     next_id: u64,
     /// What the app's requests waiting for an answer were, by id.
@@ -1062,32 +1062,32 @@ fn compact(value: &Value) -> String {
 }
 
 /// Makes a git worktree named `name` for a new Codex session in the
-/// repository at `project`, on a branch of its own, kept out of git status.
-fn add_worktree(project: &Path, name: &str) -> anyhow::Result<PathBuf> {
-    let folder = project.join(".codex/worktrees").join(name);
+/// repository at `repo`, on a branch of its own, kept out of git status.
+fn add_worktree(repo: &Path, name: &str) -> anyhow::Result<PathBuf> {
+    let folder = repo.join(".codex/worktrees").join(name);
     let branch = format!("codex-{name}");
     let output = std::process::Command::new("git")
         .args(["worktree", "add", "-b", &branch])
         .arg(&folder)
-        .current_dir(project)
+        .current_dir(repo)
         .stdin(std::process::Stdio::null())
         .output()?;
     if !output.status.success() {
         anyhow::bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
     }
-    exclude(project, ".codex/worktrees/");
+    exclude(repo, ".codex/worktrees/");
     Ok(folder)
 }
 
 /// Adds `pattern` to the repository's local excludes, unless it's there.
-fn exclude(project: &Path, pattern: &str) {
+fn exclude(repo: &Path, pattern: &str) {
     let git_dir = std::process::Command::new("git")
         .args(["--no-optional-locks", "rev-parse", "--git-common-dir"])
-        .current_dir(project)
+        .current_dir(repo)
         .output()
         .ok()
         .filter(|output| output.status.success())
-        .map(|output| project.join(String::from_utf8_lossy(&output.stdout).trim()));
+        .map(|output| repo.join(String::from_utf8_lossy(&output.stdout).trim()));
     let Some(git_dir) = git_dir else { return };
     let path = git_dir.join("info/exclude");
     let text = std::fs::read_to_string(&path).unwrap_or_default();

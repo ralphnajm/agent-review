@@ -1,6 +1,6 @@
 //! Git state in the data layer: each workspace folder's branch, changes and
 //! commits since its base, as the git connector last read them. The app asks
-//! for a folder to be read ([`GitAction::Ask`], such as when a project opens
+//! for a folder to be read ([`GitAction::Ask`], such as when a repo opens
 //! or its files change) and the connector, on the sync engine, answers with
 //! what git says ([`GitAction::Read`]); the views follow the `git_state`
 //! entities and never run git themselves.
@@ -43,7 +43,7 @@ pub struct GitState {
 pub enum RemovalStatus {
     /// Queued for the git connector.
     Pending,
-    /// Removed: the thread works in its project's folder again.
+    /// Removed: the thread works in its repo's folder again.
     Done,
     /// Git refused, or the work wasn't landed after all.
     Failed { message: String },
@@ -371,7 +371,7 @@ pub fn read_folder(folder: &Path, now: i64) -> GitState {
 }
 
 /// What follows a worktree's removal in the data layer: the threads that
-/// worked in it work in their project's folder again, and the sweeps'
+/// worked in it work in their repo's folder again, and the sweeps'
 /// summaries no longer count it.
 fn removed(tx: &mut Tx<'_>, folder: &Path) -> Result<(), Refused> {
     let threads = crate::thread_data::all(&tx.read()).map_err(|err| Refused::Invalid(err.to_string()))?;
@@ -484,7 +484,7 @@ mod tests {
             "state": "done", "workspace": folder,
         }))
         .unwrap();
-        let save = crate::thread_data::ThreadAction::Save { project: "/p".into(), meta };
+        let save = crate::thread_data::ThreadAction::Save { repo: "/p".into(), meta };
         hub.apply(&Actor::App, &save).unwrap();
     }
 
@@ -572,7 +572,7 @@ mod tests {
         assert!(worktree.exists());
         assert_eq!(workspace_of(&hub, "t").as_deref(), Some(worktree.as_path()));
         // The work lands with a cherry-pick, and the ticket is done: it goes,
-        // and the thread is back in its project's folder.
+        // and the thread is back in its repo's folder.
         git(&main, &["cherry-pick", "wt"]);
         assert_eq!(remove_as_done(&hub, "t", &worktree, true), RemovalStatus::Done);
         assert!(!worktree.exists());
@@ -619,14 +619,14 @@ mod tests {
             "session_folder": worktree,
         }))
         .unwrap();
-        hub.apply(&Actor::App, &crate::thread_data::ThreadAction::Save { project: "/p".into(), meta }).unwrap();
+        hub.apply(&Actor::App, &crate::thread_data::ThreadAction::Save { repo: "/p".into(), meta }).unwrap();
         assert!(!hub.read(|read| still_wanted(read, &request)).unwrap());
         // The user's own removal isn't the app's to hold back.
         assert!(hub.read(|read| still_wanted(read, &RemoveWorktree::new("t", &worktree))).unwrap());
         // Its own thread reopened: not wanted either.
         hub.apply(
             &Actor::App,
-            &crate::thread_data::ThreadAction::Delete { project: "/p".into(), id: "u".into(), worktree: None },
+            &crate::thread_data::ThreadAction::Delete { repo: "/p".into(), id: "u".into(), worktree: None },
         )
         .unwrap();
         let reopen = crate::thread_data::ThreadAction::SetState {

@@ -20,7 +20,7 @@ entity thread "title=hit the limit" state=paused
 # once, well before the 15 s the pause would wait by itself. One at a time:
 # a thread going on reads the usage again, and a read saying the limit is
 # gone has every thread it paused go on.
-sh python3 scripts/mcp-call.py "first thread" task_create "{\"title\": \"Hit the limit briefly\", \"repo\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "first thread" task_create "{\"title\": \"Hit the limit briefly\", \"repo\": \"$REPO\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "first thread" task_update '{"id": "t1", "status": "in_development"}'
 entity thread "title=Task AH-1: Hit the limit briefly" state=paused
 # The reset has to pass, which nothing shows.

@@ -27,7 +27,7 @@ impl WorkspaceView {
     }
 
     /// Starts the scheduler: every tick, the automations due run, and the
-    /// bots' projects are looked at for changed files.
+    /// bots' repos are looked at for changed files.
     pub(super) fn start_scheduler(cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
@@ -57,32 +57,28 @@ impl WorkspaceView {
         }
     }
 
-    /// Sets off the automations that wait for files changing in their project.
+    /// Sets off the automations that wait for files changing in their repo.
     fn watch_files(&mut self, cx: &mut Context<Self>) {
         let mut watched: Vec<PathBuf> = Vec::new();
         for bot in &self.bots {
             for automation in self.automations_of(bot).list() {
-                if let Trigger::On { event: AppEvent::FilesChanged { project, .. } } = &automation.trigger
-                    && !watched.contains(project)
+                if let Trigger::On { event: AppEvent::FilesChanged { repo, .. } } = &automation.trigger
+                    && !watched.contains(repo)
                 {
-                    watched.push(project.clone());
+                    watched.push(repo.clone());
                 }
             }
         }
         let mut folders = Vec::with_capacity(watched.len());
-        for project in watched {
-            let folder = self.folder(&project, cx);
+        for repo in watched {
+            let folder = self.folder(&repo, cx);
             folders.push(folder.clone());
             let changed: Vec<String> = folder.read(cx).changes.files.iter().map(|file| file.path.clone()).collect();
-            let before = self.seen_changes.insert(project.clone(), changed.clone());
+            let before = self.seen_changes.insert(repo.clone(), changed.clone());
             // The first look only notes what's there.
             let Some(before) = before else { continue };
             for path in changed.iter().filter(|path| !before.contains(path)) {
-                self.automation_event(
-                    &AppEvent::FilesChanged { project: project.clone(), pattern: path.clone() },
-                    None,
-                    cx,
-                );
+                self.automation_event(&AppEvent::FilesChanged { repo: repo.clone(), pattern: path.clone() }, None, cx);
             }
         }
         // Folders no automation watches any more go once nothing else uses them.
@@ -299,5 +295,5 @@ fn line(automation: &Automation, zone: &TimeZone) -> String {
     )
 }
 
-/// What changed in each project last time the bots' file watchers looked.
+/// What changed in each repo last time the bots' file watchers looked.
 pub type SeenChanges = HashMap<PathBuf, Vec<String>>;

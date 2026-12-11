@@ -45,7 +45,7 @@ impl RepoFacts {
 impl WorkspaceView {
     /// The repos, by name.
     fn repos_by_name(&self) -> Vec<PathBuf> {
-        let mut repos = self.workspace.projects().to_vec();
+        let mut repos = self.workspace.repos().to_vec();
         repos.sort_by_cached_key(|repo| (path_name(repo).to_lowercase(), repo.clone()));
         repos
     }
@@ -53,7 +53,7 @@ impl WorkspaceView {
     /// Makes what Repos shows before it's drawn: each repo's folder, for its
     /// branch and changes, and the file tree of those open; forgets repos removed.
     pub(super) fn prepare_repos(&mut self, cx: &mut Context<Self>) {
-        let repos = self.workspace.projects().to_vec();
+        let repos = self.workspace.repos().to_vec();
         self.repo_files.retain(|repo, _| repos.contains(repo));
         self.repo_facts.retain(|repo, _| repos.contains(repo));
         if self.sidebar.repo_page.as_ref().is_some_and(|page| !repos.contains(&page.repo)) {
@@ -78,7 +78,7 @@ impl WorkspaceView {
     /// Puts Repos back as it was: the file open, or the overview.
     pub(super) fn restore_repos(&mut self, cx: &mut Context<Self>) {
         let Some(page) = self.sidebar.repo_page.clone() else { return };
-        if !self.workspace.projects().contains(&page.repo) {
+        if !self.workspace.repos().contains(&page.repo) {
             self.sidebar.repo_page = None;
             return;
         }
@@ -389,7 +389,7 @@ impl WorkspaceView {
     /// Repos' main area: the file open, or the repo's overview.
     pub(super) fn render_repos_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(page) = self.sidebar.repo_page.clone() else {
-            let (title, hint) = if self.workspace.projects().is_empty() {
+            let (title, hint) = if self.workspace.repos().is_empty() {
                 ("No repos", "Add a repo to see its files here.")
             } else {
                 ("No repo open", "Pick a repo or one of its files in the sidebar.")

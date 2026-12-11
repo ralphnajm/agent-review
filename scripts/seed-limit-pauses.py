@@ -7,7 +7,7 @@ from pathlib import Path
 import time
 
 data = Path(os.environ["XDG"], "data", "agent-hub")
-project = Path(os.environ["PROJECT"])
+repo = Path(os.environ["REPO"])
 bot_home = data / "bots" / "watcher"
 (bot_home / "memory").mkdir(parents=True)
 (bot_home / "bot.json").write_text(json.dumps({
@@ -40,7 +40,7 @@ def paused(thread, title, age, interrupted):
     }
 
 
-seed(project, [
+seed(repo, [
     paused("19d0000000a-1-3", "Idle before limit", 100, False),
     paused("19d0000000a-1-2", "Stopped second", 120, True),
     paused("19d0000000a-1-1", "Stopped first", 180, True),

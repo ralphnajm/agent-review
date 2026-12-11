@@ -324,7 +324,7 @@ impl WorkspaceView {
         }
     }
 
-    /// The folder `thread` works in: its worktree, or its project's.
+    /// The folder `thread` works in: its worktree, or its repo's.
     pub(super) fn thread_folder(&self, thread: &ThreadRef, cx: &App) -> PathBuf {
         if let Some(runner) = self.runners.get(&thread.id) {
             return runner.read(cx).folder().read(cx).path().to_path_buf();
@@ -414,14 +414,14 @@ impl WorkspaceView {
         let review = tasks.review_named(name.into())?;
         let (id, ticket) = (review.id, review.ticket());
         let thread = tasks.requester(id);
-        let project = review.repo.clone();
+        let repo = review.repo.clone();
         let title = thread
             .as_ref()
             .and_then(|thread| self.workspace.thread(&thread.repo, &thread.id))
             .map(|meta| meta.title.clone());
-        let folder = match (&thread, project) {
+        let folder = match (&thread, repo) {
             (Some(thread), _) => self.thread_folder(thread, cx),
-            (None, Some(project)) => project,
+            (None, Some(repo)) => repo,
             (None, None) => return None,
         };
         let folder = self.folder(&folder, cx);
@@ -491,10 +491,10 @@ impl WorkspaceView {
     pub(crate) fn test_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use ar_tasks::model::{LineComment, ReviewAnswer, ReviewRequest, Verdict};
         let Ok(spec) = std::env::var("AR_TEST_REVIEW") else { return };
-        let Some(project) = self.workspace.active().map(Path::to_path_buf) else { return };
-        let Some(id) = self.open.get(&project).cloned() else { return };
+        let Some(repo) = self.workspace.active().map(Path::to_path_buf) else { return };
+        let Some(id) = self.open.get(&repo).cloned() else { return };
         let Some(runner) = self.runners.get(&id).cloned() else { return };
-        let caller = ThreadRef { repo: project.clone(), id: id.clone() };
+        let caller = ThreadRef { repo: repo.clone(), id: id.clone() };
         let mut parts = spec.splitn(3, '|');
         let (title, summary) = (parts.next().unwrap_or("Review"), parts.next().unwrap_or_default());
         let items: Vec<ReviewItem> = parts

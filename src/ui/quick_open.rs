@@ -543,7 +543,7 @@ impl Render for QuickOpen {
 }
 
 /// `path` unless it is the folder of a chat with no repo.
-fn project_of(path: Option<&PathBuf>) -> Option<PathBuf> {
+fn repo_of(path: Option<&PathBuf>) -> Option<PathBuf> {
     path.filter(|path| !path.starts_with(ar_store::settings::no_repo_dir())).cloned()
 }
 
@@ -564,7 +564,7 @@ impl WorkspaceView {
     fn quick_folder(&mut self, cx: &mut Context<Self>) -> Option<Entity<Folder>> {
         if let Some(chat) = self.visible_chat() {
             let folder = chat.read(cx).folder().clone();
-            if project_of(Some(&folder.read(cx).path().to_path_buf())).is_some() {
+            if repo_of(Some(&folder.read(cx).path().to_path_buf())).is_some() {
                 return Some(folder);
             }
         }
@@ -581,9 +581,9 @@ impl WorkspaceView {
                 .and_then(|review| review.repo.clone()),
             _ => None,
         };
-        let known = |path: &PathBuf| self.workspace.projects().contains(path);
-        let path = project_of(on_screen.filter(known).as_ref())
-            .or_else(|| project_of(self.workspace.active().map(Path::to_path_buf).as_ref()))?;
+        let known = |path: &PathBuf| self.workspace.repos().contains(path);
+        let path = repo_of(on_screen.filter(known).as_ref())
+            .or_else(|| repo_of(self.workspace.active().map(Path::to_path_buf).as_ref()))?;
         Some(self.folder(&path, cx))
     }
 
@@ -612,8 +612,8 @@ impl WorkspaceView {
                 if let Some(party) = task.assignee.party() {
                     row = row.badge(self.party_name(&party));
                 }
-                if let Some(project) = &task.repo {
-                    row = row.detail(path_name(project));
+                if let Some(repo) = &task.repo {
+                    row = row.detail(path_name(repo));
                 }
                 row
             })
@@ -646,21 +646,21 @@ impl WorkspaceView {
             row
         })
         .collect();
-        let active = self.chat_order(cx).into_iter().map(|(project, id)| (project, id, false));
+        let active = self.chat_order(cx).into_iter().map(|(repo, id)| (repo, id, false));
         let finished = self.done_conversations(cx).into_iter().map(|(thread, _)| (thread.repo, thread.id, true));
         let conversations = active
             .chain(finished)
-            .filter_map(|(project, id, done)| {
-                let title = self.workspace.thread(&project, &id)?.title.clone();
-                let mut row = Row::new(Target::Conversation(ar_tasks::ThreadRef { repo: project.clone(), id }), title)
-                    .detail(path_name(&project));
+            .filter_map(|(repo, id, done)| {
+                let title = self.workspace.thread(&repo, &id)?.title.clone();
+                let mut row = Row::new(Target::Conversation(ar_tasks::ThreadRef { repo: repo.clone(), id }), title)
+                    .detail(path_name(&repo));
                 if done {
                     row = row.badge("Done");
                 }
                 Some(row)
             })
             .collect();
-        let repos = self.workspace.projects().iter().filter(|repo| project_of(Some(repo)).is_some()).cloned();
+        let repos = self.workspace.repos().iter().filter(|repo| repo_of(Some(repo)).is_some()).cloned();
         let mut repos: Vec<PathBuf> = repos.collect();
         repos.sort_by_key(|repo| path_name(repo).to_lowercase());
         Sources { tickets, documents, reviews, conversations, repos }
@@ -705,7 +705,7 @@ impl WorkspaceView {
             && chat.read(cx).folder().read(cx).path() == folder
         {
             chat.update(cx, |chat, cx| chat.reveal(path, None, cx));
-        } else if self.workspace.projects().iter().any(|repo| repo == folder) {
+        } else if self.workspace.repos().iter().any(|repo| repo == folder) {
             self.open_repo_file(folder, path, cx);
         } else {
             window.push_notification(Notification::error("That folder isn't a repo here"), cx);

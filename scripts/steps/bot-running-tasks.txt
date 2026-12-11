@@ -10,7 +10,7 @@ type hello watcher
 key Return
 item OK: hello watcher
 shot none-running
-sh for n in 1 2; do python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Busy task $n\", \"purpose\": \"Stay busy until stopped.\", \"repo\": \"$PROJECT\", \"assignee\": \"claude\"}" || exit; done
+sh for n in 1 2; do python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Busy task $n\", \"purpose\": \"Stay busy until stopped.\", \"repo\": \"$REPO\", \"assignee\": \"claude\"}" || exit; done
 sh for n in 1 2; do python3 scripts/mcp-call.py "hello watcher" task_update "{\"id\": \"t$n\", \"status\": \"in_development\"}" || exit; done
 sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.status') = 'in_development' AND json_extract(body, '$.threads.executing.id') IS NOT NULL => 2
 text 2 tasks running

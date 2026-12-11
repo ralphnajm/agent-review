@@ -246,11 +246,11 @@ fn priority_icon(priority: Priority, cx: &App) -> Option<(IconName, gpui::Hsla)>
 }
 
 /// Who a task is for, as a mark: the agent's logo, a bot, or the user.
-pub fn assignee_mark(assignee: &Assignee, project: Option<&Path>, cx: &App) -> Option<AnyElement> {
+pub fn assignee_mark(assignee: &Assignee, repo: Option<&Path>, cx: &App) -> Option<AnyElement> {
     match assignee {
         Assignee::Unassigned => None,
         Assignee::Person { .. } if assignee.is_operator() => {
-            Some(crate::ui::avatar::avatar(crate::ui::avatar::operator(project, cx).as_ref(), IconSize::Md, cx))
+            Some(crate::ui::avatar::avatar(crate::ui::avatar::operator(repo, cx).as_ref(), IconSize::Md, cx))
         }
         Assignee::Person { .. } => Some(crate::ui::avatar::avatar(None, IconSize::Md, cx)),
         Assignee::Bot { .. } => Some(icon(IconName::Bot, IconSize::Sm).into_any_element()),
@@ -379,7 +379,7 @@ impl WorkspaceView {
         let known = Known {
             bots: self.bots.iter().map(|bot| (bot.id.as_str(), bot.name.as_str())).collect(),
             agents: self.agents.iter().map(|agent| agent.kind).collect(),
-            projects: self.workspace.projects(),
+            repos: self.workspace.repos(),
             named_projects: self.tasks.projects(),
         };
         MenuData {
@@ -550,10 +550,10 @@ impl WorkspaceView {
             }
             _ => return,
         };
-        let project = self.workspace.active().map(Path::to_path_buf);
+        let repo = self.workspace.active().map(Path::to_path_buf);
         let new = |title: &str, parent| NewTask {
             title: title.into(),
-            repo: project.clone(),
+            repo: repo.clone(),
             assignee: Assignee::operator(),
             parent,
             ready: true,
@@ -565,8 +565,8 @@ impl WorkspaceView {
             return;
         };
         self.task_op(Op::Create(new("Check the migration notes", Some(id))), cx);
-        if let Some(project) = project {
-            let thread = ThreadRef { repo: project, id: "screenshot-task-thread".into() };
+        if let Some(repo) = repo {
+            let thread = ThreadRef { repo, id: "screenshot-task-thread".into() };
             self.task_op(Op::Attach { id, thread, executing: false }, cx);
         }
         self.board.scope = Scope::Tasks;
@@ -593,7 +593,7 @@ impl WorkspaceView {
     #[cfg(debug_assertions)]
     pub(super) fn test_task_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(scene) = std::env::var("AR_TEST_TASK_FILTERS") else { return };
-        let project = self.workspace.active().map(Path::to_path_buf);
+        let repo = self.workspace.active().map(Path::to_path_buf);
         let claude =
             ar_tasks::AgentSpec { kind: ar_agents::AgentKind::Claude, model: Some("opus".into()), effort: None };
         let codex = ar_tasks::AgentSpec { kind: ar_agents::AgentKind::Codex, model: None, effort: None };
@@ -611,7 +611,7 @@ impl WorkspaceView {
         for (title, assignee, agent, priority, status) in fixtures {
             let new = NewTask {
                 title: title.into(),
-                repo: project.clone(),
+                repo: repo.clone(),
                 assignee,
                 agent,
                 priority,
@@ -661,9 +661,9 @@ impl WorkspaceView {
     /// two deleted alone.
     #[cfg(debug_assertions)]
     fn test_deleted_tasks(&mut self, cx: &mut Context<Self>) {
-        let project = self.workspace.active().map(Path::to_path_buf);
+        let repo = self.workspace.active().map(Path::to_path_buf);
         let mut make = |this: &mut Self, title: &str, parent| {
-            let new = NewTask { title: title.into(), repo: project.clone(), parent, ready: true, ..NewTask::default() };
+            let new = NewTask { title: title.into(), repo: repo.clone(), parent, ready: true, ..NewTask::default() };
             this.task_op(Op::Create(new), cx).and_then(|applied| applied.created)
         };
         let Some(release) = make(self, "Prepare the 2.0 release", None) else { return };
@@ -1335,9 +1335,7 @@ impl WorkspaceView {
                     })
                     .child(div().flex_1())
                     .children(
-                        task.repo
-                            .as_deref()
-                            .map(|project| div().truncate().child(SharedString::from(path_name(project)))),
+                        task.repo.as_deref().map(|repo| div().truncate().child(SharedString::from(path_name(repo)))),
                     ),
             )
             .context_menu(Self::task_context_menu(id, false, cx))

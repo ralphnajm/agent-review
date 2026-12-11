@@ -24,8 +24,8 @@ pub enum Request {
     Plan { thread: String, steps: Vec<ar_agents::PlanStep> },
     /// A call of a task tool (see [`crate::tasks`]), by the agent of `thread`.
     Task { thread: String, tool: String, arguments: serde_json::Value },
-    /// Another launch of the app: come to the front, opening `project` if it names one.
-    Activate { project: Option<PathBuf> },
+    /// Another launch of the app: come to the front, opening `repo` if it names one.
+    Activate { repo: Option<PathBuf> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,7 +210,7 @@ mod tests {
         assert_eq!(ask(&path, &reveal).unwrap(), Response::Done);
         let task = Request::Task { thread: "t1".into(), tool: "task_get".into(), arguments: serde_json::json!({}) };
         assert_eq!(ask(&path, &task).unwrap(), Response::Text { text: "task_get".into() });
-        let activate = Request::Activate { project: Some("/p".into()) };
+        let activate = Request::Activate { repo: Some("/p".into()) };
         assert_eq!(ask(&path, &activate).unwrap(), Response::Done);
         drop(listener);
         // A socket goes with its listener; a named pipe with the process.

@@ -687,15 +687,15 @@ mod tests {
         use crate::tasks::{self as task_tools, HubTasks};
 
         let dir = tempfile::tempdir().unwrap();
-        let project = dir.path().join("project");
-        std::fs::create_dir_all(&project).unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
         let hub = Arc::new(Hub::open(&dir.path().join("hub.db")).unwrap());
-        let session = ThreadRef { repo: project.clone(), id: "session-1".into() };
+        let session = ThreadRef { repo: repo.clone(), id: "session-1".into() };
         // The operator's task, which the session works on.
         let agent = AgentSpec { kind: ar_agents::AgentKind::Claude, model: None, effort: None };
         let new = NewTask {
             title: "Fix the parser".into(),
-            repo: Some(project.clone()),
+            repo: Some(repo.clone()),
             agent: Some(agent),
             ready: true,
             ..NewTask::default()
@@ -709,18 +709,18 @@ mod tests {
         let socket = dir.path().join("app.sock");
         let (listener, requests) = ipc::listen(&socket).unwrap();
         let app_hub = hub.clone();
-        let app_project = project.clone();
+        let app_repo = repo.clone();
         std::thread::spawn(move || {
             while let Ok((request, answer)) = requests.recv_blocking() {
                 let response = match request {
-                    Request::Workspace { .. } => Response::Workspace { folder: app_project.clone() },
+                    Request::Workspace { .. } => Response::Workspace { folder: app_repo.clone() },
                     Request::Task { thread, tool, arguments } => {
-                        let caller = ThreadRef { repo: app_project.clone(), id: thread };
+                        let caller = ThreadRef { repo: app_repo.clone(), id: thread };
                         let role = Role::Agent { thread: caller.clone() };
                         let mut base = HubTasks::new(app_hub.clone()).unwrap();
                         let answered =
                             task_tools::parse(&tool, &arguments).map_err(|err| format!("{err:#}")).and_then(|call| {
-                                task_tools::carry_out(&mut base, &role, &caller, &app_project, call)
+                                task_tools::carry_out(&mut base, &role, &caller, &app_repo, call)
                                     .unwrap_or_else(|_| Err("not here".into()))
                             });
                         match answered {
@@ -735,7 +735,7 @@ mod tests {
         });
 
         let server = Server {
-            workspace: project.clone(),
+            workspace: repo.clone(),
             role: ToolRole::Agent,
             host: AppHost { socket: Some(socket), thread: session.id.clone() },
             version: "1.0".into(),
@@ -773,7 +773,7 @@ mod tests {
             text.contains("commented: @operator which key") && text.contains("blocked it: waiting on @operator"),
             "{text}"
         );
-        // It assigns, deletes and restores any task in its project, not only what it made.
+        // It assigns, deletes and restores any task in its repo, not only what it made.
         assert!(!call_on(&server, "task_assign", &json!({"id": "t2", "assignee": "operator"})).1);
         for id in [TaskId(2), TaskId(3)] {
             assert!(!call_on(&server, "task_delete", &json!({"id": id.to_string()})).1);

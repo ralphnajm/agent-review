@@ -166,7 +166,7 @@ mod tests {
                 }))
                 .unwrap();
                 meta.paused = (id == "a").then_some(Pause::limit(2, None, true));
-                tx.put(&StoredThread { project_key: "project".into(), meta });
+                tx.put(&StoredThread { repo_key: "project".into(), meta });
             }
             let card = |text| MessageCard { title: String::new(), text, source: None };
             let old = |label, id| {
@@ -187,7 +187,7 @@ mod tests {
                 pauses: Vec::new(),
             };
             tx.put(&StoredQueue {
-                project_key: "project".into(),
+                repo_key: "project".into(),
                 thread: "bot".into(),
                 items: vec![message],
                 held: true,

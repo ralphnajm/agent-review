@@ -1,6 +1,6 @@
-//! What each agent offers and how each project sets it up: its readiness and
+//! What each agent offers and how each repo sets it up: its readiness and
 //! models (with the defaults it uses), the commands, skills, subagents and MCP
-//! servers it offers in a project, and the project's agent setup as its files
+//! servers it offers in a repo, and the repo's agent setup as its files
 //! say. The agents' connectors pull them when asked: the app puts a
 //! [`CatalogRequest`] (through [`CatalogAction::Ask`]) and the connector answers it.
 
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use ar_agents::config::ProjectConfig;
+use ar_agents::config::RepoConfig;
 use ar_agents::{AgentKind, Capabilities, ModelOption, Readiness};
 
 use crate::usage::key;
@@ -40,33 +40,33 @@ impl Entity for AgentOffer {
     }
 }
 
-/// What an agent offers in one project, before a thread's own session says.
+/// What an agent offers in one repo, before a thread's own session says.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ProjectOffer {
+pub struct RepoOffer {
     pub agent: AgentKind,
-    pub project: PathBuf,
+    pub repo: PathBuf,
     pub capabilities: Capabilities,
 }
 
-impl Entity for ProjectOffer {
-    const KIND: &'static str = "project_offer";
+impl Entity for RepoOffer {
+    const KIND: &'static str = "repo_offer";
     fn id(&self) -> String {
-        project_id(self.agent, &self.project)
+        repo_id(self.agent, &self.repo)
     }
 }
 
-/// A project's setup for an agent, as the agent's files say.
+/// A repo's setup for an agent, as the agent's files say.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ProjectSetup {
+pub struct RepoSetup {
     pub agent: AgentKind,
-    pub project: PathBuf,
-    pub config: ProjectConfig,
+    pub repo: PathBuf,
+    pub config: RepoConfig,
 }
 
-impl Entity for ProjectSetup {
-    const KIND: &'static str = "project_setup";
+impl Entity for RepoSetup {
+    const KIND: &'static str = "repo_setup";
     fn id(&self) -> String {
-        project_id(self.agent, &self.project)
+        repo_id(self.agent, &self.repo)
     }
 }
 
@@ -74,9 +74,9 @@ impl Entity for ProjectSetup {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Asked {
-    /// Its readiness, models and what it offers in the project (a short session there).
+    /// Its readiness, models and what it offers in the repo (a short session there).
     Offer,
-    /// The project's setup (its files).
+    /// The repo's setup (its files).
     Setup,
 }
 
@@ -84,7 +84,7 @@ pub enum Asked {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogRequest {
     pub agent: AgentKind,
-    pub project: PathBuf,
+    pub repo: PathBuf,
     pub asked: Asked,
     /// When it was asked (Unix seconds); an answer started before it doesn't count.
     pub at: i64,
@@ -93,44 +93,44 @@ pub struct CatalogRequest {
 impl Entity for CatalogRequest {
     const KIND: &'static str = "catalog_request";
     fn id(&self) -> String {
-        request_id(self.agent, &self.project, self.asked)
+        request_id(self.agent, &self.repo, self.asked)
     }
 }
 
-/// The id of what `agent` does in `project`.
-pub fn project_id(agent: AgentKind, project: &Path) -> String {
-    format!("{}:{}", key(agent), project.display())
+/// The id of what `agent` does in `repo`.
+pub fn repo_id(agent: AgentKind, repo: &Path) -> String {
+    format!("{}:{}", key(agent), repo.display())
 }
 
-fn request_id(agent: AgentKind, project: &Path, asked: Asked) -> String {
+fn request_id(agent: AgentKind, repo: &Path, asked: Asked) -> String {
     let asked = match asked {
         Asked::Offer => "offer",
         Asked::Setup => "setup",
     };
-    format!("{}:{asked}:{}", key(agent), project.display())
+    format!("{}:{asked}:{}", key(agent), repo.display())
 }
 
 /// The changes to the catalog.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CatalogAction {
-    /// Asks `agent`'s connector for `asked` in `project`.
-    Ask { agent: AgentKind, project: PathBuf, asked: Asked },
+    /// Asks `agent`'s connector for `asked` in `repo`.
+    Ask { agent: AgentKind, repo: PathBuf, asked: Asked },
     /// Whether `agent` (CLI `version`) can be used.
     Checked { agent: AgentKind, version: String, readiness: Readiness },
-    /// What `agent` offered in a session in `project`, asked at `asked_at`:
+    /// What `agent` offered in a session in `repo`, asked at `asked_at`:
     /// what it didn't say stays as it was.
     Offered {
         agent: AgentKind,
         version: String,
-        project: PathBuf,
+        repo: PathBuf,
         asked_at: i64,
         models: Option<Vec<ModelOption>>,
         model: Option<String>,
         effort: Option<String>,
         capabilities: Option<Capabilities>,
     },
-    /// `project`'s setup for `agent`, read at `asked_at`.
-    SetUp { agent: AgentKind, project: PathBuf, asked_at: i64, config: ProjectConfig },
+    /// `repo`'s setup for `agent`, read at `asked_at`.
+    SetUp { agent: AgentKind, repo: PathBuf, asked_at: i64, config: RepoConfig },
 }
 
 impl Action for CatalogAction {
@@ -145,8 +145,8 @@ impl Action for CatalogAction {
 
     fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
         match self {
-            Self::Ask { agent, project, asked } => {
-                tx.put(&CatalogRequest { agent: *agent, project: project.clone(), asked: *asked, at: tx.now() });
+            Self::Ask { agent, repo, asked } => {
+                tx.put(&CatalogRequest { agent: *agent, repo: repo.clone(), asked: *asked, at: tx.now() });
             }
             Self::Checked { agent, version, readiness } => {
                 let mut offer = offer(tx, *agent);
@@ -154,7 +154,7 @@ impl Action for CatalogAction {
                 offer.readiness = Some(readiness.clone());
                 tx.put(&offer);
             }
-            Self::Offered { agent, version, project, asked_at, models, model, effort, capabilities } => {
+            Self::Offered { agent, version, repo, asked_at, models, model, effort, capabilities } => {
                 let mut offer = offer(tx, *agent);
                 offer.version.clone_from(version);
                 if let Some(models) = models {
@@ -168,26 +168,22 @@ impl Action for CatalogAction {
                 }
                 tx.put(&offer);
                 if let Some(capabilities) = capabilities {
-                    tx.put(&ProjectOffer {
-                        agent: *agent,
-                        project: project.clone(),
-                        capabilities: capabilities.clone(),
-                    });
+                    tx.put(&RepoOffer { agent: *agent, repo: repo.clone(), capabilities: capabilities.clone() });
                 }
-                answered(tx, *agent, project, Asked::Offer, *asked_at);
+                answered(tx, *agent, repo, Asked::Offer, *asked_at);
             }
-            Self::SetUp { agent, project, asked_at, config } => {
-                store_setup(tx, *agent, project, config);
-                answered(tx, *agent, project, Asked::Setup, *asked_at);
+            Self::SetUp { agent, repo, asked_at, config } => {
+                store_setup(tx, *agent, repo, config);
+                answered(tx, *agent, repo, Asked::Setup, *asked_at);
             }
         }
         Ok(())
     }
 }
 
-fn store_setup(tx: &mut Tx<'_>, agent: AgentKind, project: &Path, config: &ProjectConfig) {
-    let setup = ProjectSetup { agent, project: project.to_path_buf(), config: config.clone() };
-    if tx.read().get::<ProjectSetup>(&setup.id()).ok().flatten().as_ref() != Some(&setup) {
+fn store_setup(tx: &mut Tx<'_>, agent: AgentKind, repo: &Path, config: &RepoConfig) {
+    let setup = RepoSetup { agent, repo: repo.to_path_buf(), config: config.clone() };
+    if tx.read().get::<RepoSetup>(&setup.id()).ok().flatten().as_ref() != Some(&setup) {
         tx.put(&setup);
     }
 }
@@ -204,8 +200,8 @@ fn offer(tx: &Tx<'_>, agent: AgentKind) -> AgentOffer {
 }
 
 /// Removes the request answered, unless it was asked again since.
-fn answered(tx: &mut Tx<'_>, agent: AgentKind, project: &Path, asked: Asked, asked_at: i64) {
-    let id = request_id(agent, project, asked);
+fn answered(tx: &mut Tx<'_>, agent: AgentKind, repo: &Path, asked: Asked, asked_at: i64) {
+    let id = request_id(agent, repo, asked);
     if tx.read().get::<CatalogRequest>(&id).ok().flatten().is_some_and(|request| request.at <= asked_at) {
         tx.delete::<CatalogRequest>(&id);
     }
@@ -230,8 +226,8 @@ mod tests {
     #[test]
     fn an_answer_merges_and_retires_its_request_unless_asked_again() {
         let hub = Hub::in_memory().unwrap();
-        let project = PathBuf::from("/p");
-        let ask = CatalogAction::Ask { agent: AgentKind::Claude, project: project.clone(), asked: Asked::Offer };
+        let repo = PathBuf::from("/p");
+        let ask = CatalogAction::Ask { agent: AgentKind::Claude, repo: repo.clone(), asked: Asked::Offer };
         hub.apply(&Actor::App, &ask).unwrap();
         let asked = hub.read(|read| requests(read, AgentKind::Claude)).unwrap();
         assert_eq!(asked.len(), 1);
@@ -240,7 +236,7 @@ mod tests {
         let offered = |asked_at, models| CatalogAction::Offered {
             agent: AgentKind::Claude,
             version: "2.1".into(),
-            project: project.clone(),
+            repo: repo.clone(),
             asked_at,
             models,
             model: Some("opus".into()),
@@ -255,7 +251,7 @@ mod tests {
         let offer = hub.read(|read| read.get::<AgentOffer>("claude")).unwrap().unwrap();
         // What the second answer didn't say stays.
         assert_eq!((offer.models.len(), offer.model.as_deref()), (1, Some("opus")));
-        assert!(hub.read(|read| read.get::<ProjectOffer>(&project_id(AgentKind::Claude, &project))).unwrap().is_some());
+        assert!(hub.read(|read| read.get::<RepoOffer>(&repo_id(AgentKind::Claude, &repo))).unwrap().is_some());
     }
 
     #[test]
@@ -263,9 +259,9 @@ mod tests {
         let hub = Hub::in_memory().unwrap();
         let set_up = CatalogAction::SetUp {
             agent: AgentKind::Codex,
-            project: "/p".into(),
+            repo: "/p".into(),
             asked_at: 0,
-            config: ProjectConfig::default(),
+            config: RepoConfig::default(),
         };
         let connector = Actor::Connector { name: "codex".into() };
         assert_eq!(hub.apply(&connector, &set_up).unwrap().changes.changes.len(), 1);

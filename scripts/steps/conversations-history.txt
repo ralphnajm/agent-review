@@ -1,5 +1,5 @@
 # History stays at the bottom of Conversations and restores its own search.
-# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000a-1-0 "Release notes" "" done "The release includes a zirconium marker."
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e0000000a-1-0 "Release notes" "" done "The release includes a zirconium marker."
 entity thread "title=Release notes" state=done
 notext Release notes
 text History, 1

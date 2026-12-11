@@ -14,5 +14,5 @@ text Remove repo
 shot settings
 click 1097 154
 sql select json_extract(body, '$.value') from entities where kind='settings' and id='repos' => []
-sh test -f "$PROJECT/README.md" && test -d "$PROJECT/.git"
+sh test -f "$REPO/README.md" && test -d "$REPO/.git"
 shot removed

@@ -1,6 +1,6 @@
 # A review follows a named target and live committed head. Neither the work
 # already on the target nor dirty files belong in the comparison.
-# setup: git -C "$PROJECT" checkout -qb release && printf 'Release notes\n' > "$PROJECT/release-only.txt" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Start the release" release && printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Say more"
+# setup: git -C "$REPO" checkout -qb release && printf 'Release notes\n' > "$REPO/release-only.txt" && "$ROOT/scripts/commit-work.sh" "$REPO" "Start the release" release && printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
 click 835 444
 type review the release
 key Return
@@ -9,7 +9,7 @@ sh python3 scripts/mcp-call.py "review the release" task_create '{"title":"Check
 sh python3 scripts/mcp-call.py "review the release" task_attach '{"id":"t1","executing":true}' in_development
 sh python3 scripts/mcp-call.py "review the release" request_review '{"title":"Check the release work","summary":"Updates the demo.","target":"release"}' "Review CR-1 is open for the operator on AH-1"
 entity review id=r1 request.snapshot.base_branch=release request.snapshot.branch=work
-sh test "$(git -C "$PROJECT" rev-parse release)" != "$(git -C "$PROJECT" rev-parse main)"
+sh test "$(git -C "$REPO" rev-parse release)" != "$(git -C "$REPO" rev-parse main)"
 click 26 105
 text Search tasks
 click 1166 19
@@ -21,7 +21,7 @@ click 700 131
 click Files
 text Collapse README.md
 notext Collapse release-only.txt
-sh printf 'Follow-up\n' > "$PROJECT/follow-up.txt" && scripts/commit-work.sh "$PROJECT" "Add follow-up" && printf 'Draft\n' > "$PROJECT/draft.txt"
+sh printf 'Follow-up\n' > "$REPO/follow-up.txt" && scripts/commit-work.sh "$REPO" "Add follow-up" && printf 'Draft\n' > "$REPO/draft.txt"
 within 15 text Collapse follow-up.txt
 notext Collapse draft.txt
 # The snapshot still belongs to the original request.
@@ -33,6 +33,6 @@ entity review id=r1 request.snapshot.base_branch=release
 click Merge
 within 30 entity review id=r1 status=closed
 entity task id=t1 status=done
-sh test "$(git -C "$PROJECT" rev-list --count main)" = 1
-sh test "$(git -C "$PROJECT" log -1 --format=%s release)" = "Merge the work of work"
-sh test "$(git -C "$PROJECT" show release:follow-up.txt)" = Follow-up
+sh test "$(git -C "$REPO" rev-list --count main)" = 1
+sh test "$(git -C "$REPO" log -1 --format=%s release)" = "Merge the work of work"
+sh test "$(git -C "$REPO" show release:follow-up.txt)" = Follow-up

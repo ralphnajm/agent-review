@@ -1,6 +1,6 @@
 # The agent makes, lists, changes and archives projects through the tools, and puts tickets in them by
 # a project's name or id: `project` is only ever a project (a repo's folder is `repo`).
-# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e00000028-1-0 "Project tools" "" idle "Plan the website"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e00000028-1-0 "Project tools" "" idle "Plan the website"
 # env: AR_TEST_THREAD=19e00000028-1-0
 item Plan the website
 sh python3 scripts/mcp-call.py "Project tools" project_create '{"name":"Website","description":"Relaunch","status":"started","target":"2027-03-31","lead":"operator"}' 'Made P-1 [started, lead operator, target 2027-03-31] Website'

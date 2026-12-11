@@ -58,7 +58,7 @@ pub enum IconSize {
     Sm,
     /// 16px: icons beside body text.
     Md,
-    /// 20px: icons that lead a row, such as a project's or an agent's.
+    /// 20px: icons that lead a row, such as a repo's or an agent's.
     Lg,
     /// 24px: marks, such as an agent's on the start screen.
     Xl,

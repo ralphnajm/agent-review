@@ -85,7 +85,8 @@ pub struct MessageCard {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageSource {
-    pub project: PathBuf,
+    #[serde(alias = "project")]
+    pub repo: PathBuf,
     pub thread: String,
     pub agent: crate::AgentKind,
 }

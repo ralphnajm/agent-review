@@ -1,4 +1,4 @@
-//! Project Git identities and GitHub avatars, resolved without blocking the caller.
+//! Repo Git identities and GitHub avatars, resolved without blocking the caller.
 
 mod cache;
 mod commands;
@@ -63,7 +63,7 @@ pub struct Lookup<T> {
 pub trait CommandRunner: Send + Sync + 'static {
     /// # Errors
     /// Returns the reason the GitHub CLI could not provide a response.
-    fn gh(&self, project_dir: &Path, args: &[&str]) -> Result<Vec<u8>, CommandError>;
+    fn gh(&self, repo_dir: &Path, args: &[&str]) -> Result<Vec<u8>, CommandError>;
     fn download_avatar(&self, url: &str) -> Option<Vec<u8>>;
 }
 
@@ -88,7 +88,7 @@ struct Inner {
 #[derive(Default)]
 struct Memory {
     operators: HashMap<PathBuf, Profile>,
-    projects: HashMap<PathBuf, Repository>,
+    repos: HashMap<PathBuf, Repository>,
     logins: HashMap<Repository, HashMap<String, String>>,
     avatars: HashMap<String, PathBuf>,
 }
@@ -108,33 +108,33 @@ impl Profiles {
         }
     }
 
-    /// Read the effective Git config for this project and enrich it with the
+    /// Read the effective Git config for this repo and enrich it with the
     /// GitHub CLI's signed-in account. GitHub's name is a fallback for an unset
     /// Git name. A cold lookup starts with initials and publishes Git and disk
     /// results before refreshing over the network.
-    pub fn operator(&self, project_dir: &Path) -> Lookup<Profile> {
-        self.lookup_operator(project_dir, false)
+    pub fn operator(&self, repo_dir: &Path) -> Lookup<Profile> {
+        self.lookup_operator(repo_dir, false)
     }
 
     /// Retry the GitHub account and picture lookup immediately.
-    pub fn refresh_operator(&self, project_dir: &Path) -> Lookup<Profile> {
-        self.lookup_operator(project_dir, true)
+    pub fn refresh_operator(&self, repo_dir: &Path) -> Lookup<Profile> {
+        self.lookup_operator(repo_dir, true)
     }
 
-    fn lookup_operator(&self, project_dir: &Path, refresh: bool) -> Lookup<Profile> {
+    fn lookup_operator(&self, repo_dir: &Path, refresh: bool) -> Lookup<Profile> {
         let initial =
-            self.inner.memory().operators.get(project_dir).cloned().unwrap_or_else(|| profile(None, None, None, None));
-        let project = project_dir.to_owned();
-        self.lookup(initial, move |inner, update| inner.operator(&project, refresh, update))
+            self.inner.memory().operators.get(repo_dir).cloned().unwrap_or_else(|| profile(None, None, None, None));
+        let repo = repo_dir.to_owned();
+        self.lookup(initial, move |inner, update| inner.operator(&repo, refresh, update))
     }
 
     /// Resolve a history page in input order. For GitHub repositories, the
     /// worker batches commit lookups and infers GitHub noreply logins locally.
-    pub fn resolve_authors(&self, project_dir: &Path, authors: &[CommitAuthor]) -> Lookup<Vec<Profile>> {
-        let initial = self.inner.memory().authors(project_dir, authors);
-        let project = project_dir.to_owned();
+    pub fn resolve_authors(&self, repo_dir: &Path, authors: &[CommitAuthor]) -> Lookup<Vec<Profile>> {
+        let initial = self.inner.memory().authors(repo_dir, authors);
+        let repo = repo_dir.to_owned();
         let authors = authors.to_owned();
-        self.lookup(initial, move |inner, update| inner.authors(&project, &authors, update))
+        self.lookup(initial, move |inner, update| inner.authors(&repo, &authors, update))
     }
 
     fn lookup<T: Clone + Eq + Send + 'static>(
@@ -169,8 +169,8 @@ impl Inner {
         self.memory.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn operator(&self, project: &Path, refresh: bool, update: &mut Update<Profile>) {
-        let git = |key| github::git(project, &["config", "--get", key]).filter(|value| !value.is_empty());
+    fn operator(&self, repo: &Path, refresh: bool, update: &mut Update<Profile>) {
+        let git = |key| github::git(repo, &["config", "--get", key]).filter(|value| !value.is_empty());
         let name = git("user.name");
         let email = git("user.email");
         let path = Path::new("operator.json");
@@ -181,7 +181,7 @@ impl Inner {
             let name = name.as_deref().or_else(|| account.and_then(|account| account.name.as_deref()));
             let mut snapshot = profile(name, email.as_deref(), login, avatar);
             snapshot.github_status = status;
-            self.memory().operators.insert(project.to_owned(), snapshot.clone());
+            self.memory().operators.insert(repo.to_owned(), snapshot.clone());
             update.send(snapshot, avatar_refreshed);
         };
         let cached_account = cached.as_ref().map(|entry| &entry.value);
@@ -190,7 +190,7 @@ impl Inner {
         let refreshed = if !refresh && cached.as_ref().is_some_and(Entry::fresh) {
             None
         } else {
-            match github::current_user(self.runner.as_ref(), project) {
+            match github::current_user(self.runner.as_ref(), repo) {
                 Ok(account) => Some(account),
                 Err(CommandError::Failed) if cached_account.is_some() => None,
                 Err(error) => {
@@ -214,10 +214,10 @@ impl Inner {
         }
     }
 
-    fn authors(&self, project: &Path, authors: &[CommitAuthor], update: &mut Update<Vec<Profile>>) {
-        let Some(repo) = github::repository(project) else {
-            self.memory().projects.remove(project);
-            let snapshot = self.memory().authors(project, authors);
+    fn authors(&self, folder: &Path, authors: &[CommitAuthor], update: &mut Update<Vec<Profile>>) {
+        let Some(repo) = github::repository(folder) else {
+            self.memory().repos.remove(folder);
+            let snapshot = self.memory().authors(folder, authors);
             update.send(snapshot, false);
             return;
         };
@@ -237,14 +237,14 @@ impl Inner {
                 accounts.insert(key, entry.value);
             }
         }
-        self.publish_authors(project, &repo, authors, &accounts, update, false);
+        self.publish_authors(folder, &repo, authors, &accounts, update, false);
         for batch in pending.chunks(github::BATCH_SIZE) {
-            for (key, account) in github::commit_accounts(self.runner.as_ref(), project, &repo, batch) {
+            for (key, account) in github::commit_accounts(self.runner.as_ref(), folder, &repo, batch) {
                 self.cache.save(&Cache::commit_path(&repo, &key), &account);
                 accounts.insert(key, account);
             }
         }
-        let avatars = self.publish_authors(project, &repo, authors, &accounts, update, false);
+        let avatars = self.publish_authors(folder, &repo, authors, &accounts, update, false);
         // Bound simultaneous downloads for histories containing many unique authors.
         let avatar_refreshed = thread::scope(|scope| {
             let mut workers = Vec::new();
@@ -263,12 +263,12 @@ impl Inner {
             }
             refreshed
         });
-        self.publish_authors(project, &repo, authors, &accounts, update, avatar_refreshed);
+        self.publish_authors(folder, &repo, authors, &accounts, update, avatar_refreshed);
     }
 
     fn publish_authors(
         &self,
-        project: &Path,
+        folder: &Path,
         repo: &Repository,
         authors: &[CommitAuthor],
         accounts: &HashMap<String, Option<Account>>,
@@ -288,7 +288,7 @@ impl Inner {
         let cached: Vec<_> =
             avatars.keys().map(|login| (login.clone(), self.cache.avatar(login).map(|(path, _)| path))).collect();
         let mut memory = self.memory();
-        memory.projects.insert(project.to_owned(), repo.clone());
+        memory.repos.insert(folder.to_owned(), repo.clone());
         let repo_logins = memory.logins.entry(repo.clone()).or_default();
         for (sha, account) in accounts {
             if let Some(login) = account.as_ref().and_then(|account| github::normalize_login(&account.login)) {
@@ -304,7 +304,7 @@ impl Inner {
                 memory.avatars.remove(&login);
             }
         }
-        let snapshot = memory.authors(project, authors);
+        let snapshot = memory.authors(folder, authors);
         drop(memory);
         update.send(snapshot, avatar_refreshed);
         avatars.into_values().collect()
@@ -320,8 +320,8 @@ impl Inner {
 }
 
 impl Memory {
-    fn authors(&self, project: &Path, authors: &[CommitAuthor]) -> Vec<Profile> {
-        let repo = self.projects.get(project);
+    fn authors(&self, repo: &Path, authors: &[CommitAuthor]) -> Vec<Profile> {
+        let repo = self.repos.get(repo);
         authors
             .iter()
             .map(|author| {

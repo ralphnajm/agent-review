@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use ar_agents::config::{Hook, ProjectConfig, Scope};
+use ar_agents::config::{Hook, RepoConfig, Scope};
 use ar_agents::mcp::{Found, Plan, Planned, PlannedTransport, RemoteKind, Secret, Server, Transport};
 use ar_agents::{DetectedAgent, SlashCommand, Source};
 use serde_json::Value as Json;
@@ -24,21 +24,21 @@ pub(crate) fn codex_home(home: &Path) -> PathBuf {
     std::env::var_os("CODEX_HOME").filter(|dir| !dir.is_empty()).map_or_else(|| home.join(".codex"), PathBuf::from)
 }
 
-pub fn project_config(project: &Path, home: &Path) -> ProjectConfig {
-    read_project(project, home, &codex_home(home))
+pub fn repo_config(repo: &Path, home: &Path) -> RepoConfig {
+    read_repo(repo, home, &codex_home(home))
 }
 
-fn read_project(project: &Path, home: &Path, codex: &Path) -> ProjectConfig {
+fn read_repo(repo: &Path, home: &Path, codex: &Path) -> RepoConfig {
     let user = read_document(&codex.join("config.toml")).unwrap_or_default();
-    let repo = read_document(&project.join(PROJECT_CONFIG)).unwrap_or_default();
+    let settings = read_document(&repo.join(PROJECT_CONFIG)).unwrap_or_default();
     let profile = user
         .get("profile")
         .and_then(Item::as_str)
         .and_then(|name| table(user.as_table(), "profiles")?.get(name))
         .and_then(Item::as_table_like);
-    let layers: [(Scope, &dyn TableLike); 2] = [(Scope::User, user.as_table()), (Scope::Project, repo.as_table())];
+    let layers: [(Scope, &dyn TableLike); 2] = [(Scope::User, user.as_table()), (Scope::Project, settings.as_table())];
     let setting = |key| {
-        repo.get(key).map(|item| (item, Scope::Project)).or_else(|| {
+        settings.get(key).map(|item| (item, Scope::Project)).or_else(|| {
             profile.and_then(|table| table.get(key)).or_else(|| user.get(key)).map(|item| (item, Scope::User))
         })
     };
@@ -57,10 +57,10 @@ fn read_project(project: &Path, home: &Path, codex: &Path) -> ProjectConfig {
         Some((policy, scope))
     });
     let sandbox = text("sandbox_mode").or_else(|| text("default_permissions"));
-    let mut config = ProjectConfig {
+    let mut config = RepoConfig {
         model: paired_setting(text("model"), text("model_reasoning_effort"), "reasoning effort"),
         default_mode: paired_setting(approval, sandbox, "sandbox"),
-        ..ProjectConfig::default()
+        ..RepoConfig::default()
     };
     for (scope, settings) in layers {
         if let Some(vars) = table(settings, "shell_environment_policy").and_then(|policy| table(policy, "set")) {
@@ -72,22 +72,22 @@ fn read_project(project: &Path, home: &Path, codex: &Path) -> ProjectConfig {
     config.env.sort_by(|(name, _), (other, _)| name.cmp(other));
     config.env.retain(|(name, scope)| seen.insert((name.clone(), *scope as u8)));
     config.hooks.extend(file_hooks(&codex.join("hooks.json"), Scope::User));
-    config.hooks.extend(file_hooks(&project.join(".codex/hooks.json"), Scope::Project));
+    config.hooks.extend(file_hooks(&repo.join(".codex/hooks.json"), Scope::Project));
     for (dir, source) in [
         (home.join(".agents/skills"), Source::User),
         (codex.join("skills"), Source::User),
-        (project.join(".agents/skills"), Source::Project),
-        (project.join(".codex/skills"), Source::Project),
+        (repo.join(".agents/skills"), Source::Project),
+        (repo.join(".codex/skills"), Source::Project),
     ] {
         config.commands.extend(skills(&dir, source));
     }
     // A skill found in two folders shows once.
     let mut seen = HashSet::new();
     config.commands.retain(|command| seen.insert((command.name.clone(), command.source)));
-    // ProjectConfig has no instruction-file field. Check presence without opening the documents.
+    // RepoConfig has no instruction-file field. Check presence without opening the documents.
     tracing::debug!(
         user_instructions = has_instructions(codex),
-        project_instructions = has_instructions(project),
+        repo_instructions = has_instructions(repo),
         "Checked Codex instruction files"
     );
     config
@@ -128,17 +128,17 @@ fn strings(item: Option<&Item>) -> impl Iterator<Item = &str> {
 }
 
 /// Codex's own files that can hold MCP servers: the user's in `home`, and
-/// `project`'s when given.
-pub fn mcp_files(project: Option<&Path>, home: &Path) -> Vec<PathBuf> {
+/// `repo`'s when given.
+pub fn mcp_files(repo: Option<&Path>, home: &Path) -> Vec<PathBuf> {
     let mut files = vec![codex_home(home).join("config.toml")];
-    files.extend(project.map(|project| project.join(PROJECT_CONFIG)));
+    files.extend(repo.map(|repo| repo.join(PROJECT_CONFIG)));
     files
 }
 
 /// The MCP servers set up in Codex's own files, whole: the user's in `home`
-/// and, when `project` is given, those its `.codex/config.toml` adds or changes.
-pub fn own_servers(project: Option<&Path>, home: &Path) -> Vec<Found> {
-    read_servers(project, &codex_home(home))
+/// and, when `repo` is given, those its `.codex/config.toml` adds or changes.
+pub fn own_servers(repo: Option<&Path>, home: &Path) -> Vec<Found> {
+    read_servers(repo, &codex_home(home))
 }
 
 /// The names of the MCP servers Codex's own files set up for a session in
@@ -162,12 +162,12 @@ fn server_names(folders: &[&Path], codex: &Path) -> Vec<String> {
     names.into_iter().collect()
 }
 
-fn read_servers(project: Option<&Path>, codex: &Path) -> Vec<Found> {
+fn read_servers(repo: Option<&Path>, codex: &Path) -> Vec<Found> {
     let user = read_document(&codex.join("config.toml")).unwrap_or_default();
-    let repo = project.map(|project| read_document(&project.join(PROJECT_CONFIG)).unwrap_or_default());
+    let repo = repo.map(|repo| read_document(&repo.join(PROJECT_CONFIG)).unwrap_or_default());
     let layers = std::iter::once((Scope::User, user.as_table() as &dyn TableLike))
         .chain(repo.as_ref().map(|repo| (Scope::Project, repo.as_table() as &dyn TableLike)));
-    // A project's file can change one of the user's servers: a later layer's fields win.
+    // A repo's file can change one of the user's servers: a later layer's fields win.
     let mut servers: Vec<(String, Scope, Vec<&dyn TableLike>)> = Vec::new();
     for (scope, settings) in layers {
         for (name, server) in table(settings, MCP_SERVERS).into_iter().flat_map(TableLike::iter) {
@@ -249,16 +249,16 @@ fn sign_in_args(server: &Planned) -> Result<Vec<String>> {
 /// Signs the user in to `server` (in their browser, which Codex opens), a
 /// server the app gives Codex's sessions and its own files don't name.
 /// Codex keeps the sign-in with its own, for every later session given it.
-pub fn sign_in_mcp(agent: &DetectedAgent, project: &Path, server: &Server) -> Result<()> {
+pub fn sign_in_mcp(agent: &DetectedAgent, repo: &Path, server: &Server) -> Result<()> {
     let plan = Plan::from_env(std::slice::from_ref(server));
     let args = sign_in_args(&plan.servers[0])?;
     let mut help = Command::new(&agent.path);
-    help.args(["mcp", "login", "--help"]).current_dir(project);
+    help.args(["mcp", "login", "--help"]).current_dir(repo);
     if run_mcp(&mut help, Duration::from_secs(5), "Codex MCP login availability check").is_err() {
         bail!("This Codex CLI doesn't support MCP sign-in with `codex mcp login`.");
     }
     let mut command = Command::new(&agent.path);
-    command.args(args).envs(plan.env.iter().map(|(name, value)| (name, value.expose()))).current_dir(project);
+    command.args(args).envs(plan.env.iter().map(|(name, value)| (name, value.expose()))).current_dir(repo);
     run_mcp(&mut command, Duration::from_mins(5), "MCP sign-in")
 }
 
@@ -456,17 +456,17 @@ mod tests {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/config");
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
-        let project = dir.path().join("project");
+        let repo = dir.path().join("project");
         copy(&source.join("home"), &home);
-        copy(&source.join("project"), &project);
-        (dir, home, project)
+        copy(&source.join("project"), &repo);
+        (dir, home, repo)
     }
 
     #[test]
-    fn reads_project_and_user_settings_without_env_values() {
-        let (_dir, home, project) = fixture();
+    fn reads_repo_and_user_settings_without_env_values() {
+        let (_dir, home, repo) = fixture();
         let codex = home.join(".codex");
-        let config = read_project(&project, &home, &codex);
+        let config = read_repo(&repo, &home, &codex);
         assert_eq!(config.model, Some(("quartz-large (reasoning effort high, user)".into(), Scope::Project)));
         assert_eq!(config.default_mode, Some(("on-request (sandbox workspace-write, repo)".into(), Scope::User)));
         let env: Vec<_> = config.env.iter().map(|(name, scope)| (name.as_str(), *scope)).collect();
@@ -515,31 +515,31 @@ mod tests {
                 },
             ]
         );
-        assert!(has_instructions(&project));
+        assert!(has_instructions(&repo));
         assert!(!has_instructions(&codex));
     }
 
     #[test]
     fn missing_or_broken_config_keeps_readable_settings() {
-        let (_dir, home, project) = fixture();
+        let (_dir, home, repo) = fixture();
         let codex = home.join(".codex");
-        assert_eq!(read_project(&project, &home, &home.join("missing")).env, [("PROJECT_FLAG".into(), Scope::Project)]);
-        fs::write(project.join(PROJECT_CONFIG), "this isn't TOML").unwrap();
-        let config = read_project(&project, &home, &codex);
+        assert_eq!(read_repo(&repo, &home, &home.join("missing")).env, [("PROJECT_FLAG".into(), Scope::Project)]);
+        fs::write(repo.join(PROJECT_CONFIG), "this isn't TOML").unwrap();
+        let config = read_repo(&repo, &home, &codex);
         assert_eq!(config.model, Some(("quartz-small (reasoning effort high)".into(), Scope::User)));
         assert_eq!(config.hooks.len(), 2);
         // The user's servers still read; the broken file's don't.
-        let names: Vec<_> = read_servers(Some(&project), &codex).into_iter().map(|server| server.name).collect();
+        let names: Vec<_> = read_servers(Some(&repo), &codex).into_iter().map(|server| server.name).collect();
         assert_eq!(names, ["indexer", "catalog"]);
     }
 
     #[test]
     fn reads_its_own_servers_whole_for_import_and_changes_nothing() {
-        let (_dir, home, project) = fixture();
+        let (_dir, home, repo) = fixture();
         let codex = home.join(".codex");
-        let files = [codex.join("config.toml"), project.join(PROJECT_CONFIG)];
+        let files = [codex.join("config.toml"), repo.join(PROJECT_CONFIG)];
         let before: Vec<_> = files.iter().map(|file| fs::read_to_string(file).unwrap()).collect();
-        let found = read_servers(Some(&project), &codex);
+        let found = read_servers(Some(&repo), &codex);
         let servers: Vec<_> = found.iter().map(|server| (server.name.as_str(), server.scope, server.enabled)).collect();
         assert_eq!(
             servers,
@@ -575,10 +575,10 @@ mod tests {
                 ],
             }
         );
-        // Without a project, the user's own.
+        // Without a repo, the user's own.
         let user: Vec<_> = read_servers(None, &codex).into_iter().map(|server| (server.name, server.enabled)).collect();
         assert_eq!(user, [("indexer".to_owned(), true), ("catalog".to_owned(), true)]);
-        assert_eq!(server_names(&[&project], &codex), ["catalog", "indexer", "reader", "worksheet"]);
+        assert_eq!(server_names(&[&repo], &codex), ["catalog", "indexer", "reader", "worksheet"]);
         let after: Vec<_> = files.iter().map(|file| fs::read_to_string(file).unwrap()).collect();
         assert_eq!(before, after);
     }

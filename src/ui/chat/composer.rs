@@ -412,7 +412,7 @@ impl ChatView {
                                 });
                             })),
                     )
-                    // A bot's home isn't a project: no project or branch there.
+                    // A bot's home isn't a repo: no repo or branch there.
                     .when(self.thread(cx).bot.is_none(), |row| row.child(self.render_workspace_chip(cx)))
                     // The thread's task: its status and title, opening it.
                     .children(self.workspace.as_ref().and_then(gpui::WeakEntity::upgrade).and_then(|workspace| {

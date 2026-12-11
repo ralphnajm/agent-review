@@ -41,7 +41,7 @@ use ar_tasks::{Task, TaskId, Tasks, ThreadRef};
 /// Which threads the list of chats shows: chats the
 /// operator started, not the threads tasks run in (done or trashed ones too)
 /// nor bots' homes. Holds the threads left out; thread IDs are unique across
-/// projects.
+/// repos.
 pub(super) struct UserChats<'a>(HashSet<&'a str>);
 
 impl<'a> UserChats<'a> {
@@ -100,10 +100,10 @@ impl Heading {
     }
 }
 
-/// A chat: its project and its place in the project's threads.
+/// A chat: its repo and its place in the repo's threads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ChatAt {
-    project: PathBuf,
+    repo: PathBuf,
     index: usize,
     done: bool,
 }
@@ -195,9 +195,9 @@ impl Checkout {
     }
 }
 
-fn open_thread_item(workspace: Entity<WorkspaceView>, project: PathBuf, id: String) -> PopupMenuItem {
+fn open_thread_item(workspace: Entity<WorkspaceView>, repo: PathBuf, id: String) -> PopupMenuItem {
     PopupMenuItem::new("Open").on_click(move |_, window, cx| {
-        workspace.update(cx, |this, cx| this.open_thread(&project, &id, window, cx));
+        workspace.update(cx, |this, cx| this.open_thread(&repo, &id, window, cx));
     })
 }
 
@@ -238,12 +238,12 @@ fn add_worktree_action(
         if let Some(Removal::Safe(landed)) = removal {
             let _ = menu.update_in(cx, |menu, window, cx| {
                 menu.rebuild(window, cx, |menu, _, _| {
-                    let (project, id) = (thread.repo.clone(), thread.id.clone());
+                    let (repo, id) = (thread.repo.clone(), thread.id.clone());
                     let view = workspace.clone();
-                    let menu = menu.item(open_thread_item(workspace.clone(), project.clone(), id.clone())).item(
+                    let menu = menu.item(open_thread_item(workspace.clone(), repo.clone(), id.clone())).item(
                         PopupMenuItem::new("Remove worktree").on_click(move |_, _, cx| {
                             workspace.update(cx, |this, cx| {
-                                if let Some(runner) = this.load_runner(&project, &id, cx) {
+                                if let Some(runner) = this.load_runner(&repo, &id, cx) {
                                     runner.update(cx, |runner, cx| {
                                         runner.remove_checked_worktree(&folder, landed.clone(), cx);
                                     });
@@ -270,12 +270,12 @@ impl WorkspaceView {
             return;
         };
         let hub = crate::data::database().clone();
-        let projects = self.workspace.projects().to_vec();
+        let repos = self.workspace.repos().to_vec();
         cx.spawn_in(window, async move |this, cx| {
             let id = thread.id.clone();
             let (worktree, note) = cx
                 .background_spawn(async move {
-                    let shared = projects.contains(&folder)
+                    let shared = repos.contains(&folder)
                         || hub.read(ar_store::thread_data::all).map_or(true, |threads| {
                             threads
                                 .iter()
@@ -336,14 +336,14 @@ impl WorkspaceView {
     fn chat_keys(&self, cx: &App) -> Vec<ChatKey> {
         let user_chats = self.user_chats();
         let mut keys = Vec::new();
-        for project in self.workspace.chat_projects() {
-            for (index, thread) in self.workspace.threads(project).iter().enumerate() {
+        for repo in self.workspace.chat_repos() {
+            for (index, thread) in self.workspace.threads(repo).iter().enumerate() {
                 if !user_chats.contains(&thread.id, &thread.participants) {
                     continue;
                 }
                 let done = self.thread_state(thread, cx) == ThreadState::Done;
                 keys.push(ChatKey {
-                    at: ChatAt { project: project.to_path_buf(), index, done },
+                    at: ChatAt { repo: repo.to_path_buf(), index, done },
                     id: thread.id.clone(),
                     updated: thread.updated,
                     finished: thread.finished_at(),
@@ -356,15 +356,15 @@ impl WorkspaceView {
     /// The active chats in sidebar order, for the keys that step through them.
     pub(super) fn chat_order(&self, cx: &App) -> Vec<(PathBuf, String)> {
         let (active, _) = sort_chats(self.chat_keys(cx));
-        active.into_iter().map(|chat| (chat.at.project, chat.id)).collect()
+        active.into_iter().map(|chat| (chat.at.repo, chat.id)).collect()
     }
 
     pub(super) fn done_conversations(&self, cx: &App) -> Vec<(ThreadRef, String)> {
         let (_, done) = sort_chats(self.chat_keys(cx));
         done.into_iter()
             .filter_map(|chat| {
-                let title = self.workspace.threads(&chat.at.project).get(chat.at.index)?.title.clone();
-                Some((ThreadRef { repo: chat.at.project, id: chat.id }, title))
+                let title = self.workspace.threads(&chat.at.repo).get(chat.at.index)?.title.clone();
+                Some((ThreadRef { repo: chat.at.repo, id: chat.id }, title))
             })
             .collect()
     }
@@ -410,13 +410,13 @@ impl WorkspaceView {
             .chain(workers.iter().map(|(thread, _, _)| (thread.repo.as_path(), thread.id.as_str())));
         let mut activity = BotActivity { asks: self.bot_asks(bot, cx), ..BotActivity::default() };
         let mut resumes = None::<i64>;
-        for (index, (project, id)) in threads.enumerate() {
-            let meta = self.workspace.thread(project, id);
+        for (index, (repo, id)) in threads.enumerate() {
+            let meta = self.workspace.thread(repo, id);
             let state = match self.runners.get(id) {
                 Some(runner) => Some(runner.read(cx).state()),
                 None => meta.map(|meta| self.thread_state(meta, cx)),
             };
-            activity.unread |= self.thread_unread_for_user(project, id, cx);
+            activity.unread |= self.thread_unread_for_user(repo, id, cx);
             match state {
                 Some(ThreadState::Running) if index == 0 => activity.working = true,
                 Some(ThreadState::Running) => activity.tasks_working += 1,
@@ -464,12 +464,12 @@ impl WorkspaceView {
             .collect()
     }
 
-    fn thread_checkout(&self, project: &Path, thread: &ThreadMeta, cx: &App) -> Checkout {
+    fn thread_checkout(&self, repo: &Path, thread: &ThreadMeta, cx: &App) -> Checkout {
         let saved = || Checkout { folder: thread.workspace.clone(), branch: thread.branch.clone() };
         if let Some(runner) = self.runners.get(&thread.id) {
             let folder = runner.read(cx).folder().read(cx);
             Checkout {
-                folder: (folder.path() != project).then(|| folder.path().to_path_buf()),
+                folder: (folder.path() != repo).then(|| folder.path().to_path_buf()),
                 branch: folder.info.branch.clone().or_else(|| thread.branch.clone()),
             }
         } else {
@@ -477,13 +477,13 @@ impl WorkspaceView {
         }
     }
 
-    /// Where a chat of `project` works, unless that's the repo's own folder on
+    /// Where a chat of `repo` works, unless that's the repo's own folder on
     /// its base branch: its worktree, or its branch.
-    fn checkout_label(&self, project: &Path, checkout: Checkout, cx: &App) -> Option<String> {
+    fn checkout_label(&self, repo: &Path, checkout: Checkout, cx: &App) -> Option<String> {
         if checkout.folder.is_some() {
             return Some(checkout.label());
         }
-        let base = self.folders.get(project).and_then(|folder| folder.read(cx).info.base_branch.clone());
+        let base = self.folders.get(repo).and_then(|folder| folder.read(cx).info.base_branch.clone());
         checkout.branch.filter(|branch| match &base {
             Some(base) => branch != base,
             None => branch != "main" && branch != "master",
@@ -491,13 +491,13 @@ impl WorkspaceView {
     }
 
     /// The repo of a chat, with its branch or worktree when it isn't the default.
-    /// The repo a chat of `project` works in, and where in it; none for a chat with no repo.
-    fn repo_label(&self, project: &Path, checkout: Checkout, cx: &App) -> Option<String> {
-        if project == self.workspace.no_repo() {
+    /// The repo a chat of `repo` works in, and where in it; none for a chat with no repo.
+    fn repo_label(&self, repo: &Path, checkout: Checkout, cx: &App) -> Option<String> {
+        if repo == self.workspace.no_repo() {
             return None;
         }
-        let name = path_name(project);
-        Some(match self.checkout_label(project, checkout, cx) {
+        let name = path_name(repo);
+        Some(match self.checkout_label(repo, checkout, cx) {
             Some(checkout) => format!("{name} · {checkout}"),
             None => name,
         })
@@ -505,19 +505,19 @@ impl WorkspaceView {
 
     /// The open chat's repo and checkout, while it's a new one not sent yet.
     fn new_chat_place(&self, cx: &App) -> Option<(PathBuf, Checkout)> {
-        let project = self.workspace.active()?;
-        let chat = self.open_chat(project)?;
+        let repo = self.workspace.active()?;
+        let chat = self.open_chat(repo)?;
         let runner = chat.read(cx).runner().read(cx);
         // A thread with no message yet; one emptied by editing its only message keeps its row.
-        if runner.meta(cx).is_some() || self.workspace.thread(project, runner.id()).is_some() {
+        if runner.meta(cx).is_some() || self.workspace.thread(repo, runner.id()).is_some() {
             return None;
         }
         let folder = runner.folder().read(cx);
         let checkout = Checkout {
-            folder: (folder.path() != project).then(|| folder.path().to_path_buf()),
+            folder: (folder.path() != repo).then(|| folder.path().to_path_buf()),
             branch: folder.info.branch.clone(),
         };
-        Some((project.to_path_buf(), checkout))
+        Some((repo.to_path_buf(), checkout))
     }
 
     /// The bots, then the chats.
@@ -549,10 +549,10 @@ impl WorkspaceView {
             Row::Worker { bot, thread, task } => self.render_worker_row(bot, thread, *task, cx),
             Row::Draft => self.render_draft_row(cx),
             Row::Chat(at) => {
-                let Some(thread) = self.workspace.threads(&at.project).get(at.index) else {
+                let Some(thread) = self.workspace.threads(&at.repo).get(at.index) else {
                     return div().into_any_element();
                 };
-                self.render_chat_row(&at.project, thread, cx)
+                self.render_chat_row(&at.repo, thread, cx)
             }
         }
     }
@@ -723,7 +723,7 @@ impl WorkspaceView {
 
     fn render_draft_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let repo = self.new_chat_place(cx).and_then(|(project, checkout)| self.repo_label(&project, checkout, cx));
+        let repo_label = self.new_chat_place(cx).and_then(|(repo, checkout)| self.repo_label(&repo, checkout, cx));
         h_flex()
             .mx_1()
             .h_full()
@@ -734,7 +734,7 @@ impl WorkspaceView {
             .text_color(theme.sidebar_accent_foreground)
             .child(icon(IconName::Circle, IconSize::Sm).text_color(theme.muted_foreground))
             .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child("New chat"))
-            .children(repo.map(|repo| {
+            .children(repo_label.map(|repo| {
                 div()
                     .min_w_0()
                     .truncate()
@@ -745,16 +745,16 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    fn render_chat_row(&self, project: &Path, thread: &ThreadMeta, cx: &mut Context<Self>) -> AnyElement {
+    fn render_chat_row(&self, repo: &Path, thread: &ThreadMeta, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let state = self.thread_state(thread, cx);
         let runner = self.runners.get(&thread.id);
         let activity = runner.and_then(|runner| runner.read(cx).activity());
         let selected = !self.sidebar.history_open
             && !self.bot_side()
-            && self.workspace.active() == Some(project)
-            && self.open.get(project).is_some_and(|open| *open == thread.id);
-        let project = project.to_path_buf();
+            && self.workspace.active() == Some(repo)
+            && self.open.get(repo).is_some_and(|open| *open == thread.id);
+        let repo = repo.to_path_buf();
         let id = thread.id.clone();
         let timestamp = if state == ThreadState::Done { thread.finished_at() } else { thread.updated };
         let marker = if state == ThreadState::Running {
@@ -780,15 +780,14 @@ impl WorkspaceView {
                 .into_any_element()
         };
         let title = SharedString::from(thread.title.clone());
-        let checkout = self.thread_checkout(&project, thread, cx);
-        let worktree = (state == ThreadState::Done && project != self.workspace.no_repo())
-            .then(|| checkout.folder.clone())
-            .flatten();
-        let repo = self.repo_label(&project, checkout, cx);
+        let checkout = self.thread_checkout(&repo, thread, cx);
+        let worktree =
+            (state == ThreadState::Done && repo != self.workspace.no_repo()).then(|| checkout.folder.clone()).flatten();
+        let repo_label = self.repo_label(&repo, checkout, cx);
         let workspace = cx.entity();
-        let (open_project, open_id) = (project.clone(), id.clone());
+        let (open_repo, open_id) = (repo.clone(), id.clone());
         let is_bot_home = self.bot_of_thread(&id).is_some();
-        let thread_ref = ThreadRef { repo: project.clone(), id: id.clone() };
+        let thread_ref = ThreadRef { repo: repo.clone(), id: id.clone() };
         let can_delete = self.can_delete_chat(&thread_ref);
         h_flex()
             .id(SharedString::from(format!("thread-{id}")))
@@ -803,7 +802,7 @@ impl WorkspaceView {
             .cursor_pointer()
             .when(selected, |row| row.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
             .hover(|style| style.bg(theme.sidebar_accent))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_thread(&open_project, &open_id, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_thread(&open_repo, &open_id, window, cx)))
             .child(marker)
             .child(
                 v_flex()
@@ -811,12 +810,9 @@ impl WorkspaceView {
                     .min_w_0()
                     .child(div().truncate().when(selected, |row| row.font_weight(FontWeight::SEMIBOLD)).child(title))
                     .child(
-                        h_flex()
-                            .min_w_0()
-                            .gap_1()
-                            .text(Text::Xs, cx)
-                            .text_color(theme.muted_foreground)
-                            .children(repo.map(|repo| div().min_w_0().truncate().child(SharedString::from(repo)))),
+                        h_flex().min_w_0().gap_1().text(Text::Xs, cx).text_color(theme.muted_foreground).children(
+                            repo_label.map(|repo| div().min_w_0().truncate().child(SharedString::from(repo))),
+                        ),
                     ),
             )
             .child(
@@ -826,23 +822,23 @@ impl WorkspaceView {
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from(relative_time(now(), timestamp))),
             )
-            .when(self.thread_unread_for_user(&project, &id, cx), |row| row.child(super::notifications::unread_dot(cx)))
+            .when(self.thread_unread_for_user(&repo, &id, cx), |row| row.child(super::notifications::unread_dot(cx)))
             .context_menu(move |menu, window, cx| {
-                let mut menu = menu.item(open_thread_item(workspace.clone(), project.clone(), id.clone()));
+                let mut menu = menu.item(open_thread_item(workspace.clone(), repo.clone(), id.clone()));
                 if matches!(state, ThreadState::Done) {
                     if let Some(folder) = worktree.clone() {
                         add_worktree_action(workspace.clone(), thread_ref.clone(), folder, can_delete, window, cx);
                     }
                 } else if state != ThreadState::Running {
-                    let (project, id, workspace) = (project.clone(), id.clone(), workspace.clone());
-                    let thread = ThreadRef { repo: project.clone(), id: id.clone() };
+                    let (repo, id, workspace) = (repo.clone(), id.clone(), workspace.clone());
+                    let thread = ThreadRef { repo: repo.clone(), id: id.clone() };
                     let picker = workspace.clone();
                     menu = menu
                         .when(!is_bot_home, |menu| {
                             menu.item(PopupMenuItem::new("Mark done").on_click(move |_, window, cx| {
                                 workspace.update(cx, |this, cx| {
                                     if !this.runners.get(&id).is_some_and(|runner| runner.read(cx).is_busy()) {
-                                        this.mark_done(&project, &id, window, cx);
+                                        this.mark_done(&repo, &id, window, cx);
                                     }
                                 });
                             }))
@@ -1051,7 +1047,7 @@ mod tests {
 
     #[test]
     fn only_operator_started_chats_belong_in_the_list() {
-        let project = PathBuf::from("/work/demo");
+        let repo = PathBuf::from("/work/demo");
         let mut tasks = Tasks::default();
         let task = tasks
             .apply(&Role::Operator, Op::Create(NewTask { title: "Work".into(), ..NewTask::default() }), 1)
@@ -1059,7 +1055,7 @@ mod tests {
             .created
             .unwrap();
         for (id, executing) in [("context", false), ("worker", true)] {
-            let thread = ThreadRef { repo: project.clone(), id: id.into() };
+            let thread = ThreadRef { repo: repo.clone(), id: id.into() };
             tasks.apply(&Role::App, Op::Attach { id: task, thread, executing }, 2).unwrap();
         }
 
@@ -1080,13 +1076,8 @@ mod tests {
         assert!(chats.contains("context", &operator));
     }
 
-    fn chat(project: &str, index: usize, id: &str, updated: i64, done: bool) -> ChatKey {
-        ChatKey {
-            at: ChatAt { project: PathBuf::from(project), index, done },
-            id: id.into(),
-            updated,
-            finished: updated,
-        }
+    fn chat(repo: &str, index: usize, id: &str, updated: i64, done: bool) -> ChatKey {
+        ChatKey { at: ChatAt { repo: PathBuf::from(repo), index, done }, id: id.into(), updated, finished: updated }
     }
 
     fn bot(id: &str, workers: &[&str]) -> BotKey {

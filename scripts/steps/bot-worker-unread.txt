@@ -14,10 +14,10 @@ item OK: hello watcher
 entity thread "title=hello watcher" state=idle
 move 835 444
 mark
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Check the index\", \"repo\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Check the index\", \"repo\": \"$REPO\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 entity task "title=Check the index" status=in_development idle=true
-sql SELECT count(*) FROM entities AS ui JOIN json_each(ui.body, '$.value') AS project JOIN json_each(project.value) AS unread JOIN entities AS worker ON worker.id = unread.value WHERE ui.kind = 'ui_state' AND ui.id = 'unread_threads' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task AH-1: Check the index' => 0
+sql SELECT count(*) FROM entities AS ui JOIN json_each(ui.body, '$.value') AS repo JOIN json_each(repo.value) AS unread JOIN entities AS worker ON worker.id = unread.value WHERE ui.kind = 'ui_state' AND ui.id = 'unread_threads' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task AH-1: Check the index' => 0
 within 28 item The agent on AH-1 (Check the index) stopped without completing it
 entity thread "title=hello watcher" state=idle
 click Show task threads

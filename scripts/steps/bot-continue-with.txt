@@ -6,7 +6,7 @@
 # message with `limit`.
 # setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
-# An operator's chat in the project, which the task isn't for.
+# An operator's chat in the repo, which the task isn't for.
 click 835 444
 type plain chat
 key Return
@@ -18,7 +18,7 @@ type hello watcher
 key Return
 item OK: hello watcher
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Keep the notes\", \"purpose\": \"Reach the limit.\", \"repo\": \"$PROJECT\", \"assignee\": \"codex\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Keep the notes\", \"purpose\": \"Reach the limit.\", \"repo\": \"$REPO\", \"assignee\": \"codex\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 entity task "title=Keep the notes" agent.kind=codex
 within 20 entity thread "title=Task AH-1: Keep the notes" agent=codex state=paused

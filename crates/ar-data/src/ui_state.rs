@@ -101,7 +101,7 @@ const MIGRATIONS: [fn(serde_json::Value) -> serde_json::Value; 9] = [
 ];
 
 /// Turns the Threads and Bots sections into Conversations, which has no
-/// search (see [`no_conversations_search`]): the bot shown unless Threads was, and no collapsed groups (projects and
+/// search (see [`no_conversations_search`]): the bot shown unless Threads was, and no collapsed groups (repos and
 /// checkouts aren't listed, and bots' task threads start closed now). A
 /// sidebar with `collapsed` is one from before.
 fn one_conversations_section(fields: &mut serde_json::Map<String, serde_json::Value>) {
@@ -151,8 +151,8 @@ fn board_filters_to_sets(mut value: serde_json::Value) -> serde_json::Value {
     let board = value.get("board").cloned().unwrap_or_default();
     let text = |key: &str| board.get(key).and_then(serde_json::Value::as_str).map(str::to_owned);
     let mut set = FilterSet::default();
-    if let Some(project) = board.get("scope").and_then(|scope| scope.get("project")).and_then(|path| path.as_str()) {
-        set.toggle("repo", project);
+    if let Some(repo) = board.get("scope").and_then(|scope| scope.get("project")).and_then(|path| path.as_str()) {
+        set.toggle("repo", repo);
     }
     let assignee = match text("who").as_deref() {
         Some("me") => Some("me"),
@@ -187,9 +187,10 @@ pub const DEBOUNCE: Duration = Duration::from_millis(500);
 #[serde(default)]
 pub struct UiState {
     pub version: u64,
-    /// Each project's state, by its folder.
-    pub projects: BTreeMap<PathBuf, ProjectState>,
-    /// The operator's chat open in Conversations, by its project and id;
+    /// Each repo's state, by its folder.
+    #[serde(alias = "projects")]
+    pub repos: BTreeMap<PathBuf, RepoState>,
+    /// The operator's chat open in Conversations, by its repo and id;
     /// none for a new one not sent yet.
     pub chat: Option<(PathBuf, String)>,
     /// Where the operator last picked for a chat to work, which a new chat
@@ -211,7 +212,7 @@ pub struct UiState {
     pub worked_open: BTreeMap<String, BTreeSet<usize>>,
     /// The navigation rail's sidebar.
     pub sidebar: SidebarState,
-    /// Threads with unseen activity, by project (including bot homes).
+    /// Threads with unseen activity, by repo (including bot homes).
     pub unread_threads: BTreeMap<PathBuf, BTreeSet<String>>,
     /// The category shown in Settings.
     pub settings_tab: Tab,
@@ -246,7 +247,7 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             version: VERSION,
-            projects: BTreeMap::new(),
+            repos: BTreeMap::new(),
             chat: None,
             last_pick: None,
             task: None,
@@ -410,7 +411,7 @@ pub struct NewTaskDraft {
     pub create_more: bool,
     pub title: String,
     pub description: String,
-    /// Its status, priority, assignee, project and blockers, as the app names them.
+    /// Its status, priority, assignee, repo, project and blockers, as the app names them.
     pub properties: serde_json::Value,
 }
 
@@ -512,7 +513,7 @@ pub struct SidebarState {
     pub expanded: BTreeSet<SidebarGroup>,
     pub history_open: bool,
     pub history_query: String,
-    /// The bot's task thread open in its place: its project and id.
+    /// The bot's task thread open in its place: its repo and id.
     pub bot_worker: Option<(PathBuf, String)>,
     /// What Repos shows in the main area, once a repo or file was opened.
     pub repo_page: Option<RepoPage>,
@@ -548,12 +549,12 @@ impl Default for SidebarState {
     }
 }
 
-/// A project's state.
+/// A repo's state.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct ProjectState {
+pub struct RepoState {
     /// The thread open in it, from before the open chat was kept for all
-    /// projects ([`UiState::chat`]): read on the first start since, then dropped.
+    /// repos ([`UiState::chat`]): read on the first start since, then dropped.
     pub thread: Option<String>,
     /// Whether its settings are open in place of the thread.
     pub settings_open: bool,
@@ -567,7 +568,7 @@ pub struct ProjectState {
 pub struct FileViewer {
     /// The viewer's tab, as it names them (such as `changes`).
     pub tab: String,
-    /// The file shown, relative to the project; none for the list of changes.
+    /// The file shown, relative to the repo; none for the list of changes.
     pub path: Option<String>,
     /// How it's shown, as the viewer names its modes (such as `diff`).
     pub mode: String,
@@ -624,9 +625,9 @@ pub fn chat_view(thread: &str) -> String {
     format!("chat:{thread}")
 }
 
-/// The scroll key of a file in a project's file viewer.
-pub fn file_view(project: &Path, path: &str) -> String {
-    format!("file:{}:{path}", project.display())
+/// The scroll key of a file in a repo's file viewer.
+pub fn file_view(repo: &Path, path: &str) -> String {
+    format!("file:{}:{path}", repo.display())
 }
 
 impl Snapshot for UiState {
@@ -666,7 +667,17 @@ pub fn import(hub: &Hub, file: &Path, data_dir: &Path) -> std::io::Result<()> {
         for migrate in MIGRATIONS.iter().skip(usize::try_from(version).unwrap_or(usize::MAX)) {
             value = migrate(value);
         }
-        Ok(serde_json::from_value(value)?)
+        let mut state: UiState = serde_json::from_value(value)?;
+        // These files predate Linear-style projects, even when a filter only says "none".
+        let pinned = state.quick_filters.values_mut().flat_map(|group| &mut group.items);
+        for filters in state.filters.values_mut().chain(pinned.map(|item| &mut item.filters)) {
+            for clause in &mut filters.clauses {
+                if clause.field == "project" {
+                    clause.field = "repo".into();
+                }
+            }
+        }
+        Ok(state)
     })
 }
 
@@ -801,13 +812,13 @@ impl UiStore {
         }
     }
 
-    /// Changes `project`'s state.
-    pub fn project(&self, project: &Path, change: impl FnOnce(&mut ProjectState)) {
+    /// Changes `repo`'s state.
+    pub fn repo(&self, repo: &Path, change: impl FnOnce(&mut RepoState)) {
         self.update(|state| {
-            let entry = state.projects.entry(project.to_path_buf()).or_default();
+            let entry = state.repos.entry(repo.to_path_buf()).or_default();
             change(entry);
-            if *entry == ProjectState::default() {
-                state.projects.remove(project);
+            if *entry == RepoState::default() {
+                state.repos.remove(repo);
             }
         });
     }
@@ -851,8 +862,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ui-state.json");
         let store = open(&path);
-        let project = Path::new("/work/demo");
-        store.project(project, |state| state.thread = Some("t1".into()));
+        let repo = Path::new("/work/demo");
+        store.repo(repo, |state| state.thread = Some("t1".into()));
         store.update(|state| {
             state.task = Some(42);
             state.board.list = true;
@@ -870,7 +881,7 @@ mod tests {
         store.flush().unwrap();
         let again = open(&path).get();
         assert_eq!(again.worked_open["t1"], BTreeSet::from([3, 40]));
-        assert_eq!(again.projects[project].thread.as_deref(), Some("t1"));
+        assert_eq!(again.repos[repo].thread.as_deref(), Some("t1"));
         assert_eq!((again.task, again.board.list), (Some(42), true));
         assert!(again.filters[TASKS_BOARD].clause("status").is_some_and(|clause| clause.negate));
         assert_eq!(again.scroll[&chat_view("t1")], Anchor { item: 12, offset: 30. });
@@ -896,13 +907,13 @@ mod tests {
     #[test]
     fn empty_entries_are_dropped() {
         let store = UiStore::in_memory();
-        let project = Path::new("/work/demo");
-        store.project(project, |state| state.settings_open = true);
+        let repo = Path::new("/work/demo");
+        store.repo(repo, |state| state.settings_open = true);
         store.scrolled(BOARD_VIEW.into(), Anchor { item: 3, offset: 0. });
-        store.project(project, |state| state.settings_open = false);
+        store.repo(repo, |state| state.settings_open = false);
         store.scrolled(BOARD_VIEW.into(), Anchor::default());
         let state = store.get();
-        assert!(state.projects.is_empty() && state.scroll.is_empty());
+        assert!(state.repos.is_empty() && state.scroll.is_empty());
     }
 
     #[test]
@@ -924,15 +935,15 @@ mod tests {
     fn the_sidebar_is_saved_and_read_back() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ui-state.json");
-        let project = PathBuf::from("/work/demo");
+        let repo = PathBuf::from("/work/demo");
         let sidebar = SidebarState {
             section: SidebarSection::Repos,
             visible: false,
             searches: [(SidebarSection::Tasks, "export".into())].into(),
             expanded: [
                 SidebarGroup::Bot("scout".into()),
-                SidebarGroup::Repo(project.clone()),
-                SidebarGroup::RepoFolder(project.clone(), "src".into()),
+                SidebarGroup::Repo(repo.clone()),
+                SidebarGroup::RepoFolder(repo.clone(), "src".into()),
                 SidebarGroup::DocFolder(2),
                 SidebarGroup::DocsArchived,
                 SidebarGroup::ProjectsArchived,
@@ -940,8 +951,8 @@ mod tests {
             .into(),
             history_open: true,
             history_query: "export".into(),
-            bot_worker: Some((project.clone(), "t1".into())),
-            repo_page: Some(RepoPage { repo: project, file: Some("src/main.rs".into()) }),
+            bot_worker: Some((repo.clone(), "t1".into())),
+            repo_page: Some(RepoPage { repo, file: Some("src/main.rs".into()) }),
             document: Some("DOC-3".into()),
             project: Some("p3".into()),
             review: Some(3),
@@ -1182,8 +1193,8 @@ mod tests {
             (state.bot.as_deref(), state.bot_settings_open, state.sidebar.bot_worker.clone()),
             (None, false, None)
         );
-        // Each project's open thread is still there, for the chat open last.
-        assert_eq!(state.projects[Path::new("/work/app")].thread.as_deref(), Some("t1"));
+        // Each repo's open thread is still there, for the chat open last.
+        assert_eq!(state.repos[Path::new("/work/app")].thread.as_deref(), Some("t1"));
         assert_eq!(state.chat, None);
         assert!(!state.scroll.contains_key("sidebar:threads") && state.scroll.contains_key("chat:t1"));
 
@@ -1247,15 +1258,31 @@ mod tests {
     const V8: &str = include_str!("../tests/fixtures/ui-state-v8.json");
 
     #[test]
+    fn old_file_filters_keep_their_repo_meaning() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui-state.json");
+        let filters = serde_json::json!({"clauses": [{"field": "project", "values": ["none"]}]});
+        let state = serde_json::json!({
+            "version": 9,
+            "filters": {"tasks.board": filters.clone()},
+            "quick_filters": {"tasks": {"items": [{"filters": filters}]}},
+        });
+        std::fs::write(&path, state.to_string()).unwrap();
+        let state = open(&path).get();
+        assert!(state.filters[TASKS_BOARD].has("repo", "none"));
+        assert!(state.quick_filters[TASKS].items[0].filters.has("repo", "none"));
+    }
+
+    #[test]
     fn real_files_of_each_current_version_are_imported() {
-        let project = Path::new("/home/user/work/app");
+        let repo = Path::new("/home/user/work/app");
         for (json, unread) in [(V7, None), (V8, Some("t2"))] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("ui-state.json");
             std::fs::write(&path, json).unwrap();
             let state = open(&path).get();
             assert_eq!(state.version, VERSION);
-            assert_eq!(state.projects[project].thread.as_deref(), Some("t1"));
+            assert_eq!(state.repos[repo].thread.as_deref(), Some("t1"));
             assert_eq!((state.task, state.bot.as_deref()), (Some(12), Some("scout")));
             assert_eq!(state.sidebar.section, SidebarSection::Tasks);
             assert_eq!(state.scroll[&chat_view("t1")], Anchor { item: 4, offset: 12. });
@@ -1263,7 +1290,7 @@ mod tests {
             assert!(state.filters[TASKS_BOARD].has("priority", "high"));
             assert_eq!(state.quick_filters[TASKS].active.as_deref(), Some("mine"));
             assert_eq!(
-                state.unread_threads.get(project).and_then(|threads| threads.iter().next()).map(String::as_str),
+                state.unread_threads.get(repo).and_then(|threads| threads.iter().next()).map(String::as_str),
                 unread
             );
             // The file stays as it was; the hub keeps the state from now on.

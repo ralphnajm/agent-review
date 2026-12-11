@@ -1,21 +1,21 @@
 # A saved folder from an older version still opens. Cancelling leaves it
 # in the repo list, and restarting offers to initialize it again.
-# setup: mv "$PROJECT/.git" "$PROJECT/../original.git"
-# env: GIT_CEILING_DIRECTORIES=$PROJECT/..
+# setup: mv "$REPO/.git" "$REPO/../original.git"
+# env: GIT_CEILING_DIRECTORIES=$REPO/..
 text Initialize Git repo?
 shot saved-offer
 key Escape
 notext Initialize Git repo?
 text Message Claude Code
 sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'repos' AND body LIKE '%/demo"%' => 1
-nofile $PROJECT/.git/HEAD
+nofile $REPO/.git/HEAD
 click 835 444
 type saved before Git
 sql SELECT json_extract(body, '$.draft.text') FROM entities WHERE kind = 'thread_draft' => saved before Git
 restart
 text Initialize Git repo?
 key Tab Return
-file $PROJECT/.git/HEAD ref: refs/heads/main
+file $REPO/.git/HEAD ref: refs/heads/main
 text Choose workspace: demo · main
 shot saved-initialized
 click 835 444

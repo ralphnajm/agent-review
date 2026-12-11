@@ -275,16 +275,16 @@ labels), `items.rs` (thumbnails), `composer.rs` (folders in the + picker; drop o
 
 ### Wave 7: repo settings (after WP12)
 
-**WP19 · Repo settings view, read-only** — M–L. New `src/ui/project_settings.rs` (sections: MCP
+**WP19 · Repo settings view, read-only** — M–L. New `src/ui/repo_settings.rs` (sections: MCP
 servers with status and tools, Skills, Commands, Subagents, Hooks by event, Permission rules),
 `src/ui/sidebar.rs` (a settings icon on the repo row), `src/ui/workspace.rs` (show it in place
 of the chat), `crates/ar-claude/src/config.rs` (merged settings: hooks, permissions, env names),
-`crates/ar-agents/src/lib.rs` (`ProjectConfig`). Also an MCP hover card in the thread header
+`crates/ar-agents/src/lib.rs` (`RepoConfig`). Also an MCP hover card in the thread header
 (`src/ui/chat/header.rs`) from the live `Capabilities`.
 
 **WP20 · MCP management** — L. Depends on WP19. `crates/ar-claude/src/config.rs` (enable/disable in
 `settings.local.json`; `claude mcp add` for add), `crates/ar-agents/src/lib.rs` (`Adapter::set_mcp_enabled`,
-`add_mcp_server`), `src/ui/project_settings.rs` (switches, add form, sign-in hint). Live toggle and
+`add_mcp_server`), `src/ui/repo_settings.rs` (switches, add form, sign-in hint). Live toggle and
 in-app sign-in after a recording confirms the control requests.
 
 ### Parallel lanes
@@ -298,7 +298,7 @@ After WP0 and WP1 land, these touch disjoint files and can run at the same time:
 | C: links and copy | WP4 → WP15 | `ar-agents/links.rs`, `chat/items.rs` |
 | D: turns | WP9 → WP10 | `chat/mod.rs`, `ar-store/threads.rs` |
 | E: keyboard | WP18 | `ui/mod.rs`, `ui/workspace.rs` |
-| F: capabilities | WP12 → WP19 → WP20 | `ar-claude/config.rs`, `project_settings.rs`, `sidebar.rs` |
+| F: capabilities | WP12 → WP19 → WP20 | `ar-claude/config.rs`, `repo_settings.rs`, `sidebar.rs` |
 | G: protocol odds | WP11, WP16, WP17 | `ar-claude/wire.rs`, `tool.rs` (WP11), `items.rs` (WP16) |
 
 Known overlaps: `chat/items.rs` (lanes C, D, G), `chat/tool.rs` (B, WP11), `chat/composer.rs` (A, D,

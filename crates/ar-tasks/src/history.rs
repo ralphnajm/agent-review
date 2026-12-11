@@ -110,8 +110,7 @@ pub enum PlanEvent {
 pub enum Field {
     Title,
     Purpose,
-    /// The repo folder it belongs to. Written as `project` before projects existed: the migration
-    /// `project_history_as_repo` moves those entries.
+    /// The repo folder it belongs to.
     Repo,
     /// The project it's part of, by id (`p3`).
     Project,

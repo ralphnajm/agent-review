@@ -1,9 +1,9 @@
 # Add repo in Repos takes a folder outside Git through the same offer to
 # initialize it, then lists it and opens its overview, Repos staying open. A
 # repo's context menu starts a chat in it, or opens its settings.
-# setup: mkdir -p "$(dirname "$PROJECT")/plain" && printf 'Keep this file\n' > "$(dirname "$PROJECT")/plain/notes.txt"
-# env: AR_TEST_ADD_REPO=$PROJECT/../plain
-# env: GIT_CEILING_DIRECTORIES=$PROJECT/..
+# setup: mkdir -p "$(dirname "$REPO")/plain" && printf 'Keep this file\n' > "$(dirname "$REPO")/plain/notes.txt"
+# env: AR_TEST_ADD_REPO=$REPO/../plain
+# env: GIT_CEILING_DIRECTORIES=$REPO/..
 text Repos
 click Repos
 text Add repo
@@ -11,7 +11,7 @@ click Add repo
 text Initialize Git repo?
 shot offer
 click Initialize
-file $PROJECT/../plain/.git/HEAD ref: refs/heads/main
+file $REPO/../plain/.git/HEAD ref: refs/heads/main
 sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'repos' AND body LIKE '%/plain"%' => 1
 text plain · main · Uncommitted changes
 text Branch: main · 1 uncommitted file

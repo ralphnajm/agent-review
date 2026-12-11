@@ -27,11 +27,11 @@ click Add
 entity mcp_server name=issues transport.type=remote transport.kind=http transport.url=https://issues.example.com/mcp transport.headers.0=Authorization enabled=true
 sh ! grep -a -q tok-123 "$HUB"
 # Both agents say how it's doing, from a short session each.
-within 30 sql SELECT count(*) FROM entities WHERE kind = 'project_offer' AND json_extract(body, '$.capabilities.mcp_servers[0].name') = 'issues' AND json_extract(body, '$.capabilities.mcp_servers[0].status') = 'connected' => 2
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'repo_offer' AND json_extract(body, '$.capabilities.mcp_servers[0].name') = 'issues' AND json_extract(body, '$.capabilities.mcp_servers[0].status') = 'connected' => 2
 scroll 800 500 30
 shot added
 # Servers only Claude Code's own files name, from now on: the user's and this repo's.
-sh printf '{"mcpServers":{"stray":{"command":"stray-mcp"}},"projects":{"%s":{"mcpServers":{"mine":{"command":"mine-mcp"}}}}}' "$PROJECT" > "$HOME/.claude.json" && cp "$HOME/.claude.json" "$XDG/claude-own"
+sh printf '{"mcpServers":{"stray":{"command":"stray-mcp"}},"projects":{"%s":{"mcpServers":{"mine":{"command":"mine-mcp"}}}}}' "$REPO" > "$HOME/.claude.json" && cp "$HOME/.claude.json" "$XDG/claude-own"
 # A Claude Code session gets the app's, and neither its connectors nor its files' own.
 click Conversations
 text Message Claude Code

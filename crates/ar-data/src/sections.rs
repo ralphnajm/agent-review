@@ -214,9 +214,9 @@ mod tests {
         // The board columns setting, since removed, with columns hidden.
         let columns = json!({"columns": {"backlog": false, "done": false}});
         hub.apply(&Actor::App, &PutRow("tasks", columns)).unwrap();
-        // The projects' defaults for new threads, since removed.
-        let projects = json!({"/home/user/work/app": {"agent": "codex", "worktree": true}});
-        hub.apply(&Actor::App, &PutRow("project_defaults", projects)).unwrap();
+        // The repos' defaults for new threads, since removed.
+        let repos = json!({"/home/user/work/app": {"agent": "codex", "worktree": true}});
+        hub.apply(&Actor::App, &PutRow("project_defaults", repos)).unwrap();
         // The global defaults for new bots, since removed.
         let bots = json!({"agent": "codex", "model": "legacy", "max_workers": 1});
         hub.apply(&Actor::App, &PutRow("bots", bots)).unwrap();

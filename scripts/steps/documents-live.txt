@@ -1,6 +1,6 @@
 # A document an agent makes through MCP shows in Documents without a restart, with the ticket that
 # links it under Referenced by, which opens the ticket.
-# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e00000027-1-0 "Document library" "" idle "Keep the implementation plan"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e00000027-1-0 "Document library" "" idle "Keep the implementation plan"
 # env: AR_TEST_THREAD=19e00000027-1-0
 item Keep the implementation plan
 click Documents

@@ -2,8 +2,8 @@
 # Waiting on others, then Done, which is collapsed until opened. The rail's Reviews
 # entry follows Tasks, and opening a review shows it beside the list; approving it
 # moves it (and the review of the same branch) to Done and says so in a notification.
-# Every review is of the fixture's own repo ($PROJECT): both chats work in it.
-# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && printf '\n// Demo entry point.\n' >> "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Say more"
+# Every review is of the fixture's own repo ($REPO): both chats work in it.
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && printf '\n// Demo entry point.\n' >> "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
 click 835 444
 type review the demo
 key Return

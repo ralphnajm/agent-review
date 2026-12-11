@@ -7,8 +7,8 @@ use crate::{CommandError, CommandRunner};
 pub(crate) struct SystemRunner;
 
 impl CommandRunner for SystemRunner {
-    fn gh(&self, project: &Path, args: &[&str]) -> Result<Vec<u8>, CommandError> {
-        run("gh", args, Some(project), in_container(), Command::output)
+    fn gh(&self, repo: &Path, args: &[&str]) -> Result<Vec<u8>, CommandError> {
+        run("gh", args, Some(repo), in_container(), Command::output)
     }
 
     fn download_avatar(&self, url: &str) -> Option<Vec<u8>> {
@@ -54,13 +54,13 @@ fn in_container() -> bool {
 fn run(
     program: &str,
     args: &[&str],
-    project: Option<&Path>,
+    repo: Option<&Path>,
     container: bool,
     mut execute: impl FnMut(&mut Command) -> io::Result<Output>,
 ) -> Result<Vec<u8>, CommandError> {
     let mut local = Command::new(program);
-    if let Some(project) = project.filter(|project| project.is_dir()) {
-        local.current_dir(project);
+    if let Some(repo) = repo.filter(|repo| repo.is_dir()) {
+        local.current_dir(repo);
     }
     let local = checked_output(program, args, &mut local, false, &mut execute);
     if !container || !matches!(local, Err(CommandError::NotFound | CommandError::NotSignedIn)) {
@@ -76,7 +76,7 @@ fn run(
                 host.args(["--env=GH_PROMPT_DISABLED=1", "--env=GH_NO_UPDATE_NOTIFIER=1"]);
             }
         }
-        // The API calls specify the GitHub host and repository. No project
+        // The API calls specify the GitHub host and repository. No repo
         // directory needs to be shared with the host for them to work.
         match checked_output(program, args, host.arg(program), true, &mut execute) {
             Err(CommandError::NotFound) => {}

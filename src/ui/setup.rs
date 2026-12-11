@@ -1,5 +1,5 @@
 //! First-run setup: choose which of the installed agents to use, then the
-//! projects to work on, found from where those agents were used before, then
+//! repos to work on, found from where those agents were used before, then
 //! the MCP servers to import from the agents' own files (a step skipped when
 //! there are none).
 
@@ -16,7 +16,7 @@ use gpui_component::tag::Tag;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 
 use crate::agents;
-use crate::projects;
+use crate::repo_discovery;
 use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::mcp_import::{self, Choice};
@@ -30,21 +30,21 @@ use ar_store::mcp::Own;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     Agents,
-    Projects,
+    Repos,
     Mcp,
 }
 
-/// Setup is done: the agents the user enabled, the projects they added, and
+/// Setup is done: the agents the user enabled, the repos they added, and
 /// the MCP servers they chose to import of those shown.
 #[derive(Debug, Clone)]
 pub struct SetupDone {
     pub agents: Vec<AgentKind>,
-    pub projects: Vec<PathBuf>,
+    pub repos: Vec<PathBuf>,
     pub mcp: Vec<Own>,
     pub mcp_shown: Vec<Own>,
 }
 
-struct Project {
+struct Repo {
     path: PathBuf,
     selected: bool,
 }
@@ -53,15 +53,15 @@ pub struct SetupView {
     installed: Vec<DetectedAgent>,
     step: Step,
     agents: Vec<AgentKind>,
-    projects: Vec<Project>,
+    repos: Vec<Repo>,
     initial_folder: Option<PathBuf>,
     adding: bool,
-    /// The agents whose projects were looked for, and how many were found.
+    /// The agents whose repos were looked for, and how many were found.
     searched: Option<(Vec<AgentKind>, usize)>,
     searching: bool,
     /// The MCP servers found in the agents' own files, to choose from.
     mcp: Vec<Choice>,
-    /// Looking for them, after the projects.
+    /// Looking for them, after the repos.
     looking: bool,
 }
 
@@ -71,17 +71,17 @@ impl SetupView {
     pub fn new(
         installed: Vec<DetectedAgent>,
         agents: Vec<AgentKind>,
-        projects: Vec<PathBuf>,
+        repos: Vec<PathBuf>,
         initial_folder: Option<PathBuf>,
     ) -> Self {
-        let initial_folder = initial_folder.filter(|folder| !projects.contains(folder));
+        let initial_folder = initial_folder.filter(|folder| !repos.contains(folder));
         let agents = agents.into_iter().filter(|kind| agents::supported(*kind)).collect();
-        let projects = projects.into_iter().map(|path| Project { path, selected: true }).collect();
+        let repos = repos.into_iter().map(|path| Repo { path, selected: true }).collect();
         Self {
             installed,
             step: Step::Agents,
             agents,
-            projects,
+            repos,
             initial_folder,
             adding: false,
             searched: None,
@@ -95,16 +95,16 @@ impl SetupView {
     fn add(&mut self, paths: impl IntoIterator<Item = PathBuf>) -> usize {
         let mut added = 0;
         for path in paths {
-            if !self.projects.iter().any(|project| project.path == path) {
-                self.projects.push(Project { path, selected: true });
+            if !self.repos.iter().any(|repo| repo.path == path) {
+                self.repos.push(Repo { path, selected: true });
                 added += 1;
             }
         }
         added
     }
 
-    fn show_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.step = Step::Projects;
+    fn show_repos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.step = Step::Repos;
         if let Some(folder) = self.initial_folder.take() {
             self.check_folders(vec![folder], window, cx);
         }
@@ -116,7 +116,7 @@ impl SetupView {
         let agents = self.agents.clone();
         let found = cx.background_spawn({
             let agents = agents.clone();
-            async move { projects::discover(&agents) }
+            async move { repo_discovery::discover(&agents) }
         });
         cx.spawn(async move |this, cx| {
             let found = found.await;
@@ -131,18 +131,18 @@ impl SetupView {
         .detach();
     }
 
-    fn selected_projects(&self) -> Vec<PathBuf> {
-        self.projects.iter().filter(|project| project.selected).map(|project| project.path.clone()).collect()
+    fn selected_repos(&self) -> Vec<PathBuf> {
+        self.repos.iter().filter(|repo| repo.selected).map(|repo| repo.path.clone()).collect()
     }
 
-    /// After the projects: the MCP servers of the agents' files, if there are any.
+    /// After the repos: the MCP servers of the agents' files, if there are any.
     fn look_for_mcp(&mut self, cx: &mut Context<Self>) {
         if self.looking {
             return;
         }
         self.looking = true;
         cx.notify();
-        let found = crate::mcp::candidates(self.selected_projects(), cx);
+        let found = crate::mcp::candidates(self.selected_repos(), cx);
         cx.spawn(async move |this, cx| {
             let found = found.await;
             let _ = this.update(cx, |this, cx| {
@@ -165,7 +165,7 @@ impl SetupView {
         if !import {
             mcp.clear();
         }
-        cx.emit(SetupDone { agents: self.agents.clone(), projects: self.selected_projects(), mcp, mcp_shown });
+        cx.emit(SetupDone { agents: self.agents.clone(), repos: self.selected_repos(), mcp, mcp_shown });
     }
 
     fn toggle_mcp(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -183,7 +183,7 @@ impl SetupView {
         cx.notify();
     }
 
-    fn add_projects(window: &mut Window, cx: &mut Context<Self>) {
+    fn add_repos(window: &mut Window, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -281,23 +281,23 @@ impl SetupView {
                     .label("Next")
                     .primary()
                     .disabled(self.agents.is_empty())
-                    .on_click(cx.listener(|this, _, window, cx| this.show_projects(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.show_repos(window, cx))),
             ),
             cx,
         )
     }
 
-    fn render_projects(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_repos(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let list = v_flex().id("projects").max_h(px(360.)).overflow_y_scroll().gap_2().children(
-            self.projects.iter().enumerate().map(|(index, project)| {
-                let path = &project.path;
-                let selected = project.selected;
+        let list = v_flex().id("repos").max_h(px(360.)).overflow_y_scroll().gap_2().children(
+            self.repos.iter().enumerate().map(|(index, repo)| {
+                let path = &repo.path;
+                let selected = repo.selected;
                 let name =
                     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-                // The whole row toggles the project, not just its checkbox.
+                // The whole row toggles the repo, not just its checkbox.
                 h_flex()
-                    .id(("project", index))
+                    .id(("repo", index))
                     .flex_none()
                     .gap_3()
                     .px_3()
@@ -308,14 +308,14 @@ impl SetupView {
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.muted))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.projects[index].selected = !selected;
+                        this.repos[index].selected = !selected;
                         cx.notify();
                     }))
-                    .child(Checkbox::new(("project-checkbox", index)).checked(selected).on_click(cx.listener(
+                    .child(Checkbox::new(("repo-checkbox", index)).checked(selected).on_click(cx.listener(
                         move |this, checked: &bool, _, cx| {
                             // Otherwise the row toggles it back.
                             cx.stop_propagation();
-                            this.projects[index].selected = *checked;
+                            this.repos[index].selected = *checked;
                             cx.notify();
                         },
                     )))
@@ -348,19 +348,19 @@ impl SetupView {
                 this.child(orb("search-orb", OrbState::Searching, OrbSize::Small).tint(theme.primary))
             })
             .child(SharedString::from(description));
-        let selected = self.projects.iter().filter(|project| project.selected).count();
+        let selected = self.repos.iter().filter(|repo| repo.selected).count();
 
         step(
             "Your repos",
             description,
-            v_flex().gap_3().when(!self.projects.is_empty(), |this| this.child(list)).child(
+            v_flex().gap_3().when(!self.repos.is_empty(), |this| this.child(list)).child(
                 h_flex().child(
                     Button::new("add")
                         .icon(icon(IconName::Plus, IconSize::Sm))
                         .label("Add repos…")
                         .outline()
                         .disabled(self.adding)
-                        .on_click(cx.listener(|_, _, window, cx| Self::add_projects(window, cx))),
+                        .on_click(cx.listener(|_, _, window, cx| Self::add_repos(window, cx))),
                 ),
             ),
             h_flex()
@@ -402,7 +402,7 @@ impl SetupView {
             h_flex()
                 .gap_2()
                 .child(Button::new("back").label("Back").ghost().on_click(cx.listener(|this, _, _, cx| {
-                    this.step = Step::Projects;
+                    this.step = Step::Repos;
                     cx.notify();
                 })))
                 .child(div().flex_1())
@@ -462,7 +462,7 @@ impl Render for SetupView {
         let theme = cx.theme().clone();
         let number = match self.step {
             Step::Agents => 1,
-            Step::Projects => 2,
+            Step::Repos => 2,
             Step::Mcp => 3,
         };
         let title_bar = TitleBar::new().child(
@@ -472,7 +472,7 @@ impl Render for SetupView {
         );
         let body = match self.step {
             Step::Agents => self.render_agents(cx).into_any_element(),
-            Step::Projects => self.render_projects(cx).into_any_element(),
+            Step::Repos => self.render_repos(cx).into_any_element(),
             Step::Mcp => self.render_mcp(cx).into_any_element(),
         };
         v_flex()

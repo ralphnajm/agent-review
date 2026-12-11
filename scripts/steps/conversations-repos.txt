@@ -3,7 +3,7 @@
 # as the first repo's chat; a bot opens from the same list, and a chat again
 # from there.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
-# setup: site="$(dirname "$PROJECT")/site" && mkdir -p "$site" && printf '# Site\n' > "$site/README.md" && git -C "$site" init -q -b site-main && git -C "$site" add -A && git -C "$site" commit -qm "Start the site" && sed -i "s|\"repos\": \[\"$PROJECT\"\]|\"repos\": [\"$PROJECT\", \"$site\"]|" "$XDG/config/agent-hub/settings.json"
+# setup: site="$(dirname "$REPO")/site" && mkdir -p "$site" && printf '# Site\n' > "$site/README.md" && git -C "$site" init -q -b site-main && git -C "$site" add -A && git -C "$site" commit -qm "Start the site" && sed -i "s|\"repos\": \[\"$REPO\"\]|\"repos\": [\"$REPO\", \"$site\"]|" "$XDG/config/agent-hub/settings.json"
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 text Start a chat
 click 835 444
@@ -55,7 +55,7 @@ notext Search repos and branches
 click 835 444
 key Return
 item OK: site chat
-sql SELECT count(DISTINCT json_extract(body, '$.project_key')) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') IN ('demo chat', 'site chat') => 2
+sql SELECT count(DISTINCT json_extract(body, '$.repo_key')) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') IN ('demo chat', 'site chat') => 2
 # Sent, the chip shows the repo with the branch.
 text Show files: site · site-main
 shot flat-list

@@ -70,8 +70,8 @@ pub enum PageEvent {
     /// Bring the deleted bot `id` back from the trash.
     RestoreBot(String),
     /// Take the repo off the list; its folder and chats stay.
-    RemoveProject(PathBuf),
-    /// Forget which files of the project were reviewed.
+    RemoveRepo(PathBuf),
+    /// Forget which files of the repo were reviewed.
     ClearReviewed(PathBuf),
 }
 
@@ -79,12 +79,12 @@ impl gpui::EventEmitter<PageEvent> for SettingsPage {}
 
 pub struct SettingsPage {
     pub(super) tab: Tab,
-    /// The projects whose operator was asked for, from this page.
+    /// The repos whose operator was asked for, from this page.
     pub(super) profiles_asked: std::collections::HashSet<PathBuf>,
-    /// The project picked in the Projects tab, and its setup.
-    pub(super) project: Option<PathBuf>,
-    pub(super) project_view: Option<Entity<crate::ui::project_settings::ProjectSettingsView>>,
-    /// The picked project's worktrees as last swept, and whether a sweep was asked for.
+    /// The repo picked in the Repos tab, and its setup.
+    pub(super) repo: Option<PathBuf>,
+    pub(super) repo_view: Option<Entity<crate::ui::repo_settings::RepoSettingsView>>,
+    /// The picked repo's worktrees as last swept, and whether a sweep was asked for.
     pub(super) worktrees: Option<(PathBuf, Entity<crate::data::Live<super::sections::Worktrees>>)>,
     /// The MCP servers every session gets, in the Agents tab.
     pub(super) servers_view: Option<Entity<crate::ui::mcp_servers::McpServersView>>,
@@ -198,8 +198,8 @@ impl SettingsPage {
         }
         Self {
             profiles_asked: std::collections::HashSet::new(),
-            project: None,
-            project_view: None,
+            repo: None,
+            repo_view: None,
             worktrees: None,
             servers_view: None,
             tab: crate::ui::places::store().read(|state| state.settings_tab),
@@ -439,8 +439,8 @@ impl SettingsPage {
     /// Does what the button of `id` says.
     pub(super) fn act(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if id == "profile.refresh" {
-            let projects = store().read(|settings| settings.repos.clone());
-            self.look_up_profiles(&projects, true, cx);
+            let repos = store().read(|settings| settings.repos.clone());
+            self.look_up_profiles(&repos, true, cx);
             return;
         }
         if id == "about.licenses" {

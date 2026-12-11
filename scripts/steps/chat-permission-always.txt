@@ -1,4 +1,4 @@
-# Always allow, on a permission card, lets the tool run and saves a rule for the project.
+# Always allow, on a permission card, lets the tool run and saves a rule for the repo.
 click 835 444
 type run it with permission
 key Return

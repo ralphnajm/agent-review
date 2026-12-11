@@ -1,8 +1,8 @@
-//! The tool calls each project always allows ("Always allow"), kept in the
-//! data layer (one `policy` entity per project, by its hashed path), changed
-//! through [`PolicyAction`]s; never in the project.
+//! The tool calls each repo always allows ("Always allow"), kept in the
+//! data layer (one `policy` entity per repo, by its hashed path), changed
+//! through [`PolicyAction`]s; never in the repo.
 //!
-//! Before the data layer they were files, one per project (`policies/<hash>.json`),
+//! Before the data layer they were files, one per repo (`policies/<hash>.json`),
 //! imported once by [`import`].
 
 use std::path::{Path, PathBuf};
@@ -16,36 +16,36 @@ use ar_data::usage::Imported;
 use ar_data::{Action, Actor, Entity, Error, Hub, Reader, Refused, Tx};
 
 use crate::durable;
-use crate::thread_data::{ImportError, project_key};
+use crate::thread_data::{ImportError, repo_key};
 
 const VERSION: u64 = 1;
 /// What marks the policies imported.
 pub const DOMAIN: &str = "policies";
 
-/// A project's rules.
+/// A repo's rules.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policy {
-    pub project_key: String,
+    pub repo_key: String,
     /// Where the rules apply, for a person reading them.
     #[serde(default)]
-    pub project: PathBuf,
+    pub repo: PathBuf,
     pub allow: Vec<AllowRule>,
 }
 
 impl Entity for Policy {
     const KIND: &'static str = "policy";
     fn id(&self) -> String {
-        self.project_key.clone()
+        self.repo_key.clone()
     }
 }
 
 /// The changes to the rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PolicyAction {
-    /// Always allows what `rule` covers in `project`.
-    Allow { project: PathBuf, rule: AllowRule },
-    /// Asks again for what `rule` covered in `project`.
-    Revoke { project: PathBuf, rule: AllowRule },
+    /// Always allows what `rule` covers in `repo`.
+    Allow { repo: PathBuf, rule: AllowRule },
+    /// Asks again for what `rule` covered in `repo`.
+    Revoke { repo: PathBuf, rule: AllowRule },
 }
 
 impl Action for PolicyAction {
@@ -61,13 +61,13 @@ impl Action for PolicyAction {
         if !matches!(tx.actor(), Actor::Operator | Actor::App) {
             return Err(Refused::NotAllowed("Only the user changes what's always allowed".into()));
         }
-        let (Self::Allow { project, rule } | Self::Revoke { project, rule }) = self;
-        let key = project_key(project);
+        let (Self::Allow { repo, rule } | Self::Revoke { repo, rule }) = self;
+        let key = repo_key(repo);
         let mut policy = tx
             .read()
             .get::<Policy>(&key)
             .map_err(|err| Refused::Invalid(err.to_string()))?
-            .unwrap_or(Policy { project_key: key, project: project.clone(), allow: Vec::new() });
+            .unwrap_or(Policy { repo_key: key, repo: repo.clone(), allow: Vec::new() });
         let before = policy.allow.clone();
         policy.allow.retain(|kept| kept != rule);
         if matches!(self, Self::Allow { .. }) {
@@ -80,12 +80,12 @@ impl Action for PolicyAction {
     }
 }
 
-/// The rules of `project`.
-pub fn rules(read: &Reader<'_>, project: &Path) -> Result<Vec<AllowRule>, Error> {
-    Ok(read.get::<Policy>(&project_key(project))?.map_or_default(|policy| policy.allow))
+/// The rules of `repo`.
+pub fn rules(read: &Reader<'_>, repo: &Path) -> Result<Vec<AllowRule>, Error> {
+    Ok(read.get::<Policy>(&repo_key(repo))?.map_or_default(|policy| policy.allow))
 }
 
-/// The projects' rules, in the app's data.
+/// The repos' rules, in the app's data.
 #[derive(Debug, Clone)]
 pub struct PolicyStore {
     hub: Arc<Hub>,
@@ -96,29 +96,29 @@ impl PolicyStore {
         Self { hub }
     }
 
-    /// The rules of `project`, as a policy to give its sessions.
-    pub fn policy(&self, project: &Path) -> ToolPolicy {
-        ToolPolicy::new(self.rules(project))
+    /// The rules of `repo`, as a policy to give its sessions.
+    pub fn policy(&self, repo: &Path) -> ToolPolicy {
+        ToolPolicy::new(self.rules(repo))
     }
 
-    pub fn rules(&self, project: &Path) -> Vec<AllowRule> {
-        self.hub.read(|read| rules(read, project)).unwrap_or_else(|err| {
-            tracing::error!("Could not read what {} always allows: {err}", project.display());
+    pub fn rules(&self, repo: &Path) -> Vec<AllowRule> {
+        self.hub.read(|read| rules(read, repo)).unwrap_or_else(|err| {
+            tracing::error!("Could not read what {} always allows: {err}", repo.display());
             Vec::new()
         })
     }
 
-    /// Always allows what `rule` covers in `project`, from now on: in the
+    /// Always allows what `rule` covers in `repo`, from now on: in the
     /// sessions sharing `policy` at once, and in later ones.
-    pub fn allow(&self, project: &Path, policy: &ToolPolicy, rule: AllowRule) -> Result<(), Error> {
+    pub fn allow(&self, repo: &Path, policy: &ToolPolicy, rule: AllowRule) -> Result<(), Error> {
         policy.add(rule.clone());
-        self.hub.apply(&Actor::Operator, &PolicyAction::Allow { project: project.to_path_buf(), rule }).map(drop)
+        self.hub.apply(&Actor::Operator, &PolicyAction::Allow { repo: repo.to_path_buf(), rule }).map(drop)
     }
 
-    /// Asks again for what `rule` covered in `project`.
-    pub fn revoke(&self, project: &Path, policy: &ToolPolicy, rule: &AllowRule) -> Result<(), Error> {
+    /// Asks again for what `rule` covered in `repo`.
+    pub fn revoke(&self, repo: &Path, policy: &ToolPolicy, rule: &AllowRule) -> Result<(), Error> {
         policy.remove(rule);
-        let action = PolicyAction::Revoke { project: project.to_path_buf(), rule: rule.clone() };
+        let action = PolicyAction::Revoke { repo: repo.to_path_buf(), rule: rule.clone() };
         self.hub.apply(&Actor::Operator, &action).map(drop)
     }
 }
@@ -142,8 +142,7 @@ impl Action for Import {
             return Ok(());
         }
         for policy in &self.0 {
-            if tx.read().get::<Policy>(&policy.project_key).map_err(|err| Refused::Invalid(err.to_string()))?.is_none()
-            {
+            if tx.read().get::<Policy>(&policy.repo_key).map_err(|err| Refused::Invalid(err.to_string()))?.is_none() {
                 tx.put(policy);
             }
         }
@@ -172,10 +171,10 @@ pub fn import(hub: &Hub, dir: &Path, data_dir: &Path) -> Result<(), ImportError>
             return Err(ImportError::Newer { path: file.clone(), found, supported: VERSION });
         }
         let Some(key) = file.file_stem().and_then(|stem| stem.to_str()) else { continue };
-        let project = value.get("project").and_then(Value::as_str).map_or_default(PathBuf::from);
+        let repo = value.get("project").and_then(Value::as_str).map_or_default(PathBuf::from);
         let allow: Vec<AllowRule> =
             value.get("allow").cloned().and_then(|allow| serde_json::from_value(allow).ok()).unwrap_or_default();
-        policies.push(Policy { project_key: key.to_owned(), project, allow });
+        policies.push(Policy { repo_key: key.to_owned(), repo, allow });
     }
     if !policies.is_empty()
         && let Some(backup) = ar_data::backup_folder(dir, data_dir)?
@@ -191,24 +190,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rules_are_per_project_and_kept() {
+    fn rules_are_per_repo_and_kept() {
         let hub = Arc::new(Hub::in_memory().unwrap());
         let store = PolicyStore::new(hub.clone());
-        let (project, other) = (Path::new("/p"), Path::new("/q"));
-        let policy = store.policy(project);
+        let (repo, other) = (Path::new("/p"), Path::new("/q"));
+        let policy = store.policy(repo);
         let rule = AllowRule { tool: "Bash".into(), content: Some("cargo test *".into()) };
-        store.allow(project, &policy, rule.clone()).unwrap();
+        store.allow(repo, &policy, rule.clone()).unwrap();
         // The running session's policy has it, and so will the next session's.
         assert!(policy.allows(|kept| *kept == rule));
-        assert_eq!(store.rules(project), std::slice::from_ref(&rule));
+        assert_eq!(store.rules(repo), std::slice::from_ref(&rule));
         assert_eq!(store.rules(other), []);
-        store.revoke(project, &policy, &rule).unwrap();
-        assert_eq!(store.rules(project), []);
+        store.revoke(repo, &policy, &rule).unwrap();
+        assert_eq!(store.rules(repo), []);
         assert!(!policy.allows(|_| true));
         // An agent can't allow itself anything.
         let by_agent = hub.apply(
             &Actor::Agent { thread: "t".into() },
-            &PolicyAction::Allow { project: project.into(), rule: rule.clone() },
+            &PolicyAction::Allow { repo: repo.into(), rule: rule.clone() },
         );
         assert!(matches!(by_agent, Err(Error::Refused(Refused::NotAllowed(_)))));
     }
@@ -218,7 +217,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let dir = data.path().join("policies");
         std::fs::create_dir_all(&dir).unwrap();
-        let key = project_key(Path::new("/p"));
+        let key = repo_key(Path::new("/p"));
         let file = dir.join(format!("{key}.json"));
         let text = r#"{"version":1,"project":"/p","allow":[{"tool":"Bash","content":"cargo test *"}]}"#;
         std::fs::write(&file, text).unwrap();

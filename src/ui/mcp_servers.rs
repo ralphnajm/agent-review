@@ -22,20 +22,20 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v
 use crate::data::{self, Live};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::mcp_import::{self, Choice};
-use crate::ui::project_settings::{list, mono, muted, name as name_label, row};
+use crate::ui::repo_settings::{list, mono, muted, name as name_label, row};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::mcp::RemoteKind;
 use ar_agents::{AgentKind, McpStatus};
 use ar_data::Actor;
 use ar_data::Entity as _;
-use ar_data::catalog::{AgentOffer, Asked, CatalogAction, ProjectOffer};
+use ar_data::catalog::{AgentOffer, Asked, CatalogAction, RepoOffer};
 use ar_store::mcp::{self as store, McpAction, McpServer, McpSignIn, Own, SignInStatus, Transport};
 
 pub struct McpServersView {
     servers: Entity<Live<Vec<McpServer>>>,
     sign_ins: Entity<Live<Vec<McpSignIn>>>,
-    /// What the agents' sessions last said they offer, by project.
-    offers: Entity<Live<Vec<ProjectOffer>>>,
+    /// What the agents' sessions last said they offer, by repo.
+    offers: Entity<Live<Vec<RepoOffer>>>,
     /// The server being added or changed.
     form: Option<Form>,
     /// What's wrong with the form.
@@ -88,7 +88,7 @@ impl McpServersView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let servers = Live::new(store::KINDS, store::all, cx);
         let sign_ins = Live::new(store::KINDS, store::sign_ins, cx);
-        let offers = Live::new(&[ProjectOffer::KIND], data::all::<ProjectOffer>, cx);
+        let offers = Live::new(&[RepoOffer::KIND], data::all::<RepoOffer>, cx);
         let found = crate::mcp::changes(cx);
         let subscriptions = vec![
             cx.observe(&servers, |_, _, cx| cx.notify()),
@@ -117,7 +117,7 @@ impl McpServersView {
             _subscriptions: subscriptions,
         };
         // New servers in the agents' own files show up as rows to import.
-        crate::mcp::scan(Self::projects(), cx);
+        crate::mcp::scan(Self::repos(), cx);
         view
     }
 
@@ -147,9 +147,9 @@ impl McpServersView {
 
     /// Has the agents say, from a short session, how the servers are doing now.
     fn ask(cx: &mut App) {
-        let Some(project) = Self::asked_folder() else { return };
+        let Some(repo) = Self::asked_folder() else { return };
         for agent in Self::agents(cx) {
-            data::apply(Actor::App, CatalogAction::Ask { agent, project: project.clone(), asked: Asked::Offer }, cx);
+            data::apply(Actor::App, CatalogAction::Ask { agent, repo: repo.clone(), asked: Asked::Offer }, cx);
         }
     }
 
@@ -287,12 +287,12 @@ impl McpServersView {
     }
 
     fn sign_in(server: String, agent: AgentKind, cx: &mut App) {
-        let Some(project) = Self::asked_folder().or_else(std::env::home_dir) else { return };
-        data::apply(Actor::Operator, McpAction::SignIn { agent, server, project }, cx);
+        let Some(repo) = Self::asked_folder().or_else(std::env::home_dir) else { return };
+        data::apply(Actor::Operator, McpAction::SignIn { agent, server, repo }, cx);
     }
 
-    /// The projects whose agents' files are read: every repo's.
-    fn projects() -> Vec<PathBuf> {
+    /// The repos whose agents' files are read: every repo's.
+    fn repos() -> Vec<PathBuf> {
         data::settings().read(|settings| settings.repos.clone())
     }
 
@@ -301,7 +301,7 @@ impl McpServersView {
         self.import = Some(Import::Looking);
         self.form = None;
         cx.notify();
-        let found = crate::mcp::candidates(Self::projects(), cx);
+        let found = crate::mcp::candidates(Self::repos(), cx);
         cx.spawn(async move |this, cx| {
             let found = found.await;
             let _ = this.update(cx, |this, cx| {
@@ -327,7 +327,7 @@ impl McpServersView {
     fn import_chosen(&mut self, cx: &mut Context<Self>) {
         let Some(Import::Found(choices)) = self.import.take() else { return };
         let (chosen, shown) = mcp_import::chosen(&choices);
-        crate::mcp::import_chosen(&chosen, &shown, &Self::projects(), cx);
+        crate::mcp::import_chosen(&chosen, &shown, &Self::repos(), cx);
         if !chosen.is_empty() {
             Self::ask(cx);
         }

@@ -1,7 +1,7 @@
 # A review can't be approved or merged until its diff is pinned. A pin that
 # fails says why, on its ticket's Review row and on its screen, until the
 # agent asks again with the target it names then.
-# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Say more"
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
 click 835 444
 type review the demo
 key Return
@@ -15,8 +15,8 @@ sql SELECT json_type(body, '$.request.snapshot') IS NULL FROM entities WHERE kin
 within 30 sql SELECT json_extract(body, '$.idle') FROM entities WHERE kind = 'task' AND id = 't1' => 1
 # A merge reported meanwhile, of the review or of the ticket by commit, is refused at once with why:
 # there's nothing to check it against, and no claim is left waiting for a pin that won't come.
-sh python3 scripts/mcp-call.py "review the demo" review_answer "{\"review\":\"CR-1\",\"verdict\":\"merged\",\"commit\":\"$(git -C "$PROJECT" rev-parse HEAD)\"}" 2>&1 | grep -q "failed: Review CR-1 has no pinned diff: .*nowhere.*Ask for the review again with request_review"
-sh python3 scripts/mcp-call.py "review the demo" task_complete "{\"id\":\"AH-1\",\"commit\":\"$(git -C "$PROJECT" rev-parse HEAD)\"}" 2>&1 | grep -q "failed: Review CR-1 has no pinned diff"
+sh python3 scripts/mcp-call.py "review the demo" review_answer "{\"review\":\"CR-1\",\"verdict\":\"merged\",\"commit\":\"$(git -C "$REPO" rev-parse HEAD)\"}" 2>&1 | grep -q "failed: Review CR-1 has no pinned diff: .*nowhere.*Ask for the review again with request_review"
+sh python3 scripts/mcp-call.py "review the demo" task_complete "{\"id\":\"AH-1\",\"commit\":\"$(git -C "$REPO" rev-parse HEAD)\"}" 2>&1 | grep -q "failed: Review CR-1 has no pinned diff"
 sql SELECT count(*) FROM entities WHERE kind = 'merge_claim' => 0
 sql SELECT json_extract(body, '$.status') != 'done' FROM entities WHERE kind = 'task' AND id = 't1' => 1
 click 26 105

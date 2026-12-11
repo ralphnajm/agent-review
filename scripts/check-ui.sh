@@ -1,7 +1,7 @@
 #!/bin/bash
 # Clicks through the app headless: runs each steps file under scripts/steps/
 # (or the ones named) with scripts/screenshot.sh INPUT=…, on a private Xvfb,
-# each against a fresh fixture: a demo git project, and settings with only
+# each against a fresh fixture: a demo git repo, and settings with only
 # Claude Code on, whose CLI is scripts/fake-claude.py (recorded sessions, no
 # model). Runs JOBS files at a time (default: half the CPUs, from 1 to 6), each
 # on its own display, session bus, home and runtime folder. Prints each file's result
@@ -13,9 +13,9 @@
 #                                   suite and checkout (default: half the CPUs)
 #
 # Lines `# setup: command` in a steps file run before the app starts, with
-# $PROJECT, $XDG and $ROOT (this checkout) set (to seed tasks or files). Setup,
+# $REPO, $XDG and $ROOT (this checkout) set (to seed tasks or files). Setup,
 # `sh` steps and the app share the fixture's HOME and Git config.
-# `# args: …` replaces the app's arguments (the project). `# env: NAME=value` sets a variable for the app,
+# `# args: …` replaces the app's arguments (the repo). `# env: NAME=value` sets a variable for the app,
 # such as a debug build's AR_TEST_* hooks (see scripts/screenshot.sh). BIN and SIZE pass to screenshot.sh.
 # Results land in target/headless/ui/<name>/ (shots, the log, the fixture).
 set -uo pipefail
@@ -52,7 +52,11 @@ if [ "${1:-}" = --run-held ]; then
     (
         set -e
         mkdir -p "$dir/xdg/config/agent-hub" "$dir/xdg/data" "$dir/xdg/state" "$dir/xdg/cache"
-        mkdir -p "$dir/home"
+        mkdir -p "$dir/home" "$dir/bin"
+        # Profile lookups exercise the offline path even if the caller has GitHub credentials.
+        printf '#!/bin/sh\nexit 1\n' > "$dir/bin/gh"
+        chmod +x "$dir/bin/gh"
+        export PATH="$dir/bin:$PATH"
         export HOME="$dir/home"
         export GIT_CONFIG_GLOBAL="$HOME/.gitconfig" GIT_CONFIG_NOSYSTEM=1
         export XDG_CONFIG_HOME="$dir/xdg/config" XDG_DATA_HOME="$dir/xdg/data"
@@ -66,32 +70,32 @@ if [ "${1:-}" = --run-held ]; then
 [init]
     defaultBranch = main
 GITCONFIG
-        project="$dir/demo"
-        mkdir -p "$project/src"
-        printf '# Demo\n\nA project for the UI checks.\n' > "$project/README.md"
-        printf 'fn main() {\n    println!("demo");\n}\n' > "$project/src/main.rs"
-        git -C "$project" init -q
-        git -C "$project" add -A
-        git -C "$project" commit -qm "Start the demo"
+        repo="$dir/demo"
+        mkdir -p "$repo/src"
+        printf '# Demo\n\nA repo for the UI checks.\n' > "$repo/README.md"
+        printf 'fn main() {\n    println!("demo");\n}\n' > "$repo/src/main.rs"
+        git -C "$repo" init -q
+        git -C "$repo" add -A
+        git -C "$repo" commit -qm "Start the demo"
         SIZE=${SIZE:-1300x900}
         cat > "$dir/xdg/config/agent-hub/settings.json" << JSON
 {
   "version": 4,
   "setup_done": true,
   "agents": ["claude"],
-  "repos": ["$project"],
-  "last_project": "$project",
+  "repos": ["$repo"],
+  "last_repo": "$repo",
   "main_window": {"width": ${SIZE%%x*}, "height": ${SIZE##*x}, "maximized": false},
   "agent_defaults": {"claude": {"path": "$root/scripts/fake-claude.py"}}
 }
 JSON
-        args=("$project")
+        args=("$repo")
         env=()
         while IFS= read -r line; do
             case "$line" in
-                "# setup: "*) ROOT="$root" PROJECT="$project" XDG="$dir/xdg" bash -c "${line#\# setup: }" ;;
+                "# setup: "*) ROOT="$root" REPO="$repo" XDG="$dir/xdg" bash -c "${line#\# setup: }" ;;
                 "# args: "*) read -ra args <<< "${line#\# args: }" ;;
-                "# env: "*) env+=("$(PROJECT="$project" envsubst <<< "${line#\# env: }")") ;;
+                "# env: "*) env+=("$(REPO="$repo" envsubst <<< "${line#\# env: }")") ;;
             esac
         done < "$steps"
         # Software rendering and screenshot encoding can otherwise each use
@@ -99,7 +103,7 @@ JSON
         export LP_NUM_THREADS=${LP_NUM_THREADS:-2} MAGICK_THREAD_LIMIT=${MAGICK_THREAD_LIMIT:-1}
         env HEADLESS_PORTALS=0 "${env[@]}" \
             HOME="$HOME" GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" GIT_CONFIG_NOSYSTEM="$GIT_CONFIG_NOSYSTEM" \
-            OUT="$dir" HEADLESS_XDG="$dir/xdg" INPUT="$steps" AR_UI_PROJECT="$project" \
+            OUT="$dir" HEADLESS_XDG="$dir/xdg" INPUT="$steps" AR_UI_REPO="$repo" \
             WAIT="${WAIT:-0}" "$root/scripts/screenshot.sh" "$name" "${args[@]}"
     ) > "$dir/run.txt" 2>&1
     status=$?

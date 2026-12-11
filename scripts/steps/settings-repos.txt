@@ -5,4 +5,4 @@ click 25 845
 text Search settings
 click 115 184
 text Remove repo
-shot projects
+shot repos

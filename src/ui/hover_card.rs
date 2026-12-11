@@ -554,8 +554,8 @@ pub fn ticket_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, now: i64) -> Ca
     if let Some(agent) = &task.agent {
         facts.push(fact("Agent", (names.agent)(agent)));
     }
-    if let Some(project) = &task.repo {
-        facts.push(fact("Repo", super::sidebar::path_name(project)));
+    if let Some(repo) = &task.repo {
+        facts.push(fact("Repo", super::sidebar::path_name(repo)));
     }
     if let Some(parent) = task.parent {
         let title = tasks.get(parent).map_or("Deleted", |parent| parent.title.as_str());

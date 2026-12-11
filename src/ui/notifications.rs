@@ -31,8 +31,8 @@ pub(super) fn unread_dot(cx: &App) -> impl IntoElement {
     div().size(px(6.)).flex_none().rounded_full().bg(cx.theme().primary)
 }
 
-fn thread_unread(project: &Path, id: &str) -> bool {
-    super::places::store().read(|state| state.unread_threads.get(project).is_some_and(|ids| ids.contains(id)))
+fn thread_unread(repo: &Path, id: &str) -> bool {
+    super::places::store().read(|state| state.unread_threads.get(repo).is_some_and(|ids| ids.contains(id)))
 }
 
 fn unread_for_user(participants: Option<&Participants>, unread: bool) -> bool {
@@ -97,30 +97,30 @@ fn prompt_reason(prompt: Option<&Prompt>) -> &'static str {
 }
 
 impl WorkspaceView {
-    /// Who takes part in thread `id` of `project`, as its runner or its saved record has it.
-    pub(super) fn thread_participants<'a>(&'a self, project: &Path, id: &str, cx: &'a App) -> Option<&'a Participants> {
+    /// Who takes part in thread `id` of `repo`, as its runner or its saved record has it.
+    pub(super) fn thread_participants<'a>(&'a self, repo: &Path, id: &str, cx: &'a App) -> Option<&'a Participants> {
         self.runners
             .get(id)
             .map(|runner| runner.read(cx).participants())
-            .or_else(|| self.workspace.thread(project, id).map(|meta| &meta.participants))
+            .or_else(|| self.workspace.thread(repo, id).map(|meta| &meta.participants))
     }
 
-    pub(super) fn thread_unread_for_user(&self, project: &Path, id: &str, cx: &App) -> bool {
-        unread_for_user(self.thread_participants(project, id, cx), thread_unread(project, id))
+    pub(super) fn thread_unread_for_user(&self, repo: &Path, id: &str, cx: &App) -> bool {
+        unread_for_user(self.thread_participants(repo, id, cx), thread_unread(repo, id))
     }
 
     pub(super) fn conversation_rail_count(&self, cx: &App) -> usize {
         let (chats, bots) = super::places::store().read(|state| {
             let mut chats = 0;
             let mut bots = 0;
-            for (project, ids) in &state.unread_threads {
+            for (repo, ids) in &state.unread_threads {
                 for id in ids {
-                    if !unread_for_user(self.thread_participants(project, id, cx), true) {
+                    if !unread_for_user(self.thread_participants(repo, id, cx), true) {
                         continue;
                     }
-                    if self.bot_of_thread(id).is_some() || self.bot_starting(project, id).is_some() {
+                    if self.bot_of_thread(id).is_some() || self.bot_starting(repo, id).is_some() {
                         bots += 1;
-                    } else if self.workspace.has_chats(project) {
+                    } else if self.workspace.has_chats(repo) {
                         chats += 1;
                     }
                 }
@@ -135,7 +135,7 @@ impl WorkspaceView {
             return None;
         }
         if !self.bot_side() {
-            return self.project_settings.is_none().then(|| self.active_chat()).flatten();
+            return self.repo_settings.is_none().then(|| self.active_chat()).flatten();
         }
         if self.bot_form.is_some() || self.bot_settings.is_some() {
             return None;

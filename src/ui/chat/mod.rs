@@ -822,7 +822,7 @@ impl Render for ChatView {
                 .into_any_element()
         };
 
-        // A bot's own thread has no project, so no files beside it (its processes are in its column).
+        // A bot's own thread has no repo, so no files beside it (its processes are in its column).
         // A review read beside the chat takes the place of that column.
         let side = self.side.is_some().then(|| self.side.as_ref().map(|side| self.render_side(side, cx))).flatten();
         let split = (side.is_some() || (self.show_panel && self.runner.read(cx).bot.is_none())).then(|| {

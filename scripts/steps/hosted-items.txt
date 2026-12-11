@@ -3,7 +3,7 @@
 # talks to Linear or GitHub). They show their host's key, never their stored id: on the
 # board, in Ctrl+P (found by the key and by a key the ticket had), on the ticket's page
 # with a header chip, and on the Reviews screen, which narrows by host.
-sh python3 scripts/seed-hosted.py "$HUB" "$PROJECT"
+sh python3 scripts/seed-hosted.py "$HUB" "$REPO"
 restart
 click Tasks
 click All tasks, 2

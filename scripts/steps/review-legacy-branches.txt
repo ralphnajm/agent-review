@@ -5,9 +5,9 @@
 # behind origin/main, which has the branch's work: the review still compares
 # with local main, which it merges into, and its header says main is behind.
 # Dirty files aren't part of it.
-# setup: git -C "$PROJECT" checkout -qb work && printf 'Upstream\n' > "$PROJECT/upstream.txt" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Already on the remote" work && git -C "$PROJECT" update-ref refs/remotes/origin/main HEAD && git -C "$PROJECT" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main && printf '\nDraft\n' >> "$PROJECT/README.md"
-# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000a-1-0 "Work in the old review"
-# setup: python3 -c 'import json, os, pathlib; p = os.environ["PROJECT"]; folder = pathlib.Path(os.environ["XDG"], "data", "agent-hub", "tasks"); folder.mkdir(parents=True, exist_ok=True); fields = dict(project=p, created=1796000001, updated=1796000001, assignee={"type":"operator"}, created_by={"type":"operator"}); work = dict(fields, id="t1", title="Legacy task", status="in_review"); review = dict(fields, id="t2", parent="t1", title="Legacy review", status="to_do", kind={"type":"review","summary":"Legacy work"}, threads={"attached":[{"project":p,"id":"19e0000000a-1-0"}]}); (folder / "index.json").write_text(json.dumps(dict(version=2, next=3, tasks=[work,review])))'
+# setup: git -C "$REPO" checkout -qb work && printf 'Upstream\n' > "$REPO/upstream.txt" && "$ROOT/scripts/commit-work.sh" "$REPO" "Already on the remote" work && git -C "$REPO" update-ref refs/remotes/origin/main HEAD && git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main && printf '\nDraft\n' >> "$REPO/README.md"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e0000000a-1-0 "Work in the old review"
+# setup: python3 -c 'import json, os, pathlib; p = os.environ["REPO"]; folder = pathlib.Path(os.environ["XDG"], "data", "agent-hub", "tasks"); folder.mkdir(parents=True, exist_ok=True); fields = dict(project=p, created=1796000001, updated=1796000001, assignee={"type":"operator"}, created_by={"type":"operator"}); work = dict(fields, id="t1", title="Legacy task", status="in_review"); review = dict(fields, id="t2", parent="t1", title="Legacy review", status="to_do", kind={"type":"review","summary":"Legacy work"}, threads={"attached":[{"project":p,"id":"19e0000000a-1-0"}]}); (folder / "index.json").write_text(json.dumps(dict(version=2, next=3, tasks=[work,review])))'
 entity review id=r1 on.ticket=t1 request.snapshot.branch=work request.snapshot.base_branch=main
 noentity task id=t2
 sql SELECT json_extract(body, '$.request.aliases') FROM entities WHERE kind = 'review' AND id = 'r1' => ["t2"]
@@ -34,4 +34,4 @@ shot behind
 # It isn't closed as merged for being on origin/main: it lands in local main.
 wait 1500                     # the merge check runs at startup; nothing to observe
 entity review id=r1 status=open
-sh git -C "$PROJECT" diff --quiet -- README.md && exit 1 || test "$?" -eq 1
+sh git -C "$REPO" diff --quiet -- README.md && exit 1 || test "$?" -eq 1

@@ -1,5 +1,5 @@
 # A dirty worktree stays. The confirmation says so before the chat goes.
-# setup: git -C "$PROJECT" worktree add -q "$(dirname "$PROJECT")/wt" -b wt-branch && printf 'Uncommitted work' > "$(dirname "$PROJECT")/wt/keep.txt" && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000a-1-0 "Dirty worktree chat" "$(dirname "$PROJECT")/wt"
+# setup: git -C "$REPO" worktree add -q "$(dirname "$REPO")/wt" -b wt-branch && printf 'Uncommitted work' > "$(dirname "$REPO")/wt/keep.txt" && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e0000000a-1-0 "Dirty worktree chat" "$(dirname "$REPO")/wt"
 entity thread "title=Dirty worktree chat" state=idle
 rclick 180 168
 text Delete
@@ -9,5 +9,5 @@ text The worktree will stay to keep any uncommitted changes or detached commits.
 shot confirm
 key Tab Return
 noentity thread "title=Dirty worktree chat"
-sh test "$(cat "$(dirname "$PROJECT")/wt/keep.txt")" = "Uncommitted work"
+sh test "$(cat "$(dirname "$REPO")/wt/keep.txt")" = "Uncommitted work"
 sql SELECT count(*) FROM outbox WHERE kind = 'remove_worktree' => 0

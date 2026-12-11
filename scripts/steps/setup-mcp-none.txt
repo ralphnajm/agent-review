@@ -1,4 +1,4 @@
-# With no MCP servers in the agents' own files, setup ends after the projects.
+# With no MCP servers in the agents' own files, setup ends after the repos.
 # setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['setup_done'] = False; json.dump(settings, open(path, 'w'))"
 text Next
 click 888 608                 # Next

@@ -77,7 +77,7 @@ impl AssigneeFilter {
 
 impl Filter {
     pub fn matches(&self, task: &Task) -> bool {
-        self.repo.as_ref().is_none_or(|project| task.repo == *project)
+        self.repo.as_ref().is_none_or(|repo| task.repo == *repo)
             && self.project.is_none_or(|project| task.project == project)
             && self.assignee.as_ref().is_none_or(|assignee| assignee.matches(task))
             && self.agent.is_none_or(|kind| task.agent.as_ref().is_some_and(|agent| agent.kind == kind))

@@ -325,17 +325,17 @@ mod tests {
             "id": "a", "agent": "claude", "title": "Fix it", "created": 1, "updated": 1
         }))
         .unwrap();
-        let project = std::path::PathBuf::from("/p");
-        hub.apply(&Actor::App, &ThreadAction::Create { project: project.clone(), meta }).unwrap();
+        let repo = std::path::PathBuf::from("/p");
+        hub.apply(&Actor::App, &ThreadAction::Create { repo: repo.clone(), meta }).unwrap();
         cx.run_until_parked();
         let read = |cx: &TestAppContext| live.read_with(cx, |live, _| live.get().clone());
         let threads: Vec<StoredThread> = read(&cx);
-        assert_eq!((threads.len(), threads[0].project_key.clone()), (1, thread_data::project_key(&project)));
+        assert_eq!((threads.len(), threads[0].repo_key.clone()), (1, thread_data::repo_key(&repo)));
         hub.apply(&Actor::App, &ThreadAction::MarkDone { id: "a".into(), at: 2 }).unwrap();
         cx.run_until_parked();
         assert_eq!(read(&cx)[0].meta.state, ThreadState::Done);
         // A draft isn't the sidebar's: no read for it.
-        let draft = ThreadAction::SaveDraft { project, thread: None, draft: ar_store::threads::Draft::default() };
+        let draft = ThreadAction::SaveDraft { repo, thread: None, draft: ar_store::threads::Draft::default() };
         hub.apply(&Actor::Operator, &draft).unwrap();
         cx.run_until_parked();
         assert_eq!(read(&cx).len(), 1);

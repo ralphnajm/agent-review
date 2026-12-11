@@ -1,6 +1,6 @@
 # What's typed in a document is saved when the app quits, though the typing hasn't paused: on the
 # Documents screen, and in a document beside a chat.
-# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e00000032-1-0 "Quit saves" "" idle "Keep it."
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e00000032-1-0 "Quit saves" "" idle "Keep it."
 # env: AR_TEST_THREAD=19e00000032-1-0
 item Keep it.
 sh python3 scripts/mcp-call.py "Quit saves" doc_create '{"title":"Release guide","text":"First draft"}' DOC-1

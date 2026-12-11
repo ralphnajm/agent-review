@@ -7,17 +7,17 @@ click Message Claude Code
 type hello watcher
 key Return
 item OK: hello watcher
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Fix the typo\", \"purpose\": \"whichsetup\", \"repo\": \"$PROJECT\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Fix the typo\", \"purpose\": \"whichsetup\", \"repo\": \"$REPO\"}"
 entity task "title=Fix the typo" agent=null
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 entity task "title=Fix the typo" status=in_development agent.kind=claude assignee.type=bot assignee.id=watcher
 within 20 item Model: opusplan; mode: plan; agents: Explore on haiku.
 # What ran, as the agent reported it.
 within 20 entity task "title=Fix the typo" ran.agent=claude ran.models.0=claude-haiku-5-5
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Tune the parser\", \"purpose\": \"whichsetup\", \"repo\": \"$PROJECT\", \"agent\": \"claude\", \"model\": \"sonnet\", \"strongest\": true}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Tune the parser\", \"purpose\": \"whichsetup\", \"repo\": \"$REPO\", \"agent\": \"claude\", \"model\": \"sonnet\", \"strongest\": true}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_development"}'
 within 20 item Model: sonnet; mode: plan; agents: Explore on haiku.
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Rethink sync\", \"purpose\": \"whichsetup\", \"repo\": \"$PROJECT\", \"strongest\": true}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Rethink sync\", \"purpose\": \"whichsetup\", \"repo\": \"$REPO\", \"strongest\": true}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t3", "status": "in_development"}'
 within 20 item Model: fable; mode: plan; agents: Explore on haiku.
 click Tasks

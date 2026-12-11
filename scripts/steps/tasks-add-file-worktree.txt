@@ -1,16 +1,16 @@
 # A thread attaches files relative to its own worktree. Its task is still
-# linked to the project, and the same folder is used for Markdown links.
-# setup: git -C "$PROJECT" worktree add -q "$PROJECT/../wt" -b work && mkdir "$PROJECT/../wt/files" && echo worktree > "$PROJECT/../wt/files/notes.txt" && echo absolute > "$PROJECT/absolute.txt"
-# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000a-1-0 "Work in a worktree" "$(dirname "$PROJECT")/wt" idle
+# linked to the repo, and the same folder is used for Markdown links.
+# setup: git -C "$REPO" worktree add -q "$REPO/../wt" -b work && mkdir "$REPO/../wt/files" && echo worktree > "$REPO/../wt/files/notes.txt" && echo absolute > "$REPO/absolute.txt"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e0000000a-1-0 "Work in a worktree" "$(dirname "$REPO")/wt" idle
 # env: AR_TEST_THREAD=19e0000000a-1-0
 item OK: Work in a worktree
 sh python3 scripts/mcp-call.py "Work in a worktree" task_create '{"title":"Keep the notes","purpose":"[Notes](files/notes.txt)"}' "Made AH-1"
 sh python3 scripts/mcp-call.py "Work in a worktree" task_attach '{"id":"t1","executing":true}' in_development
 sh python3 scripts/mcp-call.py "Work in a worktree" task_add_file '{"path":"files/notes.txt"}' "Added notes.txt to AH-1"
-sh python3 scripts/mcp-call.py "Work in a worktree" task_add_file "{\"path\":\"$PROJECT/absolute.txt\"}" "Added absolute.txt to AH-1"
+sh python3 scripts/mcp-call.py "Work in a worktree" task_add_file "{\"path\":\"$REPO/absolute.txt\"}" "Added absolute.txt to AH-1"
 sh python3 scripts/mcp-call.py "Work in a worktree" task_comment '{"text":"[More notes](files/notes.txt)"}' AH-1
 entity task id=t1 files.0.name=notes.txt files.1.name=notes.txt files.2.name=absolute.txt files.3.name=notes.txt
 file data/agent-hub/tasks/t1/files/*/notes.txt worktree
 file data/agent-hub/tasks/t1/files/*/absolute.txt absolute
-sh if output=$(python3 scripts/mcp-call.py "Work in a worktree" task_add_file '{"path":"files/missing.txt"}' 2>&1); then exit 1; fi; echo "$output" | grep -Fq "$(dirname "$PROJECT")/wt/files/missing.txt"
+sh if output=$(python3 scripts/mcp-call.py "Work in a worktree" task_add_file '{"path":"files/missing.txt"}' 2>&1); then exit 1; fi; echo "$output" | grep -Fq "$(dirname "$REPO")/wt/files/missing.txt"
 noentity task id=t1 files.4.name=missing.txt

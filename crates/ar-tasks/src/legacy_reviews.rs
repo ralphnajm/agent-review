@@ -59,8 +59,8 @@ impl Entity for ReviewRow {
 pub struct ReviewTask {
     pub id: TaskId,
     pub title: String,
-    #[serde(default, alias = "repo")]
-    pub project: Option<PathBuf>,
+    #[serde(default, alias = "project")]
+    pub repo: Option<PathBuf>,
     pub kind: Kind,
     /// Who answered it.
     #[serde(default)]
@@ -415,7 +415,7 @@ impl Action for ReviewsAsEntities {
                 remote: None,
                 id,
                 title: row.title.clone(),
-                repo: row.project.clone(),
+                repo: row.repo.clone(),
                 on,
                 reviewers: vec![crate::review::Reviewer::first(reviewer)],
                 requester: row.requester(),
@@ -509,7 +509,7 @@ fn on(
         id,
         title: row.title.clone(),
         purpose: String::new(),
-        repo: row.project.clone(),
+        repo: row.repo.clone(),
         assignee: Assignee::operator(),
         agent: None,
         strongest: false,

@@ -2,7 +2,7 @@
 # them, its button Comment; the lines stay highlighted while it's open, and lose the
 # highlight once it's cancelled or the comment is kept. So does editing
 # a comment, on the lines it's on.
-# setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
+# setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
 # env: AR_TEST_REVIEW=Check the greeting|Greets by name now.|src/main.rs
 text Approve
 click Files

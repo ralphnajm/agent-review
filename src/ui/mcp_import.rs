@@ -44,14 +44,14 @@ pub fn chosen(choices: &[Choice]) -> (Vec<Own>, Vec<Own>) {
     (chosen, shown)
 }
 
-/// Where `own` was found: its agent, and the user's file or a project's.
+/// Where `own` was found: its agent, and the user's file or a repo's.
 pub fn source(own: &Own) -> String {
     let agent = own.agent.name();
-    let project = own.project.as_ref().and_then(|path| path.file_name()).map(|name| name.to_string_lossy());
-    match (own.found.scope, project) {
+    let repo = own.repo.as_ref().and_then(|path| path.file_name()).map(|name| name.to_string_lossy());
+    match (own.found.scope, repo) {
         (FileScope::User, _) | (_, None) => format!("{agent}, user"),
-        (FileScope::Project, Some(project)) => format!("{agent}, repo {project}"),
-        (FileScope::Local, Some(project)) => format!("{agent}, local to {project}"),
+        (FileScope::Project, Some(repo)) => format!("{agent}, repo {repo}"),
+        (FileScope::Local, Some(repo)) => format!("{agent}, local to {repo}"),
     }
 }
 
@@ -139,10 +139,10 @@ mod tests {
 
     use super::*;
 
-    fn own(agent: AgentKind, scope: FileScope, project: Option<&str>) -> Own {
+    fn own(agent: AgentKind, scope: FileScope, repo: Option<&str>) -> Own {
         Own {
             agent,
-            project: project.map(PathBuf::from),
+            repo: repo.map(PathBuf::from),
             found: Found {
                 name: "docs".into(),
                 scope,

@@ -1,6 +1,6 @@
 # Add a line comment and a file comment: both are pending (the header's button counts
 # them), survive a restart and reach the fake author in a single turn as changes requested.
-# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && printf '\n// Demo entry point.\n' >> "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && printf '\n// Demo entry point.\n' >> "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
 click 835 444
 type review the demo
 key Return

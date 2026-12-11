@@ -102,7 +102,7 @@ pub struct Props {
     pub agent: Option<AgentSpec>,
     /// It runs its agent's strongest model.
     pub strongest: bool,
-    pub project: Option<PathBuf>,
+    pub repo: Option<PathBuf>,
     /// The project it's part of.
     pub in_project: Option<ProjectId>,
     pub blocked_by: Vec<TaskId>,
@@ -117,7 +117,7 @@ impl Default for Props {
             assignee: Assignee::Unassigned,
             agent: None,
             strongest: false,
-            project: None,
+            repo: None,
             in_project: None,
             blocked_by: Vec::new(),
             parent: None,
@@ -233,7 +233,7 @@ impl WorkspaceView {
                     assignee: task.assignee.clone(),
                     agent: task.agent.clone(),
                     strongest: task.strongest,
-                    project: task.repo.clone(),
+                    repo: task.repo.clone(),
                     in_project: task.project,
                     blocked_by: task.blocked_by.clone(),
                     parent: task.parent,
@@ -338,7 +338,7 @@ impl WorkspaceView {
         }
     }
 
-    /// Your face, as you are in the open project.
+    /// Your face, as you are in the open repo.
     pub(super) fn operator_face(&self, size: IconSize, cx: &App) -> AnyElement {
         crate::ui::avatar::avatar(crate::ui::avatar::operator(self.workspace.active(), cx).as_ref(), size, cx)
     }
@@ -434,15 +434,15 @@ impl WorkspaceView {
             Field::Repo => std::iter::once(Choice::new(
                 "No repo",
                 Mark::Icon(IconName::FolderX, theme.muted_foreground),
-                props.project.is_none(),
+                props.repo.is_none(),
                 Pick::Repo(None),
             ))
-            .chain(self.workspace.projects().iter().map(|project| {
+            .chain(self.workspace.repos().iter().map(|repo| {
                 Choice::new(
-                    path_name(project),
+                    path_name(repo),
                     Mark::Icon(IconName::Folder, theme.muted_foreground),
-                    props.project.as_deref() == Some(project.as_path()),
-                    Pick::Repo(Some(project.clone())),
+                    props.repo.as_deref() == Some(repo.as_path()),
+                    Pick::Repo(Some(repo.clone())),
                 )
             }))
             .collect(),
@@ -649,7 +649,7 @@ impl WorkspaceView {
         let mut candidates: Vec<&Task> = tasks
             .all()
             .filter(|task| Some(task.id) != own && (task.is_open() || chosen(task)))
-            .filter(|task| props.project.is_none() || task.repo == props.project || chosen(task))
+            .filter(|task| props.repo.is_none() || task.repo == props.repo || chosen(task))
             .collect();
         candidates.sort_by_key(|task| (!chosen(task), std::cmp::Reverse(task.id)));
         candidates
@@ -744,8 +744,8 @@ impl WorkspaceView {
                     Pick::Priority(priority) if priority != props.priority => {
                         Some(Op::Edit { id, edit: Edit { priority: Some(priority), ..Edit::default() } })
                     }
-                    Pick::Repo(project) if project != props.project => {
-                        Some(Op::Edit { id, edit: Edit { repo: Some(project), ..Edit::default() } })
+                    Pick::Repo(repo) if repo != props.repo => {
+                        Some(Op::Edit { id, edit: Edit { repo: Some(repo), ..Edit::default() } })
                     }
                     Pick::Project(project) if project != props.in_project => {
                         Some(Op::Edit { id, edit: Edit { project: Some(project), ..Edit::default() } })
@@ -781,7 +781,7 @@ impl WorkspaceView {
                     match pick {
                         Pick::Status(status) => form.props.status = status,
                         Pick::Priority(priority) => form.props.priority = priority,
-                        Pick::Repo(project) => form.props.project = project,
+                        Pick::Repo(repo) => form.props.repo = repo,
                         Pick::Project(project) => form.props.in_project = project,
                         Pick::BlockedBy(by) => {
                             if let Some(at) = form.props.blocked_by.iter().position(|known| *known == by) {
@@ -1023,7 +1023,7 @@ mod tests {
             assignee: Assignee::operator(),
             agent: Some(AgentSpec { kind: AgentKind::Codex, model: Some("o3".into()), effort: Some("high".into()) }),
             strongest: true,
-            project: Some("/work/demo".into()),
+            repo: Some("/work/demo".into()),
             in_project: Some(ProjectId(2)),
             blocked_by: vec![TaskId(3)],
             parent: Some(TaskId(1)),

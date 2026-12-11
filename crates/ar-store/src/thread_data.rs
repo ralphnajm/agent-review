@@ -1,12 +1,12 @@
 //! The threads in the data layer (`hub.db`): each thread's record, the
-//! message being written in it (or in a project's new thread), and the
+//! message being written in it (or in a repo's new thread), and the
 //! messages waiting for its agent, as entities, changed only through
 //! [`ThreadAction`]s. The conversations themselves stay in the threads'
 //! logs ([`crate::threads::ThreadStore`]).
 //!
-//! A thread's project is kept as its key ([`project_key`], the path hashed),
+//! A thread's repo is kept as its key ([`repo_key`], the path hashed),
 //! which is also how the folders the threads were kept in before are named,
-//! so the one-time [`import`] brings every project's threads, its own or a
+//! so the one-time [`import`] brings every repo's threads, its own or a
 //! bot's, without knowing the path.
 
 use std::collections::HashMap;
@@ -29,15 +29,15 @@ use crate::threads::{self, Draft, Participants, ThreadMeta, ThreadState, ThreadS
 /// What marks the threads imported.
 pub const DOMAIN: &str = "threads";
 
-/// The key a project's threads are kept under: its path, hashed.
-pub fn project_key(project: &Path) -> String {
-    hash::hex(project.as_os_str().as_encoded_bytes())
+/// The key a repo's threads are kept under: its path, hashed.
+pub fn repo_key(repo: &Path) -> String {
+    hash::hex(repo.as_os_str().as_encoded_bytes())
 }
 
-/// A thread's record, in its project.
+/// A thread's record, in its repo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredThread {
-    pub project_key: String,
+    pub repo_key: String,
     #[serde(flatten)]
     pub meta: ThreadMeta,
 }
@@ -49,11 +49,11 @@ impl Entity for StoredThread {
     }
 }
 
-/// The message being written in a thread, or in its project's new thread.
+/// The message being written in a thread, or in its repo's new thread.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredDraft {
-    pub project_key: String,
-    /// None for the project's new thread.
+    pub repo_key: String,
+    /// None for the repo's new thread.
     pub thread: Option<String>,
     pub draft: Draft,
 }
@@ -61,7 +61,7 @@ pub struct StoredDraft {
 impl Entity for StoredDraft {
     const KIND: &'static str = "thread_draft";
     fn id(&self) -> String {
-        draft_id(&self.project_key, self.thread.as_deref())
+        draft_id(&self.repo_key, self.thread.as_deref())
     }
 }
 
@@ -73,7 +73,7 @@ fn draft_id(key: &str, thread: Option<&str>) -> String {
 /// stopped or failed turn holds them until the user goes on).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredQueue {
-    pub project_key: String,
+    pub repo_key: String,
     pub thread: String,
     pub items: Vec<Queued>,
     #[serde(default)]
@@ -92,21 +92,21 @@ impl Entity for StoredQueue {
 /// The kinds the threads' views follow.
 pub const KINDS: &[&str] = &[StoredThread::KIND];
 
-/// Every thread, of every project.
+/// Every thread, of every repo.
 pub fn all(read: &Reader<'_>) -> Result<Vec<StoredThread>, Error> {
     read.all::<StoredThread>()
 }
 
-/// The threads of `project`.
-pub fn threads_of(read: &Reader<'_>, project: &Path) -> Result<Vec<ThreadMeta>, Error> {
-    let key = project_key(project);
-    let threads = read.filter::<StoredThread>("json_extract(body, '$.project_key') = ?2", &[&key])?;
+/// The threads of `repo`.
+pub fn threads_of(read: &Reader<'_>, repo: &Path) -> Result<Vec<ThreadMeta>, Error> {
+    let key = repo_key(repo);
+    let threads = read.filter::<StoredThread>("json_extract(body, '$.repo_key') = ?2", &[&key])?;
     Ok(threads.into_iter().map(|thread| thread.meta).collect())
 }
 
-/// The message being written in `thread` of `project`, or in its new thread.
-pub fn draft(read: &Reader<'_>, project: &Path, thread: Option<&str>) -> Result<Option<Draft>, Error> {
-    Ok(read.get::<StoredDraft>(&draft_id(&project_key(project), thread))?.map(|stored| stored.draft))
+/// The message being written in `thread` of `repo`, or in its new thread.
+pub fn draft(read: &Reader<'_>, repo: &Path, thread: Option<&str>) -> Result<Option<Draft>, Error> {
+    Ok(read.get::<StoredDraft>(&draft_id(&repo_key(repo), thread))?.map(|stored| stored.draft))
 }
 
 /// The messages waiting for `thread`, and whether they're held.
@@ -117,19 +117,19 @@ pub fn queue(read: &Reader<'_>, thread: &str) -> Result<StoredQueue, Error> {
 /// The changes to threads.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ThreadAction {
-    /// A new thread in `project`; refused when there's one with its id.
+    /// A new thread in `repo`; refused when there's one with its id.
     Create {
-        project: PathBuf,
+        repo: PathBuf,
         meta: ThreadMeta,
     },
     /// The thread's record as its runner has it now (made if it's new).
     Save {
-        project: PathBuf,
+        repo: PathBuf,
         meta: ThreadMeta,
     },
     /// Permanently removes a chat and its conversation, draft and queue.
     Delete {
-        project: PathBuf,
+        repo: PathBuf,
         id: String,
         worktree: Option<PathBuf>,
     },
@@ -160,23 +160,23 @@ pub enum ThreadAction {
     FillParticipants {
         threads: Vec<(String, Participants)>,
     },
-    /// Keeps the message being written in `thread` (or the project's new
+    /// Keeps the message being written in `thread` (or the repo's new
     /// thread); an empty one is forgotten. Once a thread has started, the new
     /// thread's draft it began as is done with.
     SaveDraft {
-        project: PathBuf,
+        repo: PathBuf,
         thread: Option<String>,
         draft: Draft,
     },
     /// A message to wait for the thread's agent, after the others.
     Enqueue {
-        project: PathBuf,
+        repo: PathBuf,
         thread: String,
         message: Queued,
     },
     /// The bot notices still collecting in the thread's delivery queue.
     SaveNotices {
-        project: PathBuf,
+        repo: PathBuf,
         thread: String,
         notices: Option<NoticeBatch>,
     },
@@ -220,14 +220,14 @@ impl Action for ThreadAction {
             return Err(Refused::NotAllowed("Only the app and its user change threads".into()));
         }
         match self {
-            Self::Create { project, meta } => {
+            Self::Create { repo, meta } => {
                 if get::<StoredThread>(tx, &meta.id)?.is_some() {
                     return Err(Refused::Invalid(format!("There's a thread {} already", meta.id)));
                 }
-                tx.put(&StoredThread { project_key: project_key(project), meta: meta.clone() });
+                tx.put(&StoredThread { repo_key: repo_key(repo), meta: meta.clone() });
             }
-            Self::Save { project, meta } => {
-                let stored = StoredThread { project_key: project_key(project), meta: meta.clone() };
+            Self::Save { repo, meta } => {
+                let stored = StoredThread { repo_key: repo_key(repo), meta: meta.clone() };
                 let kept = get::<StoredThread>(tx, &meta.id)?;
                 if kept.as_ref() != Some(&stored) {
                     let was_done = kept.is_some_and(|kept| kept.meta.state == ThreadState::Done);
@@ -237,9 +237,9 @@ impl Action for ThreadAction {
                     }
                 }
             }
-            Self::Delete { project, id, worktree } => {
+            Self::Delete { repo, id, worktree } => {
                 let Some(thread) = get::<StoredThread>(tx, id)? else { return Ok(()) };
-                if thread.project_key != project_key(project) {
+                if thread.repo_key != repo_key(repo) {
                     return Err(Refused::NotFound(format!("There's no thread {id} in this repo")));
                 }
                 tx.delete::<StoredThread>(id);
@@ -301,8 +301,8 @@ impl Action for ThreadAction {
                     }
                 }
             }
-            Self::SaveDraft { project, thread, draft } => {
-                let key = project_key(project);
+            Self::SaveDraft { repo, thread, draft } => {
+                let key = repo_key(repo);
                 if thread.is_some() {
                     tx.delete::<StoredDraft>(&draft_id(&key, None));
                 }
@@ -311,15 +311,15 @@ impl Action for ThreadAction {
                     tx.delete::<StoredDraft>(&id);
                 } else {
                     let draft = Draft { version: 0, ..draft.clone() };
-                    let stored = StoredDraft { project_key: key, thread: thread.clone(), draft };
+                    let stored = StoredDraft { repo_key: key, thread: thread.clone(), draft };
                     if get::<StoredDraft>(tx, &id)?.as_ref() != Some(&stored) {
                         tx.put(&stored);
                     }
                 }
             }
-            Self::Enqueue { project, thread, message } => {
+            Self::Enqueue { repo, thread, message } => {
                 let mut queue = get::<StoredQueue>(tx, thread)?.unwrap_or_else(|| StoredQueue {
-                    project_key: project_key(project),
+                    repo_key: repo_key(repo),
                     thread: thread.clone(),
                     ..StoredQueue::default()
                 });
@@ -327,9 +327,9 @@ impl Action for ThreadAction {
                 queue.items.push(message.clone());
                 tx.put(&queue);
             }
-            Self::SaveNotices { project, thread, notices } => {
+            Self::SaveNotices { repo, thread, notices } => {
                 let mut queue = get::<StoredQueue>(tx, thread)?.unwrap_or_else(|| StoredQueue {
-                    project_key: project_key(project),
+                    repo_key: repo_key(repo),
                     thread: thread.clone(),
                     ..StoredQueue::default()
                 });
@@ -359,8 +359,8 @@ impl Action for ThreadAction {
 impl ThreadStore {
     /// Removes the scratch pad and any files this chat had before the data layer.
     /// Backups taken by the database migrations are separate from live storage.
-    pub fn remove_chat_files(&self, project: &Path, id: &str) -> Result<(), ImportError> {
-        let folder = self.project_dir(project);
+    pub fn remove_chat_files(&self, repo: &Path, id: &str) -> Result<(), ImportError> {
+        let folder = self.repo_dir(repo);
         let index = folder.join("index.json");
         if let Some((mut value, _)) = read_json(&index, threads::INDEX_VERSION)? {
             let entries = if value.is_array() { Some(&mut value) } else { value.get_mut("threads") };
@@ -376,7 +376,7 @@ impl ThreadStore {
         for extension in ["jsonl", "json", "draft.json", "queue.json"] {
             ignore_missing(std::fs::remove_file(folder.join(format!("{id}.{extension}"))))?;
         }
-        ignore_missing(std::fs::remove_dir_all(self.scratch_dir(project, &id)))?;
+        ignore_missing(std::fs::remove_dir_all(self.scratch_dir(repo, &id)))?;
         Ok(())
     }
 }
@@ -533,7 +533,7 @@ pub struct LegacyTranscript {
 
 /// Every thread's conversation in the threads folder `dir`, from its log or
 /// (before logs) its `<id>.json`, without changing them; refused when a log
-/// is from a newer version. By project key.
+/// is from a newer version. By repo key.
 pub fn read_transcripts(dir: &Path) -> Result<Vec<(String, LegacyTranscript)>, ImportError> {
     let mut found = Vec::new();
     let mut folders: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -628,12 +628,12 @@ fn backup_logs(dir: &Path, data_dir: &Path, transcripts: &[(String, LegacyTransc
     Ok(())
 }
 
-/// What a project's folder held before the data layer.
+/// What a repo's folder held before the data layer.
 #[derive(Debug, Default, Clone, PartialEq)]
-pub struct LegacyProject {
+pub struct LegacyRepo {
     pub key: String,
     pub threads: Vec<ThreadMeta>,
-    /// By thread; `None` for the project's new thread.
+    /// By thread; `None` for the repo's new thread.
     pub drafts: Vec<(Option<String>, Draft)>,
     pub queues: Vec<(String, Vec<Queued>)>,
 }
@@ -693,9 +693,9 @@ fn read_json(file: &Path, supported: u64) -> Result<Option<(Value, u64)>, Import
     Ok(Some((value, found)))
 }
 
-/// Reads every project's folder in `dir` (the threads folder) without changing it.
-pub fn read_legacy(dir: &Path) -> Result<Vec<LegacyProject>, ImportError> {
-    let mut projects = Vec::new();
+/// Reads every repo's folder in `dir` (the threads folder) without changing it.
+pub fn read_legacy(dir: &Path) -> Result<Vec<LegacyRepo>, ImportError> {
+    let mut repos = Vec::new();
     let mut folders: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -706,7 +706,7 @@ pub fn read_legacy(dir: &Path) -> Result<Vec<LegacyProject>, ImportError> {
     folders.sort();
     for folder in folders {
         let Some(key) = folder.file_name().and_then(|name| name.to_str()).map(str::to_owned) else { continue };
-        let mut project = LegacyProject { key, ..LegacyProject::default() };
+        let mut repo = LegacyRepo { key, ..LegacyRepo::default() };
         let index = read_json(&folder.join("index.json"), threads::INDEX_VERSION)?;
         let listed = index.map(|(value, _)| {
             let list = if value.is_array() { value } else { value.get("threads").cloned().unwrap_or_default() };
@@ -743,7 +743,7 @@ pub fn read_legacy(dir: &Path) -> Result<Vec<LegacyProject>, ImportError> {
                 let Some((value, _)) = read_json(file, threads::DRAFT_VERSION)? else { continue };
                 let draft: Draft = serde_json::from_value(value).unwrap_or_default();
                 if !draft.is_empty() {
-                    project.drafts.push(((id != "new").then(|| id.to_owned()), Draft { version: 0, ..draft }));
+                    repo.drafts.push(((id != "new").then(|| id.to_owned()), Draft { version: 0, ..draft }));
                 }
             } else if let Some(id) = name.strip_suffix(".queue.json") {
                 let Some((value, _)) = read_json(file, threads::QUEUE_VERSION)? else { continue };
@@ -753,7 +753,7 @@ pub fn read_legacy(dir: &Path) -> Result<Vec<LegacyProject>, ImportError> {
                     .and_then(|items| serde_json::from_value(items).ok())
                     .unwrap_or_default();
                 if !items.is_empty() {
-                    project.queues.push((id.to_owned(), items));
+                    repo.queues.push((id.to_owned(), items));
                 }
             }
         }
@@ -765,16 +765,16 @@ pub fn read_legacy(dir: &Path) -> Result<Vec<LegacyProject>, ImportError> {
             }
         }
         threads.sort_by(|a, b| a.id.cmp(&b.id));
-        project.threads = threads;
-        if !project.threads.is_empty() || !project.drafts.is_empty() || !project.queues.is_empty() {
-            projects.push(project);
+        repo.threads = threads;
+        if !repo.threads.is_empty() || !repo.drafts.is_empty() || !repo.queues.is_empty() {
+            repos.push(repo);
         }
     }
-    Ok(projects)
+    Ok(repos)
 }
 
 #[derive(Debug)]
-struct Import(Vec<LegacyProject>);
+struct Import(Vec<LegacyRepo>);
 
 impl Action for Import {
     fn name(&self) -> &'static str {
@@ -788,18 +788,18 @@ impl Action for Import {
         if get::<Imported>(tx, DOMAIN)?.is_some() {
             return Ok(());
         }
-        for project in &self.0 {
-            for meta in &project.threads {
+        for repo in &self.0 {
+            for meta in &repo.threads {
                 if get::<StoredThread>(tx, &meta.id)?.is_none() {
-                    tx.put(&StoredThread { project_key: project.key.clone(), meta: meta.clone() });
+                    tx.put(&StoredThread { repo_key: repo.key.clone(), meta: meta.clone() });
                 }
             }
-            for (thread, draft) in &project.drafts {
-                tx.put(&StoredDraft { project_key: project.key.clone(), thread: thread.clone(), draft: draft.clone() });
+            for (thread, draft) in &repo.drafts {
+                tx.put(&StoredDraft { repo_key: repo.key.clone(), thread: thread.clone(), draft: draft.clone() });
             }
-            for (thread, items) in &project.queues {
+            for (thread, items) in &repo.queues {
                 let queue = StoredQueue {
-                    project_key: project.key.clone(),
+                    repo_key: repo.key.clone(),
                     thread: thread.clone(),
                     items: items.clone(),
                     held: false,
@@ -813,7 +813,7 @@ impl Action for Import {
     }
 }
 
-/// Imports every project's threads, drafts and queues from the threads
+/// Imports every repo's threads, drafts and queues from the threads
 /// folder `dir` into `hub` once, after copying those files (not the
 /// conversations, which stay where they are) to `backup-<date>/threads` in
 /// `data_dir`. The files are left as they were. A file from a newer version
@@ -822,15 +822,15 @@ pub fn import(hub: &Hub, dir: &Path, data_dir: &Path) -> Result<(), ImportError>
     if hub.read(|read| read.get::<Imported>(DOMAIN)).map_err(ImportError::Data)?.is_some() {
         return Ok(());
     }
-    let projects = read_legacy(dir)?;
-    if !projects.is_empty() {
+    let repos = read_legacy(dir)?;
+    if !repos.is_empty() {
         backup(dir, data_dir)?;
     }
-    hub.apply(&Actor::App, &Import(projects)).map_err(ImportError::Data)?;
+    hub.apply(&Actor::App, &Import(repos)).map_err(ImportError::Data)?;
     Ok(())
 }
 
-/// Copies each project's index, drafts and queues to the backup.
+/// Copies each repo's index, drafts and queues to the backup.
 fn backup(dir: &Path, data_dir: &Path) -> io::Result<()> {
     std::fs::create_dir_all(data_dir)?;
     let scratch = tempfile::tempdir_in(data_dir)?;
@@ -861,10 +861,10 @@ mod tests {
 
     use super::*;
 
-    const PROJECT: &str = "/home/user/projects/demo";
+    const REPO: &str = "/home/user/projects/demo";
 
-    fn project() -> PathBuf {
-        PathBuf::from(PROJECT)
+    fn repo() -> PathBuf {
+        PathBuf::from(REPO)
     }
 
     fn meta(id: &str) -> ThreadMeta {
@@ -899,10 +899,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("hub.db");
         let hub = Hub::open(&db).unwrap();
-        let project = project();
+        let repo = repo();
         let store = ThreadStore::new(dir.path().join("threads"));
-        let folder = store.project_dir(&project);
-        let scratch = store.scratch_dir(&project, "a");
+        let folder = store.repo_dir(&repo);
+        let scratch = store.scratch_dir(&repo, "a");
         std::fs::create_dir_all(&scratch).unwrap();
         std::fs::write(scratch.join("note"), "scratch").unwrap();
         std::fs::write(folder.join("index.json"), r#"{"version":1,"threads":[{"id":"a"},{"id":"b"}]}"#).unwrap();
@@ -910,33 +910,32 @@ mod tests {
             std::fs::write(folder.join(file), "old data").unwrap();
         }
         for id in ["a", "b"] {
-            apply(&hub, ThreadAction::Create { project: project.clone(), meta: meta(id) }).unwrap();
-            apply(&hub, ThreadAction::Enqueue { project: project.clone(), thread: id.into(), message: message(id) })
-                .unwrap();
+            apply(&hub, ThreadAction::Create { repo: repo.clone(), meta: meta(id) }).unwrap();
+            apply(&hub, ThreadAction::Enqueue { repo: repo.clone(), thread: id.into(), message: message(id) }).unwrap();
             let item = Item::Notice { text: id.into() };
             hub.apply(&Actor::App, &TranscriptAction::Write { thread: id.into(), items: vec![(0, item)] }).unwrap();
         }
         for thread in [Some("a".into()), None] {
             let draft = Draft { text: "kept while typing".into(), ..Draft::default() };
-            apply(&hub, ThreadAction::SaveDraft { project: project.clone(), thread, draft }).unwrap();
+            apply(&hub, ThreadAction::SaveDraft { repo: repo.clone(), thread, draft }).unwrap();
         }
-        let delete = |project| ThreadAction::Delete { project, id: "a".into(), worktree: None };
-        assert!(apply(&hub, delete("/different/project".into())).is_err());
-        store.remove_chat_files(&project, "a").unwrap();
-        apply(&hub, delete(project.clone())).unwrap();
+        let delete = |repo| ThreadAction::Delete { repo, id: "a".into(), worktree: None };
+        assert!(apply(&hub, delete("/different/repo".into())).is_err());
+        store.remove_chat_files(&repo, "a").unwrap();
+        apply(&hub, delete(repo.clone())).unwrap();
         // A retry is harmless.
-        store.remove_chat_files(&project, "a").unwrap();
-        assert!(apply(&hub, delete(project.clone())).unwrap().changes.changes.is_empty());
+        store.remove_chat_files(&repo, "a").unwrap();
+        assert!(apply(&hub, delete(repo.clone())).unwrap().changes.changes.is_empty());
         drop(hub);
         let hub = Hub::open(&db).unwrap();
         hub.read(|read| {
-            assert_eq!(threads_of(read, &project)?, vec![meta("b")]);
+            assert_eq!(threads_of(read, &repo)?, vec![meta("b")]);
             assert_eq!(transcript_len(read, "a")?, 0);
             assert_eq!(transcript_len(read, "b")?, 1);
             assert!(read.get::<StoredQueue>("a")?.is_none());
             assert_eq!(queue(read, "b")?.items, vec![message("b")]);
-            assert!(draft(read, &project, Some("a"))?.is_none());
-            assert!(draft(read, &project, None)?.is_some());
+            assert!(draft(read, &repo, Some("a"))?.is_none());
+            assert!(draft(read, &repo, None)?.is_some());
             Ok(())
         })
         .unwrap();
@@ -952,8 +951,8 @@ mod tests {
     #[test]
     fn a_threads_record_changes_only_through_its_actions() {
         let hub = Hub::in_memory().unwrap();
-        apply(&hub, ThreadAction::Create { project: project(), meta: meta("a") }).unwrap();
-        assert!(apply(&hub, ThreadAction::Create { project: project(), meta: meta("a") }).is_err());
+        apply(&hub, ThreadAction::Create { repo: repo(), meta: meta("a") }).unwrap();
+        assert!(apply(&hub, ThreadAction::Create { repo: repo(), meta: meta("a") }).is_err());
         apply(&hub, ThreadAction::Rename { id: "a".into(), title: "Fix it".into() }).unwrap();
         apply(&hub, ThreadAction::SetState { id: "a".into(), state: ThreadState::Running, at: 5 }).unwrap();
         let attach = ThreadAction::Attach { id: "a".into(), workspace: Some("/w".into()), branch: Some("b".into()) };
@@ -980,7 +979,7 @@ mod tests {
         // Agents don't write threads.
         let by_agent = hub.apply(&Actor::Agent { thread: "a".into() }, &ThreadAction::RecoverRunning);
         assert!(matches!(by_agent, Err(Error::Refused(Refused::NotAllowed(_)))));
-        assert_eq!(hub.read(|read| threads_of(read, &project())).unwrap().len(), 1);
+        assert_eq!(hub.read(|read| threads_of(read, &repo())).unwrap().len(), 1);
         assert_eq!(hub.read(|read| threads_of(read, Path::new("/other"))).unwrap(), []);
     }
 
@@ -997,9 +996,9 @@ mod tests {
             (Some(&Participant::Bot("hubie".into())), Some("hubie"), true)
         );
         // A record from before participants has none; one now keeps them.
-        apply(&hub, ThreadAction::Create { project: project(), meta: meta("old") }).unwrap();
+        apply(&hub, ThreadAction::Create { repo: repo(), meta: meta("old") }).unwrap();
         let new = ThreadMeta { participants: bots.clone(), ..meta("new") };
-        apply(&hub, ThreadAction::Create { project: project(), meta: new }).unwrap();
+        apply(&hub, ThreadAction::Create { repo: repo(), meta: new }).unwrap();
         assert!(stored(&hub, "old").participants.is_empty());
         let operator = Participants::started_by(Participant::Operator);
         let fill = ThreadAction::FillParticipants {
@@ -1020,16 +1019,15 @@ mod tests {
         let hub = Hub::in_memory().unwrap();
         let draft = |text: &str| Draft { text: text.into(), ..Draft::default() };
         let save = |thread: Option<&str>, draft: Draft| {
-            apply(&hub, ThreadAction::SaveDraft { project: project(), thread: thread.map(str::to_owned), draft })
-                .unwrap();
+            apply(&hub, ThreadAction::SaveDraft { repo: repo(), thread: thread.map(str::to_owned), draft }).unwrap();
         };
         save(None, draft("new"));
-        assert_eq!(hub.read(|read| super::draft(read, &project(), None)).unwrap(), Some(draft("new")));
+        assert_eq!(hub.read(|read| super::draft(read, &repo(), None)).unwrap(), Some(draft("new")));
         save(Some("a"), draft("in a"));
-        assert_eq!(hub.read(|read| super::draft(read, &project(), None)).unwrap(), None);
-        assert_eq!(hub.read(|read| super::draft(read, &project(), Some("a"))).unwrap(), Some(draft("in a")));
+        assert_eq!(hub.read(|read| super::draft(read, &repo(), None)).unwrap(), None);
+        assert_eq!(hub.read(|read| super::draft(read, &repo(), Some("a"))).unwrap(), Some(draft("in a")));
         save(Some("a"), Draft::default());
-        assert_eq!(hub.read(|read| super::draft(read, &project(), Some("a"))).unwrap(), None);
+        assert_eq!(hub.read(|read| super::draft(read, &repo(), Some("a"))).unwrap(), None);
     }
 
     #[test]
@@ -1039,12 +1037,11 @@ mod tests {
         {
             let hub = Hub::open(&path).unwrap();
             for id in ["a", "b"] {
-                let enqueue = ThreadAction::Enqueue { project: project(), thread: "t".into(), message: message(id) };
+                let enqueue = ThreadAction::Enqueue { repo: repo(), thread: "t".into(), message: message(id) };
                 apply(&hub, enqueue).unwrap();
             }
             apply(&hub, ThreadAction::Dequeue { thread: "t".into(), message: "a".into() }).unwrap();
-            apply(&hub, ThreadAction::Enqueue { project: project(), thread: "t".into(), message: message("c") })
-                .unwrap();
+            apply(&hub, ThreadAction::Enqueue { repo: repo(), thread: "t".into(), message: message("c") }).unwrap();
             apply(&hub, ThreadAction::Hold { thread: "t".into() }).unwrap();
         }
         // The app starts again: what waited is still there, still held.
@@ -1095,12 +1092,12 @@ mod tests {
     }
 
     #[test]
-    fn a_v0_index_is_imported_with_its_project() {
+    fn a_v0_index_is_imported_with_its_repo() {
         let data = tempfile::tempdir().unwrap();
         let dir = fixture("threads-v0", data.path());
         let hub = Hub::in_memory().unwrap();
         import(&hub, &dir, data.path()).unwrap();
-        let threads = hub.read(|read| threads_of(read, &project())).unwrap();
+        let threads = hub.read(|read| threads_of(read, &repo())).unwrap();
         assert_eq!(threads.len(), 1);
         assert_eq!((threads[0].title.as_str(), threads[0].session_id.as_deref()), ("Fix the parser", Some("s-1")));
     }
@@ -1112,7 +1109,7 @@ mod tests {
         let before = snapshot(&dir);
         let hub = Hub::in_memory().unwrap();
         import(&hub, &dir, data.path()).unwrap();
-        let threads = hub.read(|read| threads_of(read, &project())).unwrap();
+        let threads = hub.read(|read| threads_of(read, &repo())).unwrap();
         let ids: Vec<&str> = threads.iter().map(|thread| thread.id.as_str()).collect();
         // The index's, and the one only its log knew.
         assert_eq!(ids, ["19b000000aa-1-0", "19b000000bb-1-1", "19b000000cc-1-2"]);
@@ -1120,13 +1117,13 @@ mod tests {
         assert_eq!(threads[0].plan.len(), 1);
         // A bot's home, known only by its key, comes too.
         let all = hub.read(all).unwrap();
-        assert!(all.iter().any(|thread| thread.project_key == "0123456789abcdef"));
+        assert!(all.iter().any(|thread| thread.repo_key == "0123456789abcdef"));
         let queue = hub.read(|read| queue(read, "19b000000aa-1-0")).unwrap();
         assert_eq!(queue.items.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(), ["m1", "m2"]);
         assert!(!queue.held);
-        let kept = hub.read(|read| draft(read, &project(), Some("19b000000aa-1-0"))).unwrap().unwrap();
+        let kept = hub.read(|read| draft(read, &repo(), Some("19b000000aa-1-0"))).unwrap().unwrap();
         assert_eq!((kept.text.as_str(), kept.images.len()), ("look at @src/main.rs", 1));
-        let new = hub.read(|read| draft(read, &project(), None)).unwrap().unwrap();
+        let new = hub.read(|read| draft(read, &repo(), None)).unwrap().unwrap();
         assert_eq!(new.text, "A new idea");
         // Running when the app quit: interrupted as the app starts.
         hub.apply(&Actor::App, &ThreadAction::RecoverRunning).unwrap();

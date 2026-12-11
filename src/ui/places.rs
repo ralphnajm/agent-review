@@ -1,7 +1,7 @@
 //! Where the user left the app: kept in the database as it changes, and
 //! put back on start. The workspace notes its places each time it draws
 //! (the store writes only when something changed), and restores them when
-//! it opens and when a project is shown again.
+//! it opens and when a repo is shown again.
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -36,17 +36,17 @@ pub fn init(cx: &mut App) {
 impl WorkspaceView {
     /// Notes where the user is now.
     pub(super) fn note_places(&self, cx: &App) {
-        let settings_open = self.project_settings.as_ref().map(|settings| settings.read(cx).project().to_path_buf());
+        let settings_open = self.repo_settings.as_ref().map(|settings| settings.read(cx).repo().to_path_buf());
         let opened: Vec<_> = self
             .open
             .iter()
-            .map(|(project, id)| (project.clone(), self.chats.get(id).and_then(|chat| chat.read(cx).files_place(cx))))
+            .map(|(repo, id)| (repo.clone(), self.chats.get(id).and_then(|chat| chat.read(cx).files_place(cx))))
             .collect();
         // The chat open, in whichever repo; a new one not sent yet isn't kept, its draft is.
-        let chat = self.workspace.active().and_then(|project| {
-            let id = self.open.get(project)?;
+        let chat = self.workspace.active().and_then(|repo| {
+            let id = self.open.get(repo)?;
             let started = self.runners.get(id).is_some_and(|runner| runner.read(cx).meta(cx).is_some());
-            started.then(|| (project.to_path_buf(), id.clone()))
+            started.then(|| (repo.to_path_buf(), id.clone()))
         });
         let new_task = self.board.new_task.as_ref().and_then(|form| form.draft(cx));
         let mut sidebar = self.sidebar.clone();
@@ -55,15 +55,15 @@ impl WorkspaceView {
         self.documents.read(cx).note(&mut sidebar, cx);
         store().update_debounced(|state| {
             state.chat = chat;
-            for (project, files) in opened {
-                let entry = state.projects.entry(project.clone()).or_default();
+            for (repo, files) in opened {
+                let entry = state.repos.entry(repo.clone()).or_default();
                 entry.thread = None;
                 entry.files = files;
-                entry.settings_open = settings_open.as_deref() == Some(project.as_path());
+                entry.settings_open = settings_open.as_deref() == Some(repo.as_path());
             }
-            state.projects.retain(|project, entry| {
-                self.workspace.has_chats(project) && *entry != ui_state::ProjectState::default()
-            });
+            state
+                .repos
+                .retain(|repo, entry| self.workspace.has_chats(repo) && *entry != ui_state::RepoState::default());
             state.task = self.board.page.selected.map(|id| id.0);
             state.bot.clone_from(&self.open_bot_id);
             state.bot_settings_open = self.bot_settings.is_some();
@@ -84,23 +84,23 @@ impl WorkspaceView {
         }
     }
 
-    /// The thread to open in `project`: the chat open when the app last
-    /// closed, if it's of `project` and still there. Before the open chat
+    /// The thread to open in `repo`: the chat open when the app last
+    /// closed, if it's of `repo` and still there. Before the open chat
     /// was kept for all repos, each kept its own.
-    pub(super) fn saved_thread(&self, project: &Path) -> Option<String> {
+    pub(super) fn saved_thread(&self, repo: &Path) -> Option<String> {
         let id = store().read(|state| match &state.chat {
-            Some((chat_project, id)) => (chat_project == project).then(|| id.clone()),
-            None => state.projects.get(project)?.thread.clone(),
+            Some((chat_repo, id)) => (chat_repo == repo).then(|| id.clone()),
+            None => state.repos.get(repo)?.thread.clone(),
         })?;
-        self.workspace.thread(project, &id).map(|thread| thread.id.clone())
+        self.workspace.thread(repo, &id).map(|thread| thread.id.clone())
     }
 
     /// Test hooks for screenshots of a restart, which can't type or click
     /// (debug builds): `AR_TEST_DRAFT=text` writes text in the open thread's
     /// message box, `AR_TEST_FILE=path` opens a file in its viewer.
     #[cfg(debug_assertions)]
-    pub(super) fn test_places(&mut self, project: &Path, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        let Some(chat) = self.open_chat(project).cloned() else { return };
+    pub(super) fn test_places(&mut self, repo: &Path, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let Some(chat) = self.open_chat(repo).cloned() else { return };
         if let Ok(path) = std::env::var("AR_TEST_FILE") {
             chat.update(cx, |chat, cx| chat.reveal(path, None, cx));
         }
@@ -109,20 +109,20 @@ impl WorkspaceView {
         }
     }
 
-    /// Opens `project`'s file viewer where it was when the app last closed.
-    pub(super) fn restore_files(&mut self, project: &Path, cx: &mut Context<Self>) {
-        let Some(place) = store().read(|state| state.projects.get(project)?.files.clone()) else { return };
-        if let Some(chat) = self.open_chat(project).cloned() {
+    /// Opens `repo`'s file viewer where it was when the app last closed.
+    pub(super) fn restore_files(&mut self, repo: &Path, cx: &mut Context<Self>) {
+        let Some(place) = store().read(|state| state.repos.get(repo)?.files.clone()) else { return };
+        if let Some(chat) = self.open_chat(repo).cloned() {
             chat.update(cx, |chat, cx| chat.show_files_at(&place, cx));
         }
     }
 
-    /// Puts back what was open when the app last closed: the project's
+    /// Puts back what was open when the app last closed: the repo's
     /// settings, the task, the bot and its settings, and the board's choices.
     pub(super) fn restore_places(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let state = store().get();
         if let Some(active) = self.workspace.active().map(Path::to_path_buf)
-            && state.projects.get(&active).is_some_and(|project| project.settings_open)
+            && state.repos.get(&active).is_some_and(|repo| repo.settings_open)
         {
             self.toggle_settings(&active, window, cx);
         }

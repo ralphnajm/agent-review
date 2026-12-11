@@ -150,6 +150,9 @@ pub const STEPS: &[&str] = &[
     CREATE INDEX entities_by_remote_key ON entities (kind, json_extract(body, '$.remote.key'));",
     // 11: tickets by their project.
     "CREATE INDEX tasks_by_project ON entities (kind, json_extract(body, '$.project'));",
+    // 12: find conversation cards without scanning every transcript item on startup.
+    "CREATE INDEX transcript_with_cards ON sequences (kind, owner, idx)
+      WHERE json_type(body, '$.cards') = 'array';",
 ];
 
 /// Marks a step that can't run in a transaction, such as one that vacuums.

@@ -19,7 +19,7 @@ use gpui::{Context, Entity, EventEmitter};
 use crate::clock::now;
 use crate::data::{self, Live};
 use ar_data::{Actor, Entity as _};
-use ar_store::reviewed::{Mark, Marks, project_key};
+use ar_store::reviewed::{Mark, Marks, repo_key};
 use ar_tasks::model::{LineComment, ReviewAnswer, ReviewFile, ReviewReply, ReviewRequest, Verdict};
 use ar_tasks::review_git::{self, ReviewGit};
 use ar_tasks::reviews::{ReviewAction, ReviewDraft, ReviewedMark};
@@ -92,7 +92,7 @@ pub struct Reviews {
     aliases: HashMap<TaskId, ReviewId>,
     /// What shows of each review's ticket: its key on its host if it's hosted, else `AH-N`.
     ticket_keys: HashMap<TaskId, String>,
-    /// Each project's marks, by its key ([`project_key`]), as the data layer has them.
+    /// Each repo's marks, by its key ([`repo_key`]), as the data layer has them.
     marks: HashMap<String, Marks>,
     /// Operator drafts, loaded from the data layer and saved by review actions.
     drafts: HashMap<ReviewId, Draft>,
@@ -110,7 +110,7 @@ impl Reviews {
             Vec::new()
         });
         cx.observe(&marks, |this: &mut Self, marks, cx| {
-            this.marks = by_project(marks.read(cx).get());
+            this.marks = by_repo(marks.read(cx).get());
             cx.notify();
         })
         .detach();
@@ -124,7 +124,7 @@ impl Reviews {
             reviews: BTreeMap::new(),
             aliases: HashMap::new(),
             ticket_keys: HashMap::new(),
-            marks: by_project(marks.read(cx).get()),
+            marks: by_repo(marks.read(cx).get()),
             drafts: by_review(&drafts),
             _marks: marks,
             git: git.read(cx).get().clone(),
@@ -191,7 +191,7 @@ impl Reviews {
     /// stands for that version through the review's updates.
     pub fn viewed_status(&self, id: ReviewId, path: &str, blob: Option<&str>) -> ViewStatus {
         let Some((review, blob)) = self.get(id).zip(blob) else { return ViewStatus::Unviewed };
-        let Some(marks) = review.repo.as_ref().and_then(|project| self.marks.get(&project_key(project))) else {
+        let Some(marks) = review.repo.as_ref().and_then(|repo| self.marks.get(&repo_key(repo))) else {
             return ViewStatus::Unviewed;
         };
         viewed_status(marks.history(path), blob, &review.on, |marked| {
@@ -216,14 +216,14 @@ impl Reviews {
 
     /// Marks the given version of `path` viewed in review `id`, or takes the mark back.
     pub fn set_reviewed(&mut self, id: ReviewId, path: &str, blob: String, reviewed: bool, cx: &mut Context<Self>) {
-        let Some(project) = self.get(id).and_then(|review| review.repo.clone()) else { return };
-        // Who: the operator as their project's git config names them (the profile connector read it).
+        let Some(repo) = self.get(id).and_then(|review| review.repo.clone()) else { return };
+        // Who: the operator as their repo's git config names them (the profile connector read it).
         let by =
-            crate::ui::avatar::operator(Some(&project), cx).map(|profile| profile.name).filter(|name| !name.is_empty());
+            crate::ui::avatar::operator(Some(&repo), cx).map(|profile| profile.name).filter(|name| !name.is_empty());
         let mark = Mark { path: path.to_owned(), blob, reviewed, by, at: now(), review: Some(id.key()) };
         // Shown at once; the live query brings the same mark back once it's committed.
-        self.marks.entry(project_key(&project)).or_default().push(mark.clone());
-        data::apply(Actor::Operator, ReviewAction::Mark { project, mark }, cx);
+        self.marks.entry(repo_key(&repo)).or_default().push(mark.clone());
+        data::apply(Actor::Operator, ReviewAction::Mark { repo, mark }, cx);
         cx.notify();
     }
 
@@ -363,13 +363,13 @@ impl Reviews {
     }
 }
 
-/// Every project's marks, by its key, in the order they were made.
-fn by_project(marks: &[ReviewedMark]) -> HashMap<String, Marks> {
-    let mut projects: HashMap<String, Vec<&ReviewedMark>> = HashMap::new();
+/// Every repo's marks, by its key, in the order they were made.
+fn by_repo(marks: &[ReviewedMark]) -> HashMap<String, Marks> {
+    let mut repos: HashMap<String, Vec<&ReviewedMark>> = HashMap::new();
     for mark in marks {
-        projects.entry(mark.repo_key.clone()).or_default().push(mark);
+        repos.entry(mark.repo_key.clone()).or_default().push(mark);
     }
-    projects
+    repos
         .into_iter()
         .map(|(key, mut marks)| {
             marks.sort_by_key(|mark| mark.n);

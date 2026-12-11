@@ -1,7 +1,7 @@
 # A review lays its diff out as the user last picked, Side by side (until
 # one is picked) or Unified, also after a restart. An unchanged line shows
 # on both sides side by side, and once unified.
-# setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
+# setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
 # env: AR_TEST_REVIEW=Check the greeting|Greets by name now.|src/main.rs
 text Approve
 click Files

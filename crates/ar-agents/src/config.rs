@@ -1,5 +1,5 @@
-//! How a project sets up its agent, as the agent's files on disk say:
-//! what [`crate::Adapter::project_config`] reads, read-only, for a project's
+//! How a repo sets up its agent, as the agent's files on disk say:
+//! what [`crate::Adapter::repo_config`] reads, read-only, for a repo's
 //! settings view and to fill in what a session doesn't say. Not its MCP
 //! servers: those are the app's own to keep ([`crate::mcp`]).
 
@@ -7,10 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Capabilities, SlashCommand, Source, Subagent};
 
-/// A project's agent setup, from the user's, the project's and the user's
-/// private project files.
+/// A repo's agent setup, from the user's, the repo's and the user's
+/// private repo files.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProjectConfig {
+pub struct RepoConfig {
     pub hooks: Vec<Hook>,
     pub permissions: Vec<PermissionRule>,
     /// How tool calls are approved unless a rule says otherwise, as the
@@ -29,11 +29,11 @@ pub struct ProjectConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
-    /// The user's, for every project.
+    /// The user's, for every repo.
     User,
-    /// The project's, shared with everyone who works on it.
+    /// The repo's, shared with everyone who works on it.
     Project,
-    /// The user's own for this project, not shared.
+    /// The user's own for this repo, not shared.
     Local,
 }
 
@@ -66,9 +66,9 @@ pub enum Decision {
 
 impl Capabilities {
     /// Fills in where the subagents and commands a session named come
-    /// from, when it didn't say, from the project's `config`. What no file
+    /// from, when it didn't say, from the repo's `config`. What no file
     /// defines is the agent's own, except a plugin's (`plugin:name`).
-    pub fn fill_sources(&mut self, config: &ProjectConfig) {
+    pub fn fill_sources(&mut self, config: &RepoConfig) {
         for subagent in &mut self.subagents {
             if subagent.source == Source::Unknown {
                 subagent.source = config
@@ -106,13 +106,13 @@ mod tests {
             subagents: vec![unknown("reviewer"), unknown("Explore"), unknown("tools:helper")],
             ..Capabilities::default()
         };
-        let config = ProjectConfig {
+        let config = RepoConfig {
             subagents: vec![Subagent {
                 name: "reviewer".into(),
                 description: "Reviews".into(),
                 source: Source::Project,
             }],
-            ..ProjectConfig::default()
+            ..RepoConfig::default()
         };
         capabilities.fill_sources(&config);
         let sources: Vec<Source> = capabilities.subagents.iter().map(|subagent| subagent.source).collect();

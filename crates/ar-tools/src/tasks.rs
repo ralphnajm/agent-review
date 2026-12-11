@@ -3,7 +3,7 @@
 //! back as text.
 //!
 //! Agents get the tools for their own task (update it, comment, complete it,
-//! make subtasks, read every project's tasks); bots also assign tasks. Moving
+//! make subtasks, read every repo's tasks); bots also assign tasks. Moving
 //! an agent's task to `in_development` starts its agent. The server lists the tools of its role; the app checks every call
 //! against the caller's role itself (`ar_tasks::permissions`), whatever the
 //! server lists.
@@ -350,12 +350,12 @@ pub enum Change {
 }
 
 impl Change {
-    /// The op for task `id`; threads are in `project`, the caller's thread
+    /// The op for task `id`; threads are in `repo`, the caller's thread
     /// is `caller`.
-    pub fn op(self, id: TaskId, project: &Path, caller: Option<&ThreadRef>) -> Result<Op> {
+    pub fn op(self, id: TaskId, repo: &Path, caller: Option<&ThreadRef>) -> Result<Op> {
         let thread = |thread: Option<String>| -> Result<ThreadRef> {
             match thread {
-                Some(id) => Ok(ThreadRef { repo: project.to_path_buf(), id }),
+                Some(id) => Ok(ThreadRef { repo: repo.to_path_buf(), id }),
                 None => caller.cloned().context("Say which thread"),
             }
         };
@@ -591,8 +591,8 @@ fn answer(
         }
         Call::Change { id, changes } => {
             let id = resolve(id)?;
-            let project = base.tasks().get(id).and_then(|task| task.repo.clone());
-            let project = project.unwrap_or_else(|| caller.repo.clone());
+            let repo = base.tasks().get(id).and_then(|task| task.repo.clone());
+            let repo = repo.unwrap_or_else(|| caller.repo.clone());
             // The files its texts link are copied first, so a missing one changes nothing.
             let store = base.files();
             let mut uploads = Vec::new();
@@ -614,7 +614,7 @@ fn answer(
             }
             let mut pending: std::collections::VecDeque<_> = changes.into_iter().zip(uploads).collect();
             while let Some((change, upload)) = pending.pop_front() {
-                if let Err(err) = apply_change(base, role, caller, &project, id, change, upload.as_ref()) {
+                if let Err(err) = apply_change(base, role, caller, &repo, id, change, upload.as_ref()) {
                     let left = pending.iter().filter_map(|(_, upload)| upload.as_ref());
                     upload.iter().chain(left).for_each(|upload| upload.discard(&store));
                     return Err(err);
@@ -819,7 +819,7 @@ fn apply_change(
     base: &mut impl TaskBase,
     role: &Role,
     caller: &ThreadRef,
-    project: &Path,
+    repo: &Path,
     id: TaskId,
     change: Change,
     upload: Option<&ar_tasks::files::Upload>,
@@ -852,7 +852,7 @@ fn apply_change(
         }
         (Change::Comment(_), Some(upload)) if files.is_empty() => Op::Comment { id, text: said(upload) },
         (Change::Comment(_), Some(upload)) => Op::AddFiles { id, files, comment: Some(said(upload)) },
-        (change, _) => change.op(id, project, Some(caller)).map_err(|err| format!("{err:#}"))?,
+        (change, _) => change.op(id, repo, Some(caller)).map_err(|err| format!("{err:#}"))?,
     };
     let blocking = matches!(op, Op::SetStatus { status: Status::Blocked, .. });
     base.apply(role, op)
@@ -1502,7 +1502,7 @@ fn review_lines(tasks: &Tasks, filter: &ReviewFilter) -> String {
         .reviews()
         .filter(|review| {
             filter.ticket.is_none_or(|ticket| review.ticket() == Some(ticket))
-                && filter.repo.as_ref().is_none_or(|project| review.repo.as_ref() == Some(project))
+                && filter.repo.as_ref().is_none_or(|repo| review.repo.as_ref() == Some(repo))
                 && filter.status.is_none_or(|wanted| ReviewStatus::of(review) == Some(wanted))
                 && (!filter.pending_for_operator || review.awaits_operator())
         })
@@ -2259,7 +2259,7 @@ mod tests {
     fn base_with_review() -> (tempfile::TempDir, HubTasks, ThreadRef, ReviewId) {
         let dir = tempfile::tempdir().unwrap();
         let hub = std::sync::Arc::new(ar_data::Hub::open(&dir.path().join("hub.db")).unwrap());
-        let caller = ThreadRef { repo: dir.path().join("project"), id: "session".into() };
+        let caller = ThreadRef { repo: dir.path().join("repo"), id: "session".into() };
         let mut base = HubTasks::new(hub).unwrap();
         let work = NewTask {
             title: "Login".into(),
@@ -2274,8 +2274,8 @@ mod tests {
         (dir, base, caller, review)
     }
 
-    /// `role` asks for a review of work in `project`: from a chat of its own, if not an agent's.
-    fn ask_for_review(base: &mut HubTasks, role: &Role, title: &str, project: &Path) -> ReviewId {
+    /// `role` asks for a review of work in `repo`: from a chat of its own, if not an agent's.
+    fn ask_for_review(base: &mut HubTasks, role: &Role, title: &str, repo: &Path) -> ReviewId {
         let Call::Review { mut new, .. } = parse(
             "request_review",
             &json!({
@@ -2291,8 +2291,8 @@ mod tests {
         .unwrap() else {
             panic!("a review request")
         };
-        new.repo = Some(project.to_owned());
-        new.thread = Some(ThreadRef { repo: project.to_owned(), id: format!("chat {title}") });
+        new.repo = Some(repo.to_owned());
+        new.thread = Some(ThreadRef { repo: repo.to_owned(), id: format!("chat {title}") });
         base.apply(role, Op::RequestReview { review: *new, texts: std::collections::BTreeMap::default() })
             .unwrap()
             .review
@@ -2345,7 +2345,7 @@ mod tests {
     #[test]
     fn review_lookups_list_every_repos_reviews_and_read_their_threads() {
         let (dir, mut base, caller, review) = base_with_review();
-        let other_project = dir.path().join("other");
+        let other_repo = dir.path().join("other");
         let ticket = base.tasks().review(review).unwrap().ticket().unwrap();
         let agent = Role::Agent { thread: caller.clone() };
         let bot = Role::Bot { id: "planner".into() };
@@ -2389,15 +2389,15 @@ mod tests {
         assert!(list.starts_with(&format!("Review {review} · Ticket {ticket} · First pass [open]")), "{list}");
 
         // Every repo's reviews are listed and read, by bots and agents alike.
-        let elsewhere = ask_for_review(&mut base, &Role::Operator, "Other project", &other_project);
-        let on_project = json!({"repo": other_project, "status": "open"});
+        let elsewhere = ask_for_review(&mut base, &Role::Operator, "Other repo", &other_repo);
+        let on_repo = json!({"repo": other_repo, "status": "open"});
         for role in [&agent, &bot] {
-            let seen = call(&mut base, role, &caller, "review_list", on_project.clone()).unwrap();
+            let seen = call(&mut base, role, &caller, "review_list", on_repo.clone()).unwrap();
             assert!(seen.starts_with(&format!("Review {elsewhere}")) && seen.lines().count() == 1, "{seen}");
             let all = call(&mut base, role, &caller, "review_list", json!({"status": "open"})).unwrap();
             assert!(all.contains(&format!("Review {review}")) && all.contains(&format!("Review {elsewhere}")), "{all}");
             let detail = call(&mut base, role, &caller, "review_get", json!({"id": elsewhere})).unwrap();
-            assert!(detail.contains("Other project"), "{detail}");
+            assert!(detail.contains("Other repo"), "{detail}");
         }
         // A ticket's id doesn't name its review, nor does its old form.
         assert!(parse("review_get", &json!({"id": ticket.to_string()})).is_err());
@@ -2750,7 +2750,7 @@ mod tests {
     }
 
     #[test]
-    fn changes_become_ops_in_the_callers_project() {
+    fn changes_become_ops_in_the_callers_repo() {
         let caller = ThreadRef { repo: "/p".into(), id: "a".into() };
         let op =
             Change::Attach { thread: None, executing: false }.op(TaskId(3), Path::new("/p"), Some(&caller)).unwrap();
@@ -2776,7 +2776,7 @@ mod tests {
                 "state": "running", "model": "opus", "created": 1, "updated": 1
             }))
             .unwrap();
-            let action = ThreadAction::Create { project: thread.repo.clone(), meta };
+            let action = ThreadAction::Create { repo: thread.repo.clone(), meta };
             hub.apply(&ar_data::Actor::App, &action).unwrap();
         }
         let mut base = HubTasks::new(hub.clone()).unwrap();
@@ -2829,8 +2829,8 @@ mod tests {
     fn bots_and_agents_read_comment_on_and_update_tickets_in_any_repo() {
         let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
         let mut base = HubTasks::new(hub).unwrap();
-        let ticket = |base: &mut HubTasks, project: &str| {
-            let new = NewTask { title: "Fix the login".into(), repo: Some(project.into()), ..NewTask::default() };
+        let ticket = |base: &mut HubTasks, repo: &str| {
+            let new = NewTask { title: "Fix the login".into(), repo: Some(repo.into()), ..NewTask::default() };
             base.apply(&Role::Operator, Op::Create(new)).unwrap().created.unwrap()
         };
         let (wg, other) = (ticket(&mut base, "/work/wg"), ticket(&mut base, "/work/other"));
@@ -3099,17 +3099,17 @@ mod tests {
     #[test]
     fn an_agent_adds_a_file_from_its_worktree_to_its_task() {
         let dir = tempfile::tempdir().unwrap();
-        let project = dir.path().join("project");
+        let repo = dir.path().join("repo");
         let worktree = dir.path().join("worktree");
-        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir(&repo).unwrap();
         std::fs::create_dir_all(worktree.join("shots")).unwrap();
         std::fs::write(worktree.join("shots/after.png"), b"png").unwrap();
         let hub = std::sync::Arc::new(ar_data::Hub::open(&dir.path().join("hub.db")).unwrap());
         let mut base = HubTasks::new(hub.clone()).unwrap();
-        let caller = ThreadRef { repo: project.clone(), id: "worker".into() };
+        let caller = ThreadRef { repo: repo.clone(), id: "worker".into() };
         let new = NewTask {
             title: "Fix the layout".into(),
-            repo: Some(project.clone()),
+            repo: Some(repo.clone()),
             agent: Some(AgentSpec { kind: AgentKind::Claude, model: None, effort: None }),
             ready: true,
             ..NewTask::default()
@@ -3166,13 +3166,13 @@ mod tests {
     #[test]
     fn an_agent_embeds_local_files_in_its_texts() {
         let dir = tempfile::tempdir().unwrap();
-        let project = dir.path().join("project");
-        std::fs::create_dir_all(project.join("shots")).unwrap();
-        std::fs::write(project.join("shots/before.png"), b"before").unwrap();
-        std::fs::write(project.join("shots/after.png"), b"after").unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(repo.join("shots")).unwrap();
+        std::fs::write(repo.join("shots/before.png"), b"before").unwrap();
+        std::fs::write(repo.join("shots/after.png"), b"after").unwrap();
         let hub = std::sync::Arc::new(ar_data::Hub::open(&dir.path().join("hub.db")).unwrap());
         let mut base = HubTasks::new(hub).unwrap();
-        let caller = ThreadRef { repo: project.clone(), id: "worker".into() };
+        let caller = ThreadRef { repo: repo.clone(), id: "worker".into() };
         let agent = Role::Agent { thread: caller.clone() };
         let comments = |base: &HubTasks, id| -> Vec<String> {
             base.history(id)

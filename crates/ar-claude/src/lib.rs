@@ -89,30 +89,30 @@ impl Adapter for ClaudeAdapter {
         edits(name, input)
     }
 
-    fn project_config(&self, project: &Path, home: &Path) -> ar_agents::config::ProjectConfig {
-        config::project_config(project, home)
+    fn repo_config(&self, repo: &Path, home: &Path) -> ar_agents::config::RepoConfig {
+        config::repo_config(repo, home)
     }
 
-    fn own_mcp_servers(&self, project: Option<&Path>, home: &Path) -> Vec<ar_agents::mcp::Found> {
-        config::own_servers(project, home)
+    fn own_mcp_servers(&self, repo: Option<&Path>, home: &Path) -> Vec<ar_agents::mcp::Found> {
+        config::own_servers(repo, home)
     }
 
-    fn mcp_config_files(&self, project: Option<&Path>, home: &Path) -> Vec<PathBuf> {
-        config::mcp_files(project, home)
+    fn mcp_config_files(&self, repo: Option<&Path>, home: &Path) -> Vec<PathBuf> {
+        config::mcp_files(repo, home)
     }
 
     fn sign_in_mcp(
         &self,
         agent: &DetectedAgent,
-        project: &Path,
+        repo: &Path,
         server: &str,
         options: &StartOptions,
     ) -> anyhow::Result<()> {
-        mcp::sign_in(agent, project, server, options)
+        mcp::sign_in(agent, repo, server, options)
     }
 
     fn usage(&self, agent: &DetectedAgent) -> anyhow::Result<Option<ar_agents::usage::UsageUpdate>> {
-        // Out of any project, so none of its settings or hooks apply.
+        // Out of any repo, so none of its settings or hooks apply.
         let update = ar_agents::usage::read_usage(
             agent,
             Box::new(usage::UsageProbe),
@@ -124,7 +124,7 @@ impl Adapter for ClaudeAdapter {
     }
 
     fn launch(&self, agent: &DetectedAgent, cwd: &Path, options: &StartOptions) -> anyhow::Result<ar_agents::Session> {
-        // Claude Code makes its worktrees inside the project; keep them out of its git status.
+        // Claude Code makes its worktrees inside the repo; keep them out of its git status.
         if options.worktree.is_some()
             && options.resume.is_none()
             && let Err(err) = exclude_worktrees(cwd)
@@ -974,9 +974,9 @@ pub fn used_folders(home: &Path) -> Vec<(PathBuf, u64)> {
     let mut folders: HashMap<PathBuf, u64> = HashMap::new();
     if let Ok(text) = std::fs::read_to_string(home.join(".claude.json"))
         && let Ok(config) = serde_json::from_str::<Value>(&text)
-        && let Some(projects) = config["projects"].as_object()
+        && let Some(repos) = config["projects"].as_object()
     {
-        for path in projects.keys() {
+        for path in repos.keys() {
             folders.entry(PathBuf::from(path)).or_default();
         }
     }

@@ -168,7 +168,7 @@ impl WorkspaceView {
                     {
                         meta.resume_on_start = false;
                         self.apply_thread(&ar_store::thread_data::ThreadAction::Save {
-                            project: thread.repo.clone(),
+                            repo: thread.repo.clone(),
                             meta: meta.clone(),
                         });
                         self.workspace.save_thread(&thread.repo, meta);
@@ -417,7 +417,7 @@ impl WorkspaceView {
 
     /// A new thread to merge the work of review `id`, when it waits to be
     /// merged and the thread that asked for it is gone: its ticket's agent
-    /// (or else the first there is), in the review's project. It's the
+    /// (or else the first there is), in the review's repo. It's the
     /// review's requester from then on.
     fn merging_thread(&mut self, id: ReviewId, cx: &mut Context<Self>) -> Option<Entity<ThreadRunner>> {
         let tasks = self.tasks.tasks();
@@ -425,7 +425,7 @@ impl WorkspaceView {
         if !review.request.awaits_merge() {
             return None;
         }
-        let project = review.repo.clone().filter(|project| self.workspace.projects().contains(project))?;
+        let repo = review.repo.clone().filter(|repo| self.workspace.repos().contains(repo))?;
         let ticket = review.ticket().and_then(|ticket| tasks.get(ticket));
         let spec = ticket
             .and_then(|ticket| ticket.agent.clone())
@@ -434,9 +434,9 @@ impl WorkspaceView {
             Some(spec) => spec,
             None => ar_tasks::AgentSpec { kind: self.agents.first()?.kind, model: None, effort: None },
         };
-        let thread = ThreadRef { repo: project.clone(), id: new_thread_id(now_millis()) };
-        let runner = self.add_runner(&project, ThreadInit::new(thread.id.clone()), cx);
-        // In the project's folder, where the base branch is checked out.
+        let thread = ThreadRef { repo: repo.clone(), id: new_thread_id(now_millis()) };
+        let runner = self.add_runner(&repo, ThreadInit::new(thread.id.clone()), cx);
+        // In the repo's folder, where the base branch is checked out.
         runner.update(cx, |runner, _| {
             runner.choose(kind, model, effort);
             runner.in_worktree = false;
@@ -462,7 +462,7 @@ impl WorkspaceView {
         MessageCard { title, text, source }
     }
 
-    /// Checks that a task's agent is enabled and its project is open before
+    /// Checks that a task's agent is enabled and its repo is open before
     /// moving it into development.
     fn check_start(&self, id: TaskId) -> Result<(), String> {
         let Some(task) = self.tasks.tasks().get(id) else { return Ok(()) };
@@ -475,8 +475,8 @@ impl WorkspaceView {
         }
         let executing = task.threads.executing.is_some();
         match &task.repo {
-            Some(project) if !executing && !self.workspace.projects().contains(project) => {
-                return Err(format!("Add {} as a repo first", project.display()));
+            Some(repo) if !executing && !self.workspace.repos().contains(repo) => {
+                return Err(format!("Add {} as a repo first", repo.display()));
             }
             None if !executing => return Err(format!("{id} has no repo to work in")),
             _ => {}
@@ -561,11 +561,11 @@ impl WorkspaceView {
         let thread = if let Some(thread) = executing {
             thread
         } else {
-            let project = task.repo.clone().ok_or_else(|| format!("{id} has no repo to work in"))?;
-            if !self.workspace.projects().contains(&project) {
-                return Err(format!("Add {} as a repo first", project.display()));
+            let repo = task.repo.clone().ok_or_else(|| format!("{id} has no repo to work in"))?;
+            if !self.workspace.repos().contains(&repo) {
+                return Err(format!("Add {} as a repo first", repo.display()));
             }
-            ThreadRef { repo: project, id: new_thread_id(now_millis()) }
+            ThreadRef { repo, id: new_thread_id(now_millis()) }
         };
         let is_new =
             !self.runners.contains_key(&thread.id) && self.workspace.thread(&thread.repo, &thread.id).is_none();
@@ -757,9 +757,9 @@ impl WorkspaceView {
         }
     }
 
-    /// Marks thread `id` of `project`, which isn't running, done in its saved record.
-    pub(crate) fn mark_meta_done(&mut self, project: &Path, id: &str) {
-        let Some(mut meta) = self.workspace.thread(project, id).cloned() else { return };
+    /// Marks thread `id` of `repo`, which isn't running, done in its saved record.
+    pub(crate) fn mark_meta_done(&mut self, repo: &Path, id: &str) {
+        let Some(mut meta) = self.workspace.thread(repo, id).cloned() else { return };
         if self.bot_of_thread(id).is_some() || meta.state == ar_store::threads::ThreadState::Done {
             return;
         }
@@ -769,23 +769,23 @@ impl WorkspaceView {
         meta.updated = finished;
         meta.finished_at = Some(finished);
         self.apply_thread(&ar_store::thread_data::ThreadAction::MarkDone { id: id.to_owned(), at: finished });
-        self.workspace.save_thread(project, meta);
+        self.workspace.save_thread(repo, meta);
     }
 
     /// A test hook for screenshots: `AR_TEST_TASK="title|purpose"` makes a
-    /// task for the first agent in the open project, starts it (in a worktree
+    /// task for the first agent in the open repo, starts it (in a worktree
     /// when `AR_TEST_WORKTREE=1`) and opens its thread.
     #[cfg(debug_assertions)]
     pub(crate) fn test_task(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let Ok(spec) = std::env::var("AR_TEST_TASK") else { return };
-        let (Some(project), Some(agent)) = (self.workspace.active().map(Path::to_path_buf), self.agents.first()) else {
+        let (Some(repo), Some(agent)) = (self.workspace.active().map(Path::to_path_buf), self.agents.first()) else {
             return;
         };
         let (title, purpose) = spec.split_once('|').unwrap_or((spec.as_str(), ""));
         let new = ar_tasks::NewTask {
             title: title.to_owned(),
             purpose: purpose.to_owned(),
-            repo: Some(project.clone()),
+            repo: Some(repo.clone()),
             agent: Some(ar_tasks::AgentSpec { kind: agent.kind, model: None, effort: None }),
             ready: true,
             ..ar_tasks::NewTask::default()
@@ -796,7 +796,7 @@ impl WorkspaceView {
         match self.start_task(&Role::Operator, id, worktree, cx) {
             Ok(thread) => {
                 self.add_chat(&thread.id, window, cx);
-                self.open.insert(project, thread.id);
+                self.open.insert(repo, thread.id);
             }
             Err(err) => tracing::warn!("The test task didn't start: {err}"),
         }

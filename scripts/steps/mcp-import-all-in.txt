@@ -3,7 +3,7 @@
 # says so when there's nothing left to import instead of offering a greyed-out
 # Import. The repo's server it brought in (from the repo's .mcp.json) is every
 # session's, as the user's is, and turns on from Settings' list as any other.
-# setup: printf '%s' '{"mcpServers":{"notes":{"command":"notes-mcp"}}}' > "$HOME/.claude.json" && printf '%s' '{"mcpServers":{"docs":{"command":"npx","args":["-y","docs-mcp"]}}}' > "$PROJECT/.mcp.json"
+# setup: printf '%s' '{"mcpServers":{"notes":{"command":"notes-mcp"}}}' > "$HOME/.claude.json" && printf '%s' '{"mcpServers":{"docs":{"command":"npx","args":["-y","docs-mcp"]}}}' > "$REPO/.mcp.json"
 text Message Claude Code
 click Demo · Settings
 text Search settings

@@ -1,4 +1,4 @@
-//! People in the data layer: who the operator is in each project and who
+//! People in the data layer: who the operator is in each repo and who
 //! made each commit, as the profile connector (git config and the GitHub CLI,
 //! on the sync engine) last resolved them. The app asks
 //! ([`ProfileAction::Ask`]) and the views follow the entities; avatars stay
@@ -20,24 +20,24 @@ pub const CONNECTOR: &str = "github-profile";
 /// and picture are kept a day in the cache).
 const REFRESH: Duration = Duration::from_hours(1);
 
-/// Who the operator is in a project.
+/// Who the operator is in a repo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OperatorProfile {
-    pub project: PathBuf,
+    pub repo: PathBuf,
     pub profile: Profile,
 }
 
 impl Entity for OperatorProfile {
     const KIND: &'static str = "operator_profile";
     fn id(&self) -> String {
-        self.project.display().to_string()
+        self.repo.display().to_string()
     }
 }
 
-/// Who made a commit of a project.
+/// Who made a commit of a repo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthorProfile {
-    pub project: PathBuf,
+    pub repo: PathBuf,
     pub sha: String,
     pub profile: Profile,
 }
@@ -45,7 +45,7 @@ pub struct AuthorProfile {
 impl Entity for AuthorProfile {
     const KIND: &'static str = "author_profile";
     fn id(&self) -> String {
-        format!("{}@{}", self.project.display(), self.sha)
+        format!("{}@{}", self.repo.display(), self.sha)
     }
 }
 
@@ -53,7 +53,7 @@ impl Entity for AuthorProfile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Ask {
-    /// The operator in the project; `refresh` looks the GitHub account up again now.
+    /// The operator in the repo; `refresh` looks the GitHub account up again now.
     Operator { refresh: bool },
     /// Who made these commits.
     Authors { authors: Vec<CommitAuthor> },
@@ -62,7 +62,7 @@ pub enum Ask {
 /// Something asked of the connector, until it answers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileRequest {
-    pub project: PathBuf,
+    pub repo: PathBuf,
     pub ask: Ask,
     /// When it was asked (Unix seconds); an answer started before it doesn't count.
     pub at: i64,
@@ -71,16 +71,16 @@ pub struct ProfileRequest {
 impl Entity for ProfileRequest {
     const KIND: &'static str = "profile_request";
     fn id(&self) -> String {
-        request_id(&self.project, &self.ask)
+        request_id(&self.repo, &self.ask)
     }
 }
 
-fn request_id(project: &Path, ask: &Ask) -> String {
+fn request_id(repo: &Path, ask: &Ask) -> String {
     let what = match ask {
         Ask::Operator { .. } => "operator",
         Ask::Authors { .. } => "authors",
     };
-    format!("{what}:{}", project.display())
+    format!("{what}:{}", repo.display())
 }
 
 /// What's waiting to be answered.
@@ -88,26 +88,26 @@ pub fn requests(read: &Reader<'_>) -> Result<Vec<ProfileRequest>, Error> {
     read.all::<ProfileRequest>()
 }
 
-/// The operator's profile in every project looked up.
+/// The operator's profile in every repo looked up.
 pub fn operators(read: &Reader<'_>) -> Result<Vec<OperatorProfile>, Error> {
     read.all::<OperatorProfile>()
 }
 
-/// The commit authors of `project` resolved so far.
-pub fn authors(read: &Reader<'_>, project: &Path) -> Result<Vec<AuthorProfile>, Error> {
-    let project = project.display().to_string();
-    read.filter::<AuthorProfile>("json_extract(body, '$.project') = ?2", &[&project])
+/// The commit authors of `repo` resolved so far.
+pub fn authors(read: &Reader<'_>, repo: &Path) -> Result<Vec<AuthorProfile>, Error> {
+    let repo = repo.display().to_string();
+    read.filter::<AuthorProfile>("json_extract(body, '$.repo') = ?2", &[&repo])
 }
 
 /// The changes to profiles.
 #[derive(Debug, Clone)]
 pub enum ProfileAction {
-    /// Asks the connector for `ask` in `project`.
-    Ask { project: PathBuf, ask: Ask },
-    /// The operator in `project`, as resolved for a request at `asked_at`.
-    Operator { project: PathBuf, profile: Profile, asked_at: i64 },
-    /// The authors of commits of `project`, by commit.
-    Authors { project: PathBuf, profiles: Vec<(String, Profile)>, asked_at: i64 },
+    /// Asks the connector for `ask` in `repo`.
+    Ask { repo: PathBuf, ask: Ask },
+    /// The operator in `repo`, as resolved for a request at `asked_at`.
+    Operator { repo: PathBuf, profile: Profile, asked_at: i64 },
+    /// The authors of commits of `repo`, by commit.
+    Authors { repo: PathBuf, profiles: Vec<(String, Profile)>, asked_at: i64 },
 }
 
 impl Action for ProfileAction {
@@ -126,27 +126,27 @@ impl Action for ProfileAction {
             return Err(Refused::NotAllowed("Only the profile connector resolves profiles".into()));
         }
         match self {
-            Self::Ask { project, ask } => {
+            Self::Ask { repo, ask } => {
                 if !matches!(tx.actor(), Actor::Operator | Actor::App) {
                     return Err(Refused::NotAllowed("Only the app asks for profiles".into()));
                 }
-                tx.put(&ProfileRequest { project: project.clone(), ask: ask.clone(), at: tx.now() });
+                tx.put(&ProfileRequest { repo: repo.clone(), ask: ask.clone(), at: tx.now() });
             }
-            Self::Operator { project, profile, asked_at } => {
-                let entity = OperatorProfile { project: project.clone(), profile: profile.clone() };
+            Self::Operator { repo, profile, asked_at } => {
+                let entity = OperatorProfile { repo: repo.clone(), profile: profile.clone() };
                 if tx.read().get::<OperatorProfile>(&entity.id()).map_err(invalid)?.as_ref() != Some(&entity) {
                     tx.put(&entity);
                 }
-                retire(tx, &request_id(project, &Ask::Operator { refresh: false }), *asked_at)?;
+                retire(tx, &request_id(repo, &Ask::Operator { refresh: false }), *asked_at)?;
             }
-            Self::Authors { project, profiles, asked_at } => {
+            Self::Authors { repo, profiles, asked_at } => {
                 for (sha, profile) in profiles {
-                    let entity = AuthorProfile { project: project.clone(), sha: sha.clone(), profile: profile.clone() };
+                    let entity = AuthorProfile { repo: repo.clone(), sha: sha.clone(), profile: profile.clone() };
                     if tx.read().get::<AuthorProfile>(&entity.id()).map_err(invalid)?.as_ref() != Some(&entity) {
                         tx.put(&entity);
                     }
                 }
-                retire(tx, &request_id(project, &Ask::Authors { authors: Vec::new() }), *asked_at)?;
+                retire(tx, &request_id(repo, &Ask::Authors { authors: Vec::new() }), *asked_at)?;
             }
         }
         Ok(())
@@ -217,9 +217,9 @@ impl Connector for ProfileConnector {
         if started - self.last_round.get() >= i64::try_from(REFRESH.as_secs()).unwrap_or(i64::MAX) {
             self.last_round.set(started);
             for known in ctx.read(operators)? {
-                if !requests.iter().any(|request| request.project == known.project) {
+                if !requests.iter().any(|request| request.repo == known.repo) {
                     let ask = Ask::Operator { refresh: false };
-                    requests.push(ProfileRequest { project: known.project, ask, at: started });
+                    requests.push(ProfileRequest { repo: known.repo, ask, at: started });
                 }
             }
         }
@@ -228,21 +228,18 @@ impl Connector for ProfileConnector {
             if ctx.is_stopping() {
                 break;
             }
-            let project = request.project.clone();
+            let repo = request.repo.clone();
             match request.ask {
                 Ask::Operator { refresh } => {
-                    let lookup = if refresh {
-                        self.profiles.refresh_operator(&project)
-                    } else {
-                        self.profiles.operator(&project)
-                    };
+                    let lookup =
+                        if refresh { self.profiles.refresh_operator(&repo) } else { self.profiles.operator(&repo) };
                     let profile = settle(lookup);
-                    actions.push(Box::new(ProfileAction::Operator { project, profile, asked_at: started }));
+                    actions.push(Box::new(ProfileAction::Operator { repo, profile, asked_at: started }));
                 }
                 Ask::Authors { authors } => {
-                    let profiles = settle(self.profiles.resolve_authors(&project, &authors));
+                    let profiles = settle(self.profiles.resolve_authors(&repo, &authors));
                     let profiles = authors.into_iter().map(|author| author.sha).zip(profiles).collect();
-                    actions.push(Box::new(ProfileAction::Authors { project, profiles, asked_at: started }));
+                    actions.push(Box::new(ProfileAction::Authors { repo, profiles, asked_at: started }));
                 }
             }
         }
@@ -274,27 +271,26 @@ mod tests {
     #[test]
     fn what_the_app_asks_the_connector_answers_and_the_views_read() {
         let hub = Hub::in_memory().unwrap();
-        let project = PathBuf::from("/p");
-        let ask = |ask| ProfileAction::Ask { project: project.clone(), ask };
+        let repo = PathBuf::from("/p");
+        let ask = |ask| ProfileAction::Ask { repo: repo.clone(), ask };
         hub.apply(&Actor::App, &ask(Ask::Operator { refresh: false })).unwrap();
         let author = CommitAuthor { sha: "abc".into(), name: "Sam".into(), email: String::new() };
         hub.apply(&Actor::App, &ask(Ask::Authors { authors: vec![author] })).unwrap();
         let asked = hub.read(requests).unwrap();
         assert_eq!(asked.len(), 2);
         let connector = Actor::Connector { name: CONNECTOR.into() };
-        let answer =
-            ProfileAction::Operator { project: project.clone(), profile: person("Ada"), asked_at: asked[0].at };
+        let answer = ProfileAction::Operator { repo: repo.clone(), profile: person("Ada"), asked_at: asked[0].at };
         // Only the connector answers.
         assert!(hub.apply(&Actor::App, &answer).is_err());
         hub.apply(&connector, &answer).unwrap();
         let authors = ProfileAction::Authors {
-            project: project.clone(),
+            repo: repo.clone(),
             profiles: vec![("abc".into(), person("Sam"))],
             asked_at: asked[0].at,
         };
         hub.apply(&connector, &authors).unwrap();
         assert_eq!(hub.read(operators).unwrap()[0].profile.name, "Ada");
-        assert_eq!(hub.read(|read| super::authors(read, &project)).unwrap()[0].sha, "abc");
+        assert_eq!(hub.read(|read| super::authors(read, &repo)).unwrap()[0].sha, "abc");
         assert_eq!(hub.read(requests).unwrap(), []);
     }
 }

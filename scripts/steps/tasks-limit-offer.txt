@@ -13,7 +13,7 @@ item OK: hello watcher
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
 # Both agents' usage is known before the ticket starts.
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'usage' AND json_array_length(json_extract(body, '$.status.windows')) > 0 => 2
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Port the parser\", \"purpose\": \"Stop at the limit.\", \"repo\": \"$PROJECT\", \"agent\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Port the parser\", \"purpose\": \"Stop at the limit.\", \"repo\": \"$REPO\", \"agent\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 within 20 entity thread "title=Task AH-1: Port the parser" agent=claude state=paused
 # The bot hears of the pause, of Codex with room and of the tool that would move it.

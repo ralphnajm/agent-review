@@ -2,8 +2,8 @@
 //! CLI is a service the app pulls from on the engine's worker threads. A pull
 //! reads the agent's plan usage when it's due or asked for
 //! (`ar_data::usage`), and answers what the app asked of the agent
-//! (`ar_data::catalog`): its readiness, models and offer in a project, from a
-//! short session there, and a project's setup, from the agent's files.
+//! (`ar_data::catalog`): its readiness, models and offer in a repo, from a
+//! short session there, and a repo's setup, from the agent's files.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
@@ -135,11 +135,11 @@ impl AgentConnector {
             if ctx.is_stopping() {
                 break;
             }
-            let project = request.project;
+            let repo = request.repo;
             match request.asked {
                 Asked::Setup => {
-                    let config = self.adapter.project_config(&project, &home);
-                    actions.push(Box::new(CatalogAction::SetUp { agent, project, asked_at: started, config }));
+                    let config = self.adapter.repo_config(&repo, &home);
+                    actions.push(Box::new(CatalogAction::SetUp { agent, repo, asked_at: started, config }));
                 }
                 Asked::Offer => {
                     // Whether it can be used, once a pull: a supported version, signed in.
@@ -154,18 +154,18 @@ impl AgentConnector {
                     });
                     let ready = matches!(ready, Readiness::Ready | Readiness::Unknown(_));
                     let Probe { models, settings, mut capabilities } =
-                        if ready { self.probe(&project, ctx) } else { Probe::default() };
-                    // The project's files say which commands are skills, which the agent says
+                        if ready { self.probe(&repo, ctx) } else { Probe::default() };
+                    // The repo's files say which commands are skills, which the agent says
                     // only once a conversation starts.
                     if let Some(offered) = capabilities.as_mut() {
-                        let files = self.adapter.project_config(&project, &home);
+                        let files = self.adapter.repo_config(&repo, &home);
                         with_files(offered, files.commands, files.subagents);
                     }
                     let (model, effort) = settings.unwrap_or_default();
                     actions.push(Box::new(CatalogAction::Offered {
                         agent,
                         version: version.clone(),
-                        project,
+                        repo,
                         asked_at: started,
                         models,
                         model,
@@ -178,12 +178,12 @@ impl AgentConnector {
         actions
     }
 
-    /// Asks the agent, in a short session in `project`, what it offers.
-    fn probe(&self, project: &Path, ctx: &Context<'_>) -> Probe {
+    /// Asks the agent, in a short session in `repo`, what it offers.
+    fn probe(&self, repo: &Path, ctx: &Context<'_>) -> Probe {
         let mut probe = Probe::default();
         // With the MCP servers a thread there would get, so it says how they're doing.
         let options = session_options(ctx);
-        let session = match self.adapter.launch(&self.agent, project, &options) {
+        let session = match self.adapter.launch(&self.agent, repo, &options) {
             Ok(session) => session,
             Err(err) => {
                 tracing::warn!("Couldn't ask {} what it offers: {err:#}", self.agent.kind.name());
@@ -311,13 +311,13 @@ impl Connector for AgentConnector {
         let name = ctx.read(|read| read.get::<McpServer>(&asked.server))?.map(|server| server.name);
         let result = match name {
             Some(name) => {
-                self.adapter.sign_in_mcp(&self.agent, &asked.project, &name, &options).map_err(|err| format!("{err:#}"))
+                self.adapter.sign_in_mcp(&self.agent, &asked.repo, &name, &options).map_err(|err| format!("{err:#}"))
             }
             None => Err("The server is gone".to_owned()),
         };
         let failed = result.as_ref().err().cloned();
-        let (agent, project) = (self.agent.kind, asked.project);
-        ctx.apply(&McpAction::SignedIn { agent, server: asked.server, project, result })?;
+        let (agent, repo) = (self.agent.kind, asked.repo);
+        ctx.apply(&McpAction::SignedIn { agent, server: asked.server, repo, result })?;
         Ok(failed.map_or(Outcome::Done, |message| Outcome::Rejected { message }))
     }
 }
@@ -499,12 +499,12 @@ impl GitConnector {
         }
         let all = self.reviews_read.get().is_none_or(|at| at.elapsed() + Duration::from_secs(1) >= REVIEWS_EVERY);
         let moved = |review: &CodeReview| {
-            review.repo.as_deref().is_some_and(|project| {
+            review.repo.as_deref().is_some_and(|repo| {
                 read.iter().any(|state| {
                     [&state.info.root, &state.info.worktree_of]
                         .into_iter()
                         .flatten()
-                        .any(|folder| git_data::same_path(folder, project))
+                        .any(|folder| git_data::same_path(folder, repo))
                 })
             })
         };
@@ -584,7 +584,7 @@ impl Connector for GitConnector {
     /// Carries out what the app queued for git: removing a thread's worktree
     /// (checked again first, and for the app's own, only while its thread is
     /// still done). What happened is recorded for the thread, with the
-    /// project's folder read again; work that keeps it isn't a failure.
+    /// repo's folder read again; work that keeps it isn't a failure.
     fn push(&self, effect: &Effect, ctx: &Context<'_>) -> Result<Outcome, SyncError> {
         if effect.kind != git_data::REMOVE_WORKTREE {
             return Ok(Outcome::Rejected { message: format!("Git doesn't do {}", effect.kind) });
@@ -664,9 +664,9 @@ impl Connector for WorktreeConnector {
         let every = SWEEP_EVERY.as_secs().cast_signed();
         let all = self.swept_all.get().is_none_or(|at| started - at >= every - 60);
         if all {
-            for project in ctx.read(ar_data::settings::read)?.repos {
-                if !repos.contains(&project) {
-                    repos.push(project);
+            for repo in ctx.read(ar_data::settings::read)?.repos {
+                if !repos.contains(&repo) {
+                    repos.push(repo);
                 }
             }
         }

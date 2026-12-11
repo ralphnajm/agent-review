@@ -5,9 +5,9 @@
 //! repository: `bot.json` (its definition, versioned), `instructions.md`
 //! (what it's for, in its own words to itself) and `memory/`, with
 //! `MEMORY.md` as the index its sessions start with. A bot is the app's, not
-//! a project's: its one long-running thread runs in its home (which the
-//! thread store keys it by, as it would a project's, though it's never shown
-//! as one). It isn't tied to projects either: it works in any, and keeps
+//! a repo's: its one long-running thread runs in its home (which the
+//! thread store keys it by, as it would a repo's, though it's never shown
+//! as one). It isn't tied to repos either: it works in any, and keeps
 //! the ones it looks after in its memory, as the user tells it.
 //!
 //! Deleting a bot moves its folder to the trash (`settings::bots_trash_dir()`),
@@ -38,7 +38,7 @@ const MIGRATIONS: [durable::Migration; 3] = [
         value["version"] = 1.into();
         value
     },
-    // Version 2: bots are the app's, not a project's, so their projects go.
+    // Version 2: bots are the app's, not a repo's, so their repos go.
     |mut value| {
         if let Some(bot) = value.as_object_mut() {
             bot.remove("projects");
@@ -794,7 +794,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bot_of_a_project_becomes_the_apps_and_old_ones_load() {
+    fn a_bot_of_a_repo_becomes_the_apps_and_old_ones_load() {
         let dir = tempfile::tempdir().unwrap();
         let (bots, trash) = (dir.path().join("bots"), dir.path().join("trash"));
         let write = |id: &str, version: u64, extra: &str| {
@@ -804,14 +804,14 @@ mod tests {
             );
             std::fs::write(bots.join(id).join("bot.json"), bot).unwrap();
         };
-        write("project", 1, r#""projects":["/work/a"]"#);
+        write("repo", 1, r#""projects":["/work/a"]"#);
         write("chosen", 3, r#""access":{"chosen":["/work/a"]}"#);
         let hub = Arc::new(Hub::in_memory().unwrap());
         import(&hub, &bots, &trash, dir.path(), 0).unwrap();
         let store = BotStore::new(hub, bots.clone(), trash);
-        assert_eq!(store.list().iter().map(|bot| bot.id.as_str()).collect::<Vec<_>>(), ["chosen", "project"]);
+        assert_eq!(store.list().iter().map(|bot| bot.id.as_str()).collect::<Vec<_>>(), ["chosen", "repo"]);
         let prompt = |id: &str| bot_prompt(&store.get(id).unwrap(), "", "", false, None, Path::new("/home"));
-        assert!(prompt("project").contains("Keep the repos you look after in your memory"));
+        assert!(prompt("repo").contains("Keep the repos you look after in your memory"));
         assert!(!prompt("chosen").contains("/work/a"));
     }
 

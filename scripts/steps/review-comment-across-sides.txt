@@ -2,7 +2,7 @@
 # comments on both, as on GitHub: every line between them is highlighted,
 # the box reads "Comment on lines L2–R3", and the comment keeps all its
 # lines, removed and added. Sent, its thread shows under the range's last line.
-# setup: printf 'fn main() {\n    let name = "you";\n    println!("hello {name}");\n}\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
+# setup: printf 'fn main() {\n    let name = "you";\n    println!("hello {name}");\n}\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
 # env: AR_TEST_REVIEW=Check the greeting|Greets by name now.|src/main.rs
 text Approve
 # The toolbar's buttons move left once the files are in and it counts them.

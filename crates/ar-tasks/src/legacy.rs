@@ -271,7 +271,7 @@ pub fn split_assignment(mut value: Value, history: &[Entry]) -> serde_json::Resu
 /// A repo's folder was `project` before projects existed: moves it to `repo`.
 fn folder_as_repo(value: &mut Value) {
     if let Some(task) = value.as_object_mut()
-        && task.get("project").and_then(Value::as_str).is_some_and(|path| path.starts_with('/'))
+        && task.get("project").and_then(Value::as_str).is_some_and(|path| Path::new(path).is_absolute())
         && let Some(folder) = task.remove("project")
     {
         task.entry("repo").or_insert(folder);

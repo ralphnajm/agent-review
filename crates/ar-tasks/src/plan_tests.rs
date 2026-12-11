@@ -13,12 +13,12 @@ use crate::plan::PlanState;
 use crate::sync::{self, Effect, Notice};
 use crate::tasks::{Applied, NewTask, Op, Tasks};
 
-fn project() -> PathBuf {
+fn repo() -> PathBuf {
     PathBuf::from("/work/app")
 }
 
 fn thread(id: &str) -> ThreadRef {
-    ThreadRef { repo: project(), id: id.into() }
+    ThreadRef { repo: repo(), id: id.into() }
 }
 
 fn agent() -> AgentSpec {
@@ -30,7 +30,7 @@ fn bot() -> Role {
 }
 
 fn new(title: &str) -> NewTask {
-    NewTask { title: title.into(), repo: Some(project()), ready: true, ..NewTask::default() }
+    NewTask { title: title.into(), repo: Some(repo()), ready: true, ..NewTask::default() }
 }
 
 fn create(tasks: &mut Tasks, role: &Role, task: NewTask) -> TaskId {

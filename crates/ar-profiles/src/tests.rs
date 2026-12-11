@@ -38,7 +38,7 @@ impl Fake {
 }
 
 impl CommandRunner for Fake {
-    fn gh(&self, _project_dir: &Path, args: &[&str]) -> Result<Vec<u8>, CommandError> {
+    fn gh(&self, _repo_dir: &Path, args: &[&str]) -> Result<Vec<u8>, CommandError> {
         self.calls.gh.lock().unwrap().push(args.iter().map(|arg| (*arg).to_owned()).collect());
         serde_json::to_vec(&(self.reply)(args).ok_or(self.failure)?).map_err(|_| CommandError::Failed)
     }
@@ -49,8 +49,8 @@ impl CommandRunner for Fake {
     }
 }
 
-fn run_git(project: &Path, args: &[&str]) {
-    let output = Command::new("git").arg("-C").arg(project).args(args).output().unwrap();
+fn run_git(repo: &Path, args: &[&str]) {
+    let output = Command::new("git").arg("-C").arg(repo).args(args).output().unwrap();
     assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
 }
 
@@ -129,7 +129,7 @@ fn operator_publishes_git_identity_while_gh_is_busy_and_caches_image() {
 
 #[test]
 fn operator_distinguishes_missing_cli_signed_out_and_unavailable() {
-    let project = repo("Git Name", "git@example.test", "https://github.com/acme/demo.git");
+    let repo = repo("Git Name", "git@example.test", "https://github.com/acme/demo.git");
     for (failure, status) in [
         (CommandError::NotFound, GithubStatus::CliNotFound),
         (CommandError::NotSignedIn, GithubStatus::NotSignedIn),
@@ -138,7 +138,7 @@ fn operator_distinguishes_missing_cli_signed_out_and_unavailable() {
         let cache = tempfile::tempdir().unwrap();
         let fake = Fake { failure, ..Fake::new(|_| None) };
         let profiles = Profiles::with_runner(cache.path(), fake.clone());
-        let lookup = profiles.operator(project.path());
+        let lookup = profiles.operator(repo.path());
         assert_eq!(lookup.initial.github_status, GithubStatus::Checking);
         let resolved = finish(lookup);
         assert_eq!(resolved.github_status, status);
@@ -149,16 +149,16 @@ fn operator_distinguishes_missing_cli_signed_out_and_unavailable() {
 
 #[test]
 fn refresh_rechecks_a_fresh_account_and_retries_a_failed_avatar() {
-    let project = repo("Git Name", "git@example.test", "https://github.com/acme/demo.git");
+    let repo = repo("Git Name", "git@example.test", "https://github.com/acme/demo.git");
     let cache = tempfile::tempdir().unwrap();
     let fake = Fake::new(|_| Some(user("octocat", None, Some("https://avatars.githubusercontent.com/u/42"))));
     let profiles = Profiles::with_runner(cache.path(), fake.clone());
-    let initial = finish(profiles.operator(project.path()));
+    let initial = finish(profiles.operator(repo.path()));
     assert_eq!(initial.github_status, GithubStatus::SignedIn);
     assert!(matches!(initial.avatar, Avatar::Initials { .. }));
 
     let recovered = Profiles::with_runner(cache.path(), fake.clone().with_avatar());
-    let refreshed = finish(recovered.refresh_operator(project.path()));
+    let refreshed = finish(recovered.refresh_operator(repo.path()));
     assert_eq!(refreshed.github_status, GithubStatus::SignedIn);
     assert_eq!(refreshed.avatar, Avatar::Image(cache.path().join("avatars/octocat.png")));
     assert_eq!(fake.calls.gh.lock().unwrap().len(), 2);
@@ -167,25 +167,25 @@ fn refresh_rechecks_a_fresh_account_and_retries_a_failed_avatar() {
 
 #[test]
 fn stale_operator_and_avatar_survive_an_offline_restart() {
-    let project = repo("Git Name", "git@example.test", "https://github.com/acme/demo.git");
+    let repo = repo("Git Name", "git@example.test", "https://github.com/acme/demo.git");
     let cache = tempfile::tempdir().unwrap();
     let fake =
         Fake::new(|_| Some(user("octocat", None, Some("https://avatars.githubusercontent.com/u/42")))).with_avatar();
     let online = Profiles::with_runner(cache.path(), fake);
-    let original = finish(online.operator(project.path()));
+    let original = finish(online.operator(repo.path()));
     age_record(&cache.path().join("operator.json"));
     let Avatar::Image(path) = &original.avatar else { panic!("expected downloaded image") };
     std::fs::File::options().write(true).open(path).unwrap().set_modified(SystemTime::UNIX_EPOCH).unwrap();
     let offline_fake = Fake::new(|_| None);
     let offline = Profiles::with_runner(cache.path(), offline_fake.clone());
-    assert_eq!(finish(offline.operator(project.path())), original);
+    assert_eq!(finish(offline.operator(repo.path())), original);
     assert_eq!(offline_fake.calls.gh.lock().unwrap().len(), 1);
     assert_eq!(offline_fake.calls.avatars.lock().unwrap().len(), 1);
 }
 
 #[test]
 fn batches_unique_commits_and_preserves_input_order_and_noreply_logins() {
-    let project = repo("Git Name", "git@example.test", "git@github.com:Acme/DEMO.git");
+    let repo = repo("Git Name", "git@example.test", "git@github.com:Acme/DEMO.git");
     let cache = tempfile::tempdir().unwrap();
     let fake = Fake::new(|args| {
         assert!(args[5].contains(r#"repository(owner: "acme", name: "demo")"#));
@@ -205,7 +205,7 @@ fn batches_unique_commits_and_preserves_input_order_and_noreply_logins() {
         author("cccc", "Legacy", "legacy@users.noreply.github.com"),
     ];
     let profiles = Profiles::with_runner(cache.path(), fake.clone());
-    let out = finish(profiles.resolve_authors(project.path(), &authors));
+    let out = finish(profiles.resolve_authors(repo.path(), &authors));
     assert_eq!(
         out.iter().map(|p| p.github_login.as_deref()).collect::<Vec<_>>(),
         [Some("build[bot]"), None, Some("ada"), None, Some("legacy")]
@@ -227,23 +227,23 @@ fn batches_unique_commits_and_preserves_input_order_and_noreply_logins() {
 
     let offline = Fake::new(|_| None);
     let restarted = Profiles::with_runner(cache.path(), offline.clone());
-    assert_eq!(finish(restarted.resolve_authors(project.path(), &authors)), out);
+    assert_eq!(finish(restarted.resolve_authors(repo.path(), &authors)), out);
     assert!(offline.calls.gh.lock().unwrap().is_empty());
     assert!(offline.calls.avatars.lock().unwrap().is_empty());
-    let repo = github::repository(project.path()).unwrap();
-    age_record(&cache.path().join(Cache::commit_path(&repo, "aaaa")));
-    assert_eq!(finish(restarted.resolve_authors(project.path(), &authors)), out);
+    let remote = github::repository(repo.path()).unwrap();
+    age_record(&cache.path().join(Cache::commit_path(&remote, "aaaa")));
+    assert_eq!(finish(restarted.resolve_authors(repo.path(), &authors)), out);
     assert_eq!(offline.calls.gh.lock().unwrap().len(), 1);
 
-    run_git(project.path(), &["remote", "set-url", "origin", "https://github.com.example.test/acme/demo"]);
-    let local = finish(restarted.resolve_authors(project.path(), &authors));
+    run_git(repo.path(), &["remote", "set-url", "origin", "https://github.com.example.test/acme/demo"]);
+    let local = finish(restarted.resolve_authors(repo.path(), &authors));
     assert!(local.iter().all(|p| p.github_login.is_none() && matches!(p.avatar, Avatar::Initials { .. })));
     assert_eq!(offline.calls.gh.lock().unwrap().len(), 1);
 }
 
 #[test]
 fn history_batches_have_bounded_size_and_retry_partial_errors() {
-    let project = repo("Git Name", "git@example.test", "ssh://git@ssh.github.com:443/acme/demo.git");
+    let repo = repo("Git Name", "git@example.test", "ssh://git@ssh.github.com:443/acme/demo.git");
     let cache = tempfile::tempdir().unwrap();
     let fake = Fake::new(|args| {
         (args[5].contains(r#"c0: object(expression: "0019")"#)).then(|| {
@@ -255,7 +255,7 @@ fn history_batches_have_bounded_size_and_retry_partial_errors() {
     });
     let authors: Vec<_> = (0..27).map(|i| author(&format!("{i:04x}"), "Name", "other@example.test")).collect();
     let profiles = Profiles::with_runner(cache.path(), fake.clone());
-    let out = finish(profiles.resolve_authors(project.path(), &authors));
+    let out = finish(profiles.resolve_authors(repo.path(), &authors));
     assert_eq!(out[25].github_login.as_deref(), Some("octocat"));
     assert!(matches!(out[25].avatar, Avatar::Initials { .. }));
     assert!(out[26].github_login.is_none());
@@ -271,13 +271,13 @@ fn history_batches_have_bounded_size_and_retry_partial_errors() {
         None
     });
     let online = Profiles::with_runner(cache.path(), retry.clone());
-    assert_eq!(finish(online.resolve_authors(project.path(), &authors[25..])), out[25..]);
+    assert_eq!(finish(online.resolve_authors(repo.path(), &authors[25..])), out[25..]);
     assert_eq!(retry.calls.gh.lock().unwrap().len(), 1);
 }
 
 #[test]
 fn initials_use_git_name_and_stable_email_color_for_non_github_remotes() {
-    let project = repo("Git Name", "git@example.test", "https://gitlab.example.test/acme/demo");
+    let repo = repo("Git Name", "git@example.test", "https://gitlab.example.test/acme/demo");
     let cache = tempfile::tempdir().unwrap();
     let fake = Fake::new(|_| None);
     let profiles = Profiles::with_runner(cache.path(), fake.clone());
@@ -286,7 +286,7 @@ fn initials_use_git_name_and_stable_email_color_for_non_github_remotes() {
         author("bbbb", "Eva Doe", "a@example.test"),
         author("cccc", "Jane Doe", "123+jane@users.noreply.github.com"),
     ];
-    let out = finish(profiles.resolve_authors(project.path(), &authors));
+    let out = finish(profiles.resolve_authors(repo.path(), &authors));
     let Avatar::Initials { text, color_index } = &out[0].avatar else { panic!("expected initials") };
     assert_eq!(text, "ÉB");
     assert!(*color_index < 12);

@@ -29,7 +29,7 @@ pub fn task_party(assignee: &Assignee) -> Participant {
 
 pub(crate) fn write_task_party(tx: &mut Tx<'_>, thread: &ThreadRef, assignee: &Assignee) -> Result<(), Refused> {
     if let Some(mut stored) = tx.read().get::<StoredThread>(&thread.id).map_err(crate::data::invalid)?
-        && stored.project_key == thread_data::project_key(&thread.repo)
+        && stored.repo_key == thread_data::repo_key(&thread.repo)
     {
         let party = task_party(assignee);
         if stored.meta.participants.starter() != Some(&party) {
@@ -126,7 +126,7 @@ pub fn pending(read: &ar_data::Reader<'_>) -> Result<Vec<(StoredThread, Particip
     let mut tickets = BTreeMap::<_, &crate::Task>::new();
     for task in tasks.all() {
         let Some(executing) = &task.threads.executing else { continue };
-        let key = (executing.id.as_str(), thread_data::project_key(&executing.repo));
+        let key = (executing.id.as_str(), thread_data::repo_key(&executing.repo));
         let rank = |task: &crate::Task| (task.is_open(), task.updated, task.id);
         let owner = tickets.entry(key).or_insert(task);
         if rank(task) > rank(owner) {
@@ -137,7 +137,7 @@ pub fn pending(read: &ar_data::Reader<'_>) -> Result<Vec<(StoredThread, Particip
         .into_iter()
         .filter_map(|thread| {
             let party = tickets
-                .get(&(thread.meta.id.as_str(), thread.project_key.clone()))
+                .get(&(thread.meta.id.as_str(), thread.repo_key.clone()))
                 .filter(|_| !homes.contains(&thread.meta.id))
                 .map(|task| task_party(&task.assignee))
                 .or_else(|| thread.meta.participants.is_empty().then_some(Participant::Operator));
@@ -169,14 +169,14 @@ mod tests {
         Ok(count)
     }
 
-    const PROJECT: &str = "/home/user/projects/demo";
+    const REPO: &str = "/home/user/repos/demo";
 
-    fn project() -> PathBuf {
-        PathBuf::from(PROJECT)
+    fn repo() -> PathBuf {
+        PathBuf::from(REPO)
     }
 
     fn thread(id: &str) -> ThreadRef {
-        ThreadRef { repo: project(), id: id.into() }
+        ThreadRef { repo: repo(), id: id.into() }
     }
 
     fn meta(id: &str) -> ThreadMeta {
@@ -196,7 +196,7 @@ mod tests {
     fn agent_task(title: &str) -> NewTask {
         NewTask {
             title: title.into(),
-            repo: Some(project()),
+            repo: Some(repo()),
             agent: Some(AgentSpec { kind: AgentKind::Claude, model: None, effort: None }),
             ready: true,
             ..NewTask::default()
@@ -211,7 +211,7 @@ mod tests {
         let id = create.take().and_then(|(applied, _)| applied.created).unwrap();
         let develop = Op::SetStatus { id, status: Status::InDevelopment, comment: None };
         hub.apply(&actor, &TaskAction::new(role.clone(), develop)).unwrap();
-        let start = Op::Start { id, thread: ThreadRef { repo: project(), id: thread.into() } };
+        let start = Op::Start { id, thread: ThreadRef { repo: repo(), id: thread.into() } };
         hub.apply(&DataActor::App, &TaskAction::new(Role::App, start)).unwrap();
         hub.read(|read| crate::data::history(read, id)).unwrap()
     }
@@ -222,7 +222,7 @@ mod tests {
         let hubie = Role::Bot { id: "hubie".into() };
         let reassigned =
             |assignee| Op::Assign { id: crate::TaskId(1), assignee: Some(assignee), agent: AgentChange::Keep };
-        hub.apply(&DataActor::App, &ThreadAction::Create { project: project(), meta: meta("worker") }).unwrap();
+        hub.apply(&DataActor::App, &ThreadAction::Create { repo: repo(), meta: meta("worker") }).unwrap();
         task_in(&hub, &hubie, "Owned by Hubie", "worker");
         let participants = || hub.read(|read| read.get::<StoredThread>("worker")).unwrap().unwrap().meta.participants;
         assert_eq!(asked_of(&participants(), |_| true), AskedOf::Bot("hubie".into()));
@@ -306,16 +306,16 @@ mod tests {
         task_in(&hub, &hubie, "Bot's", "worker");
         task_in(&hub, &Role::Operator, "Mine", "task");
         for id in ["chat", "worker", "task"] {
-            hub.apply(&DataActor::App, &ThreadAction::Create { project: project(), meta: meta(id) }).unwrap();
+            hub.apply(&DataActor::App, &ThreadAction::Create { repo: repo(), meta: meta(id) }).unwrap();
         }
         // The bot's home thread, in its own folder.
         let home = Path::new("/data/bots/hubie");
-        hub.apply(&DataActor::App, &ThreadAction::Create { project: home.into(), meta: meta("home") }).unwrap();
+        hub.apply(&DataActor::App, &ThreadAction::Create { repo: home.into(), meta: meta("home") }).unwrap();
         hub.apply(&DataActor::App, &ar_store::bots::BotAction::Create(bot("hubie", "home"))).unwrap();
         // One kept since participants were.
         let kept = Participants::started_by(Participant::Bot("other".into()));
         let new = ThreadMeta { participants: kept.clone(), ..meta("new") };
-        hub.apply(&DataActor::App, &ThreadAction::Create { project: project(), meta: new }).unwrap();
+        hub.apply(&DataActor::App, &ThreadAction::Create { repo: repo(), meta: new }).unwrap();
 
         assert_eq!(migrate(&hub).unwrap(), 4);
         let participants = |id: &str| hub.read(|read| read.get::<StoredThread>(id)).unwrap().unwrap().meta.participants;

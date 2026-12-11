@@ -763,7 +763,7 @@ impl Transcript {
     }
 }
 
-/// `text` with the paths in `folder` relative to it, for showing tool calls in a project.
+/// `text` with the paths in `folder` relative to it, for showing tool calls in a repo.
 pub fn relative_paths(text: &str, folder: &std::path::Path) -> String {
     let mut prefix = folder.to_string_lossy().into_owned();
     if prefix.is_empty() {
@@ -1194,7 +1194,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn makes_paths_relative_to_the_project() {
+    fn makes_paths_relative_to_the_repo() {
         let folder = std::path::Path::new("/home/me/app");
         assert_eq!(relative_paths("/home/me/app/src/main.rs", folder), "src/main.rs");
         assert_eq!(relative_paths("cat /home/me/app/a /home/me/apple", folder), "cat a /home/me/apple");

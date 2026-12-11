@@ -485,8 +485,8 @@ pub struct ReviewScreen {
     reviews: Entity<Reviews>,
     /// The repository's top, which the files' paths start from.
     root: PathBuf,
-    /// The project folder, whose operator writes the comments.
-    project: PathBuf,
+    /// The repo folder, whose operator writes the comments.
+    repo: PathBuf,
     /// The folder of the work, held while the review is open: its watch, which
     /// reads its branch again as it moves, lives as long.
     _folder: Entity<Folder>,
@@ -619,7 +619,7 @@ impl ReviewScreen {
             thread,
             reviews,
             root,
-            project: path,
+            repo: path,
             _folder: folder.clone(),
             tab: ScreenTab::Overview,
             pane: false,
@@ -1058,7 +1058,7 @@ impl ReviewScreen {
             .collect();
         self.authors_of = shas;
         let ask = ar_profiles::data::Ask::Authors { authors };
-        let action = ar_profiles::data::ProfileAction::Ask { project: self.project.clone(), ask };
+        let action = ar_profiles::data::ProfileAction::Ask { repo: self.repo.clone(), ask };
         crate::data::apply(ar_data::Actor::App, action, cx);
     }
 
@@ -2320,7 +2320,7 @@ impl ReviewScreen {
         let status = thread_status(&current);
         let first = thread.comments.first();
         let said = first.map_or_default(|comment| comment.text.lines().next().unwrap_or_default().to_owned());
-        let face = first.map(|comment| face(&comment.by, &self.project, IconSize::Md, cx));
+        let face = first.map(|comment| face(&comment.by, &self.repo, IconSize::Md, cx));
         let label = if status.is_empty() {
             format!("Thread on {}: {said}", thread.place())
         } else {
@@ -2465,7 +2465,7 @@ impl ReviewScreen {
             .aria_label(SharedString::from(format!("{line}: {text}")))
             .gap_3()
             .items_start()
-            .child(gutter(face(&event.by, &self.project, IconSize::Xl, cx), cx))
+            .child(gutter(face(&event.by, &self.repo, IconSize::Xl, cx), cx))
             .child(
                 v_flex()
                     .flex_1()
@@ -2546,7 +2546,7 @@ impl ReviewScreen {
 
     /// Comments on the whole review, followed by its composer.
     fn render_comment_box(&self, cx: &mut Context<Self>) -> AnyElement {
-        let operator = crate::ui::avatar::operator(Some(&self.project), cx);
+        let operator = crate::ui::avatar::operator(Some(&self.repo), cx);
         let empty = self.overall.read(cx).value().trim().is_empty();
         let busy = self.composer.is_some();
         let view = cx.weak_entity();
@@ -2695,9 +2695,9 @@ fn small_row(id: SharedString, glyph: IconName, line: &str, at: i64, now: i64, c
 
 /// Who did something, as their face at `size`: the operator's picture, or
 /// the mark of an agent, a bot or the app on a circle.
-fn face(actor: &Actor, project: &Path, size: IconSize, cx: &App) -> AnyElement {
+fn face(actor: &Actor, repo: &Path, size: IconSize, cx: &App) -> AnyElement {
     if *actor == Actor::Operator {
-        return crate::ui::avatar::avatar(crate::ui::avatar::operator(Some(project), cx).as_ref(), size, cx);
+        return crate::ui::avatar::avatar(crate::ui::avatar::operator(Some(repo), cx).as_ref(), size, cx);
     }
     let mark = if size == IconSize::Xl { IconSize::Md } else { IconSize::Sm };
     let theme = cx.theme();
@@ -2709,7 +2709,7 @@ fn face(actor: &Actor, project: &Path, size: IconSize, cx: &App) -> AnyElement {
         .justify_center()
         .rounded_full()
         .bg(theme.secondary)
-        .child(crate::ui::avatar::actor_mark(actor, Some(project), mark, cx))
+        .child(crate::ui::avatar::actor_mark(actor, Some(repo), mark, cx))
         .into_any_element()
 }
 

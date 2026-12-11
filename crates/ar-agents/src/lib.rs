@@ -127,23 +127,23 @@ pub trait Adapter: Send + Sync {
         Vec::new()
     }
 
-    /// How `project` sets the agent up, from the agent's files: the user's
-    /// in `home` and the project's. Reads files, so call it off the UI thread.
-    fn project_config(&self, _project: &Path, _home: &Path) -> config::ProjectConfig {
-        config::ProjectConfig::default()
+    /// How `repo` sets the agent up, from the agent's files: the user's
+    /// in `home` and the repo's. Reads files, so call it off the UI thread.
+    fn repo_config(&self, _repo: &Path, _home: &Path) -> config::RepoConfig {
+        config::RepoConfig::default()
     }
 
     /// The MCP servers set up in the agent's own files, whole (with the
     /// values of their environment variables and headers): the user's in
-    /// `home`, and `project`'s when given. For importing them into the app's
+    /// `home`, and `repo`'s when given. For importing them into the app's
     /// own list; reads files, so call it off the UI thread.
-    fn own_mcp_servers(&self, _project: Option<&Path>, _home: &Path) -> Vec<mcp::Found> {
+    fn own_mcp_servers(&self, _repo: Option<&Path>, _home: &Path) -> Vec<mcp::Found> {
         Vec::new()
     }
 
     /// The agent's own files that can hold MCP servers: the user's in `home`,
-    /// and `project`'s when given. Copied aside before they're imported.
-    fn mcp_config_files(&self, _project: Option<&Path>, _home: &Path) -> Vec<PathBuf> {
+    /// and `repo`'s when given. Copied aside before they're imported.
+    fn mcp_config_files(&self, _repo: Option<&Path>, _home: &Path) -> Vec<PathBuf> {
         Vec::new()
     }
 
@@ -151,13 +151,7 @@ pub trait Adapter: Send + Sync {
     /// the agent's sessions are given at launch and its own files don't
     /// name. `options` are a session's, with the servers it's given. Waits
     /// until the user has signed in, so call it off the UI thread.
-    fn sign_in_mcp(
-        &self,
-        agent: &DetectedAgent,
-        _project: &Path,
-        _server: &str,
-        _options: &StartOptions,
-    ) -> Result<()> {
+    fn sign_in_mcp(&self, agent: &DetectedAgent, _repo: &Path, _server: &str, _options: &StartOptions) -> Result<()> {
         anyhow::bail!("{} can't sign in to MCP servers here", agent.kind.name())
     }
 
@@ -532,9 +526,9 @@ pub struct McpServer {
 pub enum Source {
     /// The agent's own.
     Builtin,
-    /// The user's, for every project.
+    /// The user's, for every repo.
     User,
-    /// The project's.
+    /// The repo's.
     Project,
     /// A plugin's.
     Plugin,

@@ -1,12 +1,12 @@
 # A conversation agent files work in another repo, moves it and reopens it.
-# setup: mkdir -p "$PROJECT/../other"
+# setup: mkdir -p "$REPO/../other"
 click 835 444
 type hello from the demo
 key Return
 item OK: hello from the demo
-sh python3 scripts/mcp-call.py "hello from the demo" task_create "{\"title\": \"Follow up elsewhere\", \"repo\": \"$(dirname "$PROJECT")/other\"}" "Made AH-1"
+sh python3 scripts/mcp-call.py "hello from the demo" task_create "{\"title\": \"Follow up elsewhere\", \"repo\": \"$(dirname "$REPO")/other\"}" "Made AH-1"
 sql SELECT json_extract(body, '$.repo') LIKE '%/other' FROM entities WHERE kind = 'task' AND id = 't1' => 1
-sh python3 scripts/mcp-call.py "hello from the demo" task_update "{\"id\": \"AH-1\", \"repo\": \"$PROJECT\", \"status\": \"done\"}"
+sh python3 scripts/mcp-call.py "hello from the demo" task_update "{\"id\": \"AH-1\", \"repo\": \"$REPO\", \"status\": \"done\"}"
 entity task id=t1 status=done
 sql SELECT json_extract(body, '$.repo') LIKE '%/demo' FROM entities WHERE kind = 'task' AND id = 't1' => 1
 sh python3 scripts/mcp-call.py "hello from the demo" task_update '{"id": "t1", "status": "to_do"}'

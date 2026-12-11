@@ -66,12 +66,12 @@ impl WorkspaceView {
             let draft = places::store().read(|state| state.board_drafts.new_task.clone());
             self.board.new_task = Some(self.new_task_form(draft.as_ref(), window, cx));
         }
-        let project = self.default_project();
+        let repo = self.default_repo();
         let assignee = self.board_only("assignee").filter(|who| who == "me").map(|_| Assignee::operator());
         if let Some(form) = &mut self.board.new_task {
             let fresh = !form.open && form.title.read(cx).value().trim().is_empty();
             if fresh {
-                form.props.project = project;
+                form.props.repo = repo;
                 if let Some(assignee) = assignee {
                     form.props.assignee = assignee;
                 }
@@ -103,10 +103,10 @@ impl WorkspaceView {
             .map(|clause| clause.values[0].clone())
     }
 
-    /// The project new tasks go to: the one the board is filtered on, else the open one.
-    fn default_project(&self) -> Option<std::path::PathBuf> {
+    /// The repo new tasks go to: the one the board is filtered on, else the open one.
+    fn default_repo(&self) -> Option<std::path::PathBuf> {
         self.board_only("repo")
-            .filter(|project| project != "none")
+            .filter(|repo| repo != "none")
             .map(std::path::PathBuf::from)
             .or_else(|| self.workspace.active().map(Path::to_path_buf))
     }
@@ -145,7 +145,7 @@ impl WorkspaceView {
         .detach();
         let mut props = draft
             .and_then(|draft| Props::from_draft(draft.properties.clone()).ok())
-            .unwrap_or_else(|| Props { project: self.default_project(), ..Props::default() });
+            .unwrap_or_else(|| Props { repo: self.default_repo(), ..Props::default() });
         // Blockers deleted since don't come back.
         props.blocked_by.retain(|id| self.tasks.tasks().get(*id).is_some());
         // A project archived since doesn't come back either.
@@ -206,7 +206,7 @@ impl WorkspaceView {
             files: files.clone(),
             title,
             purpose,
-            repo: props.project.clone(),
+            repo: props.repo.clone(),
             project: props.in_project,
             assignee: props.assignee,
             agent: props.agent,
@@ -283,7 +283,7 @@ impl WorkspaceView {
     fn render_new_task_card(&self, form: &NewTaskForm, expanded: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let props = &form.props;
-        let project = props.project.as_deref().map_or_else(|| "No repo".to_owned(), path_name);
+        let repo = props.repo.as_deref().map_or_else(|| "No repo".to_owned(), path_name);
         let chip = |this: &Self, field, mark: AnyElement, label: String, muted: bool, cx: &mut Context<Self>| {
             let content = Self::chip_content(mark, label, muted, cx);
             this.property_chip(field, Target::Draft, content, false, cx)
@@ -338,8 +338,8 @@ impl WorkspaceView {
                 self,
                 Field::Repo,
                 icon(IconName::Folder, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
-                project.clone(),
-                props.project.is_none(),
+                repo.clone(),
+                props.repo.is_none(),
                 cx,
             ),
             chip(
@@ -405,7 +405,7 @@ impl WorkspaceView {
                             .border_1()
                             .border_color(theme.border)
                             .child(icon(IconName::Folder, IconSize::Sm).text_color(theme.muted_foreground))
-                            .child(SharedString::from(project)),
+                            .child(SharedString::from(repo)),
                     )
                     .child(icon(IconName::ChevronRight, IconSize::Sm).text_color(theme.muted_foreground))
                     .child(div().font_weight(FontWeight::MEDIUM).child("New task"))

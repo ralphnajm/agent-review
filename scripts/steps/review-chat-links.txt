@@ -1,5 +1,5 @@
 # Review lookups work in a plain chat, and typed IDs open their screens.
-# setup: printf 'fn main() { println!("changed"); }\n' > "$PROJECT/src/main.rs" && seq 120 | sed 's/^/Demo line /' > "$PROJECT/README.md" && "$ROOT/scripts/commit-work.sh" "$PROJECT"
+# setup: printf 'fn main() { println!("changed"); }\n' > "$REPO/src/main.rs" && seq 120 | sed 's/^/Demo line /' > "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO"
 click 835 444
 type hello there
 key Return

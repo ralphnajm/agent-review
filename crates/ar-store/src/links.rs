@@ -15,10 +15,10 @@ use serde::{Deserialize, Serialize};
 
 use ar_data::{Action, Actor, Entity, Error, Hub, Reader, Refused, Tx};
 
-/// A thread, by its project and id.
+/// A thread, by its repo and id.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Thread {
-    pub project: PathBuf,
+    pub repo: PathBuf,
     pub id: String,
 }
 
@@ -237,7 +237,7 @@ mod tests {
     use super::*;
 
     fn thread(id: &str) -> Thread {
-        Thread { project: PathBuf::from("/p"), id: id.into() }
+        Thread { repo: PathBuf::from("/p"), id: id.into() }
     }
 
     fn watch(by: &str, of: &str, events: &[WatchEvent], reply: bool) -> Watch {

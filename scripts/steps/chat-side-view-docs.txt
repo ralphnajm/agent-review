@@ -1,6 +1,6 @@
 # A DOC link and a ticket link in a chat open beside it: the document is typed into and saved as a
 # version, Open full lands in Documents (the ticket's page for a ticket), and Close or Esc go back.
-# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e00000031-1-0 "Doc links" "" idle "Ready."
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e00000031-1-0 "Doc links" "" idle "Ready."
 # env: AR_TEST_THREAD=19e00000031-1-0
 item Ready.
 sh python3 scripts/mcp-call.py "Doc links" task_create '{"title":"Check the greeting"}' AH-1

@@ -39,7 +39,7 @@ fn thread(id: &str, state: &str, folder: &Path) -> StoredThread {
         "id": id, "agent": "claude", "title": id, "created": 1, "updated": 1, "state": state, "workspace": folder,
     }))
     .unwrap();
-    StoredThread { project_key: "p".into(), meta }
+    StoredThread { repo_key: "p".into(), meta }
 }
 
 /// A day and more after now: what no thread owns has gone unused long enough.

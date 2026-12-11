@@ -1,8 +1,8 @@
 # A done thread's worktree, its work merged, is removed from its message box:
 # a git action whose effect the git connector carries out (the app runs no
 # git); the removal is recorded done, the worktree is gone (its branch stays)
-# and the thread is back in its project's folder.
-# setup: git -C "$PROJECT" worktree add -q "$(dirname "$PROJECT")/wt" -b wt-branch && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000a-1-0 "Work in a worktree" "$(dirname "$PROJECT")/wt" done
+# and the thread is back in its repo's folder.
+# setup: git -C "$REPO" worktree add -q "$(dirname "$REPO")/wt" -b wt-branch && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e0000000a-1-0 "Work in a worktree" "$(dirname "$REPO")/wt" done
 # env: AR_TEST_THREAD=19e0000000a-1-0
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
 # The thread opens read-only, with worktree actions beside Reopen.
@@ -13,6 +13,6 @@ text Remove worktree (merged into main)
 click 1096 840                 # Remove worktree, beside Reopen
 sql SELECT json_extract(body, '$.status') FROM entities WHERE kind = 'worktree_removal' => done
 sql SELECT count(*) FROM outbox WHERE kind = 'remove_worktree' AND state = 'done' => 1
-sh test ! -d "$(dirname "$PROJECT")/wt" && git -C "$PROJECT" rev-parse --verify -q wt-branch
+sh test ! -d "$(dirname "$REPO")/wt" && git -C "$REPO" rev-parse --verify -q wt-branch
 sql SELECT json_extract(body, '$.workspace') IS NULL FROM entities WHERE kind = 'thread' => 1
 shot removed

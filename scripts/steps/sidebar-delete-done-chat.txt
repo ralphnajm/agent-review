@@ -1,5 +1,5 @@
 # A done chat's clean worktree is removed, with its local commits on the branch.
-# setup: git -C "$PROJECT" worktree add -q "$(dirname "$PROJECT")/wt" -b wt-branch && git -C "$(dirname "$PROJECT")/wt" commit -qm "Local work" --allow-empty && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000a-1-0 "Clean worktree chat" "$(dirname "$PROJECT")/wt" done
+# setup: git -C "$REPO" worktree add -q "$(dirname "$REPO")/wt" -b wt-branch && git -C "$(dirname "$REPO")/wt" commit -qm "Local work" --allow-empty && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e0000000a-1-0 "Clean worktree chat" "$(dirname "$REPO")/wt" done
 entity thread "title=Clean worktree chat" state=done
 click 130 848
 text Conversation history
@@ -11,7 +11,7 @@ text The clean worktree will be removed. Its branch will stay.
 key Tab Return
 noentity thread "title=Clean worktree chat"
 sql SELECT count(*) FROM outbox WHERE kind = 'remove_worktree' AND state = 'done' => 1
-sh test ! -d "$(dirname "$PROJECT")/wt" && test "$(git -C "$PROJECT" log -1 --format=%s wt-branch)" = "Local work"
+sh test ! -d "$(dirname "$REPO")/wt" && test "$(git -C "$REPO" log -1 --format=%s wt-branch)" = "Local work"
 restart
 noentity thread "title=Clean worktree chat"
 noitem Clean worktree chat

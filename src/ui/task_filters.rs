@@ -223,12 +223,12 @@ pub fn status_mark(status: Status) -> Mark {
     Mark::Icon(glyph, tone)
 }
 
-/// What else the menu's choices name: the bots, the agents and the projects.
+/// What else the menu's choices name: the bots, the agents and the repos.
 pub struct Known<'a> {
     /// Bots, as (id, name).
     pub bots: Vec<(&'a str, &'a str)>,
     pub agents: Vec<AgentKind>,
-    pub projects: &'a [PathBuf],
+    pub repos: &'a [PathBuf],
     /// The projects tickets are grouped in.
     pub named_projects: &'a [Project],
 }
@@ -298,9 +298,9 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
     }))
     .collect();
 
-    let mut projects: BTreeSet<PathBuf> = known.projects.iter().cloned().collect();
-    projects.extend(items.iter().filter_map(|item| item.task.repo.clone()));
-    let project = projects
+    let mut repos: BTreeSet<PathBuf> = known.repos.iter().cloned().collect();
+    repos.extend(items.iter().filter_map(|item| item.task.repo.clone()));
+    let repo = repos
         .iter()
         .map(|path| {
             let name =
@@ -379,7 +379,7 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
             ],
         ),
         ("project", grouped),
-        ("repo", project),
+        ("repo", repo),
         ("branch", branch),
         ("thread", thread),
     ]);
@@ -585,10 +585,10 @@ mod tests {
     fn tasks() -> Tasks {
         let mut tasks = Tasks::new(Vec::new(), 1);
         let mut create = |new: NewTask| tasks.apply(&Role::Operator, Op::Create(new), 100).unwrap().created.unwrap();
-        let project = Some(PathBuf::from("/work/demo"));
+        let repo = Some(PathBuf::from("/work/demo"));
         let mine = create(NewTask {
             title: "Write the export".into(),
-            repo: project.clone(),
+            repo: repo.clone(),
             assignee: Assignee::operator(),
             ready: true,
             ..NewTask::default()
@@ -603,7 +603,7 @@ mod tests {
         });
         create(NewTask {
             title: "Nightly report".into(),
-            repo: project,
+            repo,
             assignee: Assignee::Bot { id: "nightly".into() },
             ..NewTask::default()
         });
@@ -720,7 +720,7 @@ mod tests {
         assert_eq!(found(&tasks, &facts, &set(&[("thread", "any")])), [1]);
         assert_eq!(found(&tasks, &facts, &set(&[("thread", &thread_key(&thread))])), [1]);
         let items: Vec<_> = tasks.all().map(|task| facts.item(task)).collect();
-        let known = Known { bots: vec![], agents: vec![AgentKind::Codex], projects: &[], named_projects: &[] };
+        let known = Known { bots: vec![], agents: vec![AgentKind::Codex], repos: &[], named_projects: &[] };
         let choices = choices(&known, &facts, &items);
         let count =
             |field: &str, value: &str| choices[field].iter().find(|choice| choice.value == value).unwrap().count;

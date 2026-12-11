@@ -162,7 +162,7 @@ impl Repo {
         self.scope.as_ref().map_or_else(|| self.root.clone(), |s| self.root.join(s))
     }
 
-    /// Display name for the project.
+    /// Display name for the repo.
     pub fn name(&self) -> String {
         let path = self.path();
         path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())

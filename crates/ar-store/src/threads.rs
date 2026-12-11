@@ -1,4 +1,4 @@
-//! The user's projects and the threads in each: conversations with an agent,
+//! The user's repos and the threads in each: conversations with an agent,
 //! kept so they can be read again and continued later.
 
 use std::collections::HashMap;
@@ -12,9 +12,9 @@ use ar_agents::{AgentKind, PlanStep};
 use ar_repo::hash;
 
 use crate::durable;
-use crate::thread_data::project_key;
+use crate::thread_data::repo_key;
 
-/// A thread as the project's list shows it, without its conversation.
+/// A thread as the repo's list shows it, without its conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadMeta {
     pub id: String,
@@ -34,12 +34,12 @@ pub struct ThreadMeta {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
-    /// The folder the thread works in when it isn't the project's, such as a
+    /// The folder the thread works in when it isn't the repo's, such as a
     /// worktree the agent moved to.
     #[serde(default)]
     pub workspace: Option<PathBuf>,
     /// The folder its agent's session was started in, when that isn't the
-    /// project's: a session that carries the thread on from another agent's
+    /// repo's: a session that carries the thread on from another agent's
     /// starts in the folder the thread works in, and is resumed there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_folder: Option<PathBuf>,
@@ -232,7 +232,7 @@ pub enum ThreadState {
     Failed,
     /// The agent's usage limit stopped it; it goes on when the limit resets.
     Paused,
-    /// Marked done: archived, out of the project's active list.
+    /// Marked done: archived, out of the repo's active list.
     Done,
 }
 
@@ -243,31 +243,30 @@ impl ThreadState {
     }
 }
 
-/// The projects and their threads, and which project is open: one of them,
+/// The repos and their threads, and which repo is open: one of them,
 /// or the operator's chats with no repo ([`crate::settings::no_repo_dir`]).
 #[derive(Debug, Default)]
 pub struct Workspace {
-    projects: Vec<PathBuf>,
+    repos: Vec<PathBuf>,
     active: Option<PathBuf>,
-    /// Where the chats with no repo are kept, like a project's but not one.
+    /// Where the chats with no repo are kept, like a repo's but not one.
     no_repo: PathBuf,
-    /// Each project's threads by its key ([`crate::thread_data::project_key`]),
+    /// Each repo's threads by its key ([`crate::thread_data::repo_key`]),
     /// most recently changed first, as the data layer has them.
     threads: HashMap<String, Vec<ThreadMeta>>,
 }
 
 impl Workspace {
-    /// The `projects`, with `last` open if it's one of them (or no repo's
+    /// The `repos`, with `last` open if it's one of them (or no repo's
     /// chats), or else the first.
-    pub fn new(projects: Vec<PathBuf>, last: Option<PathBuf>) -> Self {
+    pub fn new(repos: Vec<PathBuf>, last: Option<PathBuf>) -> Self {
         let no_repo = crate::settings::no_repo_dir();
-        let active =
-            last.filter(|last| projects.contains(last) || *last == no_repo).or_else(|| projects.first().cloned());
-        Self { projects, active, no_repo, threads: HashMap::new() }
+        let active = last.filter(|last| repos.contains(last) || *last == no_repo).or_else(|| repos.first().cloned());
+        Self { repos, active, no_repo, threads: HashMap::new() }
     }
 
-    pub fn projects(&self) -> &[PathBuf] {
-        &self.projects
+    pub fn repos(&self) -> &[PathBuf] {
+        &self.repos
     }
 
     /// Where the operator's chats with no repo are kept.
@@ -275,65 +274,65 @@ impl Workspace {
         &self.no_repo
     }
 
-    /// Whether `project` holds the operator's chats: a project, or no repo's.
-    pub fn has_chats(&self, project: &Path) -> bool {
-        project == self.no_repo || self.projects.iter().any(|p| p == project)
+    /// Whether `repo` holds the operator's chats: a repo, or no repo's.
+    pub fn has_chats(&self, repo: &Path) -> bool {
+        repo == self.no_repo || self.repos.iter().any(|p| p == repo)
     }
 
-    /// Every place the operator's chats are kept: the projects, then no repo's.
-    pub fn chat_projects(&self) -> impl Iterator<Item = &Path> {
-        self.projects.iter().map(PathBuf::as_path).chain(std::iter::once(self.no_repo.as_path()))
+    /// Every place the operator's chats are kept: the repos, then no repo's.
+    pub fn chat_repos(&self) -> impl Iterator<Item = &Path> {
+        self.repos.iter().map(PathBuf::as_path).chain(std::iter::once(self.no_repo.as_path()))
     }
 
     pub fn active(&self) -> Option<&Path> {
         self.active.as_deref()
     }
 
-    /// Adds `project` and opens it; returns whether it's new.
-    pub fn add_project(&mut self, project: PathBuf) -> bool {
-        let added = !self.projects.contains(&project);
+    /// Adds `repo` and opens it; returns whether it's new.
+    pub fn add_repo(&mut self, repo: PathBuf) -> bool {
+        let added = !self.repos.contains(&repo);
         if added {
-            self.projects.push(project.clone());
+            self.repos.push(repo.clone());
         }
-        self.active = Some(project);
+        self.active = Some(repo);
         added
     }
 
-    /// Removes `project` from the list, opening the next one if it was open.
+    /// Removes `repo` from the list, opening the next one if it was open.
     /// Its threads stay on disk.
-    pub fn remove_project(&mut self, project: &Path) {
-        let Some(index) = self.projects.iter().position(|p| p == project) else { return };
-        self.projects.remove(index);
-        if self.active.as_deref() == Some(project) {
-            self.active = self.projects.get(index).or_else(|| self.projects.last()).cloned();
+    pub fn remove_repo(&mut self, repo: &Path) {
+        let Some(index) = self.repos.iter().position(|p| p == repo) else { return };
+        self.repos.remove(index);
+        if self.active.as_deref() == Some(repo) {
+            self.active = self.repos.get(index).or_else(|| self.repos.last()).cloned();
         }
     }
 
-    /// Opens `project`, if it's one of the projects or no repo's.
-    pub fn select(&mut self, project: &Path) {
-        if self.has_chats(project) {
-            self.active = Some(project.to_path_buf());
+    /// Opens `repo`, if it's one of the repos or no repo's.
+    pub fn select(&mut self, repo: &Path) {
+        if self.has_chats(repo) {
+            self.active = Some(repo.to_path_buf());
         }
     }
 
-    pub fn threads(&self, project: &Path) -> &[ThreadMeta] {
-        self.threads.get(&project_key(project)).map_or(&[], Vec::as_slice)
+    pub fn threads(&self, repo: &Path) -> &[ThreadMeta] {
+        self.threads.get(&repo_key(repo)).map_or(&[], Vec::as_slice)
     }
 
-    /// Every project's threads, as the data layer has them now.
+    /// Every repo's threads, as the data layer has them now.
     pub fn set_all(&mut self, threads: impl IntoIterator<Item = crate::thread_data::StoredThread>) {
         self.threads.clear();
         for thread in threads {
-            self.threads.entry(thread.project_key).or_default().push(thread.meta);
+            self.threads.entry(thread.repo_key).or_default().push(thread.meta);
         }
         for threads in self.threads.values_mut() {
             sort(threads);
         }
     }
 
-    /// Adds `thread` to `project`, or updates it if it's there.
-    pub fn save_thread(&mut self, project: &Path, thread: ThreadMeta) {
-        let threads = self.threads.entry(project_key(project)).or_default();
+    /// Adds `thread` to `repo`, or updates it if it's there.
+    pub fn save_thread(&mut self, repo: &Path, thread: ThreadMeta) {
+        let threads = self.threads.entry(repo_key(repo)).or_default();
         match threads.iter_mut().find(|t| t.id == thread.id) {
             Some(existing) => *existing = thread,
             None => threads.push(thread),
@@ -341,17 +340,17 @@ impl Workspace {
         sort(threads);
     }
 
-    /// Every project's threads.
+    /// Every repo's threads.
     pub fn all_threads(&self) -> impl Iterator<Item = &ThreadMeta> {
         self.threads.values().flatten()
     }
 
-    pub fn thread(&self, project: &Path, id: &str) -> Option<&ThreadMeta> {
-        self.threads(project).iter().find(|thread| thread.id == id)
+    pub fn thread(&self, repo: &Path, id: &str) -> Option<&ThreadMeta> {
+        self.threads(repo).iter().find(|thread| thread.id == id)
     }
 
-    pub fn remove_thread(&mut self, project: &Path, id: &str) {
-        if let Some(threads) = self.threads.get_mut(&project_key(project)) {
+    pub fn remove_thread(&mut self, repo: &Path, id: &str) {
+        if let Some(threads) = self.threads.get_mut(&repo_key(repo)) {
             threads.retain(|thread| thread.id != id);
         }
     }
@@ -418,9 +417,9 @@ pub fn relative_time(now: i64, then: i64) -> String {
     }
 }
 
-/// Where each project's threads keep their scratch pad folders, and where
+/// Where each repo's threads keep their scratch pad folders, and where
 /// the files from before the data layer are, which [`crate::thread_data`]
-/// imports once and nothing writes again: per project, an index of the
+/// imports once and nothing writes again: per repo, an index of the
 /// threads, and for each thread a log (`<id>.jsonl`) of its record and its
 /// conversation, or before logs `<id>.json`.
 ///
@@ -508,12 +507,12 @@ impl ThreadStore {
     }
 
     /// The thread's private folder for notes, drafts and intermediate files.
-    pub fn scratch_dir(&self, project: &Path, id: &str) -> PathBuf {
-        self.project_dir(project).join(format!("{}.scratch", safe_id(id)))
+    pub fn scratch_dir(&self, repo: &Path, id: &str) -> PathBuf {
+        self.repo_dir(repo).join(format!("{}.scratch", safe_id(id)))
     }
 
-    pub(crate) fn project_dir(&self, project: &Path) -> PathBuf {
-        self.dir.join(hash::hex(project.as_os_str().as_encoded_bytes()))
+    pub(crate) fn repo_dir(&self, repo: &Path) -> PathBuf {
+        self.dir.join(hash::hex(repo.as_os_str().as_encoded_bytes()))
     }
 }
 
@@ -679,25 +678,25 @@ mod tests {
     }
 
     #[test]
-    fn opens_the_last_project_and_keeps_one_open() {
+    fn opens_the_last_repo_and_keeps_one_open() {
         let (a, b, c) = (PathBuf::from("/a"), PathBuf::from("/b"), PathBuf::from("/c"));
         let mut workspace = Workspace::new(vec![a.clone(), b.clone()], Some(b.clone()));
         assert_eq!(workspace.active(), Some(b.as_path()));
         assert_eq!(Workspace::new(vec![a.clone()], Some(c.clone())).active(), Some(a.as_path()));
 
-        assert!(workspace.add_project(c.clone()));
-        assert!(!workspace.add_project(c.clone()));
+        assert!(workspace.add_repo(c.clone()));
+        assert!(!workspace.add_repo(c.clone()));
         assert_eq!(workspace.active(), Some(c.as_path()));
         workspace.select(&a);
         assert_eq!(workspace.active(), Some(a.as_path()));
         workspace.select(Path::new("/elsewhere"));
         assert_eq!(workspace.active(), Some(a.as_path()));
 
-        workspace.remove_project(&a);
-        assert_eq!(workspace.projects(), [b.clone(), c.clone()]);
+        workspace.remove_repo(&a);
+        assert_eq!(workspace.repos(), [b.clone(), c.clone()]);
         assert_eq!(workspace.active(), Some(b.as_path()));
-        workspace.remove_project(&c);
-        workspace.remove_project(&b);
+        workspace.remove_repo(&c);
+        workspace.remove_repo(&b);
         assert_eq!(workspace.active(), None);
     }
 
@@ -705,17 +704,17 @@ mod tests {
     fn chats_with_no_repo_have_a_place_of_their_own() {
         let (a, no_repo) = (PathBuf::from("/a"), crate::settings::no_repo_dir());
         let mut workspace = Workspace::new(vec![a.clone()], Some(no_repo.clone()));
-        // Open last, no repo's chats open again; they aren't a project.
+        // Open last, no repo's chats open again; they aren't a repo.
         assert_eq!(workspace.active(), Some(no_repo.as_path()));
-        assert_eq!(workspace.projects(), std::slice::from_ref(&a));
+        assert_eq!(workspace.repos(), std::slice::from_ref(&a));
         assert!(workspace.has_chats(&no_repo) && workspace.has_chats(&a));
         assert!(!workspace.has_chats(Path::new("/elsewhere")));
-        assert_eq!(workspace.chat_projects().collect::<Vec<_>>(), [a.as_path(), no_repo.as_path()]);
+        assert_eq!(workspace.chat_repos().collect::<Vec<_>>(), [a.as_path(), no_repo.as_path()]);
         workspace.select(&a);
         workspace.select(&no_repo);
         assert_eq!(workspace.active(), Some(no_repo.as_path()));
         // A chat with no repo is stored like any other, under no repo's key.
-        let stored = crate::thread_data::StoredThread { project_key: project_key(&no_repo), meta: meta("loose", 1) };
+        let stored = crate::thread_data::StoredThread { repo_key: repo_key(&no_repo), meta: meta("loose", 1) };
         workspace.set_all(vec![stored]);
         assert_eq!(workspace.threads(&no_repo).len(), 1);
         assert_eq!(workspace.threads(&a), []);
@@ -725,16 +724,16 @@ mod tests {
 
     #[test]
     fn lists_threads_most_recent_first() {
-        let project = PathBuf::from("/a");
-        let mut workspace = Workspace::new(vec![project.clone()], None);
-        let key = project_key(&project);
-        let stored = |meta| crate::thread_data::StoredThread { project_key: key.clone(), meta };
+        let repo = PathBuf::from("/a");
+        let mut workspace = Workspace::new(vec![repo.clone()], None);
+        let key = repo_key(&repo);
+        let stored = |meta| crate::thread_data::StoredThread { repo_key: key.clone(), meta };
         workspace.set_all(vec![stored(meta("old", 1)), stored(meta("new", 5))]);
-        workspace.save_thread(&project, meta("newest", 9));
-        workspace.save_thread(&project, ThreadMeta { title: "renamed".into(), ..meta("old", 10) });
-        let ids: Vec<_> = workspace.threads(&project).iter().map(|t| t.id.as_str()).collect();
+        workspace.save_thread(&repo, meta("newest", 9));
+        workspace.save_thread(&repo, ThreadMeta { title: "renamed".into(), ..meta("old", 10) });
+        let ids: Vec<_> = workspace.threads(&repo).iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids, ["old", "newest", "new"]);
-        assert_eq!(workspace.thread(&project, "old").unwrap().title, "renamed");
+        assert_eq!(workspace.thread(&repo, "old").unwrap().title, "renamed");
         assert_eq!(workspace.threads(Path::new("/b")), []);
     }
 

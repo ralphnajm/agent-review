@@ -1288,12 +1288,12 @@ impl Run<'_> {
         };
         let id = ReviewId(self.tasks.next_review);
         self.tasks.next_review += 1;
-        let project = new.repo.or_else(|| ticket.and_then(|ticket| self.tasks.get(ticket)?.repo.clone()));
+        let repo = new.repo.or_else(|| ticket.and_then(|ticket| self.tasks.get(ticket)?.repo.clone()));
         let review = CodeReview {
             remote: None,
             id,
             title,
-            repo: project,
+            repo,
             on,
             reviewers: vec![Reviewer::first(reviewer)],
             requester: thread,

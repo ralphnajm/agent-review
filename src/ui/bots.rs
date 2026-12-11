@@ -51,22 +51,22 @@ impl WorkspaceView {
         tasks
     }
 
-    /// The bot that thread `thread` of `project` works for.
-    pub(super) fn bot_starting(&self, project: &std::path::Path, thread: &str) -> Option<&Bot> {
-        let id = self.thread_bot_id(project, thread)?;
+    /// The bot that thread `thread` of `repo` works for.
+    pub(super) fn bot_starting(&self, repo: &std::path::Path, thread: &str) -> Option<&Bot> {
+        let id = self.thread_bot_id(repo, thread)?;
         self.bots.iter().find(|bot| bot.id == id)
     }
 
     /// The bot that owns the thread’s task, or its participant for other threads.
-    pub(super) fn thread_bot_id(&self, project: &std::path::Path, thread: &str) -> Option<&str> {
-        let thread_ref = ThreadRef { repo: project.into(), id: thread.into() };
+    pub(super) fn thread_bot_id(&self, repo: &std::path::Path, thread: &str) -> Option<&str> {
+        let thread_ref = ThreadRef { repo: repo.into(), id: thread.into() };
         if let Some(task) = self.tasks.tasks().executed_by(&thread_ref) {
             return match &task.assignee {
                 Assignee::Bot { id } => Some(id),
                 _ => None,
             };
         }
-        match self.workspace.thread(project, thread)?.participants.starter()? {
+        match self.workspace.thread(repo, thread)?.participants.starter()? {
             Participant::Bot(id) => Some(id),
             Participant::Operator => None,
         }
@@ -94,7 +94,7 @@ impl WorkspaceView {
     /// Opens the bot `id`: its thread, with the bot's role and memory.
     pub(super) fn open_bot(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.open_worker = None;
-        self.project_settings = None;
+        self.repo_settings = None;
         self.close_bot_settings(cx);
         self.restore_bot(id, window, cx);
         self.show_rail(Rail::Conversations, cx);
@@ -147,7 +147,7 @@ impl WorkspaceView {
         self.bot_settings = None;
         self.open_bot_id = None;
         self.open_worker = None;
-        self.project_settings = None;
+        self.repo_settings = None;
         self.show_rail(Rail::Conversations, cx);
         self.save_settings();
         cx.notify();
@@ -233,7 +233,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         self.close_bot_settings(cx);
-        self.project_settings = None;
+        self.repo_settings = None;
         self.restore_bot(bot, window, cx);
         self.restore_worker(thread, window, cx);
         // Its row shows, under the bot, whichever way it was opened.

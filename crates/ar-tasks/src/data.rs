@@ -10,7 +10,7 @@ use std::sync::{Mutex, PoisonError};
 use serde::{Deserialize, Serialize};
 
 use ar_data::{Action, Entity, Error, Reader, Refused as DataRefused, Tx};
-use ar_store::thread_data::{StoredThread, project_key};
+use ar_store::thread_data::{StoredThread, repo_key};
 
 use crate::documents::{self, DocVersion};
 use crate::history::Entry;
@@ -150,8 +150,8 @@ pub fn select(read: &Reader<'_>, filter: &Filter) -> Result<Vec<Task>, Error> {
         format!("?{}", values.len() + 1)
     };
     match &filter.repo {
-        Some(Some(project)) => {
-            let at = place(project.to_string_lossy().into_owned(), &mut values);
+        Some(Some(repo)) => {
+            let at = place(repo.to_string_lossy().into_owned(), &mut values);
             conditions.push(format!("json_extract(body, '$.repo') = {at}"));
         }
         Some(None) => conditions.push("json_extract(body, '$.repo') IS NULL".into()),
@@ -352,7 +352,7 @@ fn applied_as(
             .read()
             .get::<StoredThread>(&thread.id)
             .map_err(|err| Refused::Invalid(err.to_string()))?
-            .filter(|stored| stored.project_key == project_key(&thread.repo))
+            .filter(|stored| stored.repo_key == repo_key(&thread.repo))
             .map(|stored| stored.meta))
     });
     // Refused by the rules, it wrote nothing.

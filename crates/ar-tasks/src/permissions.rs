@@ -1,13 +1,13 @@
 //! Who may do what to which task.
 //!
-//! Every role sees and changes tasks and reviews in every project, including
+//! Every role sees and changes tasks and reviews in every repo, including
 //! moving, finishing and reopening tasks. Completing an agent's work for
 //! someone else puts the ticket in review, where it waits on its assignee.
 //!
-//! An agent's new tasks default to its project and its own task as parent.
+//! An agent's new tasks default to its repo and its own task as parent.
 //! A plain chat files work in the backlog. An agent's review is of its own
 //! ticket's work, or of its thread's when it has none, and defaults to its
-//! project. Whom a review waits on isn't the asker's to pick: it's whom the
+//! repo. Whom a review waits on isn't the asker's to pick: it's whom the
 //! work is for (`Run::first_reviewer` in [`crate::tasks`]), and anyone but its
 //! author can add reviewers. Any bot can answer any review.
 //! A conversation agent records answers the user gave it, with their words,
@@ -28,7 +28,7 @@ pub enum Role {
     Operator,
     /// The app itself, keeping tasks in step with their threads.
     App,
-    /// A bot. It belongs to no project and works in any.
+    /// A bot. It belongs to no repo and works in any.
     Bot { id: String },
     /// The agent working in `thread`.
     Agent { thread: ThreadRef },
@@ -55,7 +55,7 @@ impl Role {
     }
 }
 
-/// `op` as `role` may apply it (an agent's new task gets its project and
+/// `op` as `role` may apply it (an agent's new task gets its repo and
 /// parent filled in), or why it may not.
 pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
     if let Op::Delete { id, .. } | Op::Restore { id, .. } = op {
@@ -140,7 +140,7 @@ fn only_the_app() -> Refused {
     Refused::NotAllowed("Only Agent Hub pins what a review shows".into())
 }
 
-/// Fill in the project and parent an agent left out.
+/// Fill in the repo and parent an agent left out.
 fn agents_task(tasks: &Tasks, thread: &ThreadRef, mut new: NewTask) -> NewTask {
     new.repo.get_or_insert_with(|| thread.repo.clone());
     if new.parent.is_none() {
@@ -153,7 +153,7 @@ fn agents_task(tasks: &Tasks, thread: &ThreadRef, mut new: NewTask) -> NewTask {
     new
 }
 
-/// An agent's review: asked by its own thread, in its project unless it names another.
+/// An agent's review: asked by its own thread, in its repo unless it names another.
 fn agents_review(thread: &ThreadRef, mut new: NewReview) -> NewReview {
     new.repo.get_or_insert_with(|| thread.repo.clone());
     new.thread = Some(thread.clone());

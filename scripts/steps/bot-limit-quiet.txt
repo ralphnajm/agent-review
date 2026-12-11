@@ -14,8 +14,8 @@ click 835 444
 type hello watcher
 key Return
 item OK: hello watcher
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Index the docs\", \"purpose\": \"Work slowly.\", \"repo\": \"$PROJECT\", \"assignee\": \"claude\"}"
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Fix the build\", \"purpose\": \"Work slowly.\", \"repo\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Index the docs\", \"purpose\": \"Work slowly.\", \"repo\": \"$REPO\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Fix the build\", \"purpose\": \"Work slowly.\", \"repo\": \"$REPO\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_development"}'
 entity thread "title=Task AH-1: Index the docs" state=running

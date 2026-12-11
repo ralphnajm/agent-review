@@ -1,4 +1,4 @@
-//! Review state: approvals and notes per file. Persisted per project.
+//! Review state: approvals and notes per file. Persisted per repo.
 
 use std::collections::BTreeMap;
 

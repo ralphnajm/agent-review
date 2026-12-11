@@ -454,8 +454,8 @@ impl WorkspaceView {
         if title.is_empty() {
             return;
         }
-        let project = self.tasks.tasks().get(parent).and_then(|task| task.repo.clone());
-        let new = NewTask { title, repo: project, parent: Some(parent), ready: true, ..NewTask::default() };
+        let repo = self.tasks.tasks().get(parent).and_then(|task| task.repo.clone());
+        let new = NewTask { title, repo, parent: Some(parent), ready: true, ..NewTask::default() };
         if self.task_op(Op::Create(new), cx).is_some() {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
@@ -1369,7 +1369,7 @@ impl WorkspaceView {
             task.agent.is_none(),
             cx,
         );
-        let project = chip(
+        let repo = chip(
             self,
             Field::Repo,
             muted_icon(IconName::Folder),
@@ -1434,7 +1434,7 @@ impl WorkspaceView {
                     .child(assignee)
                     .child(agent)
                     .children(self.ran_line(task, cx))
-                    .child(project)
+                    .child(repo)
                     .child(in_project),
             )
             .child(v_flex().child(property_heading("Watching", cx)).children(watchers))
@@ -1500,13 +1500,13 @@ impl WorkspaceView {
     #[cfg(debug_assertions)]
     pub(super) fn test_task_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(scene) = std::env::var("AR_TEST_TASK_PAGE") else { return };
-        let project = self.workspace.active().map(std::path::Path::to_path_buf);
+        let repo = self.workspace.active().map(std::path::Path::to_path_buf);
         let agent = self.agents.first().map_or(ar_agents::AgentKind::Claude, |agent| agent.kind);
         let mut make = |this: &mut Self, title: &str, purpose: &str, assignee: Assignee, worker, parent| {
             let new = NewTask {
                 title: title.into(),
                 purpose: purpose.into(),
-                repo: project.clone(),
+                repo: repo.clone(),
                 assignee,
                 agent: worker,
                 parent,
@@ -1522,7 +1522,7 @@ impl WorkspaceView {
             self,
             "Export the board as CSV",
             "Teams paste the board into spreadsheets by hand. Add **Export** to the board's menu that writes \
-             the tasks shown, with their status, assignee and project, as CSV.\n\n- One row per task, \
+             the tasks shown, with their status, assignee and repo, as CSV.\n\n- One row per task, \
              subtasks after their parent\n- Dates in ISO 8601\n\nDone when the file opens in a spreadsheet \
              with the same tasks as the board.",
             Assignee::operator(),

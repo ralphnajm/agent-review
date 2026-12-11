@@ -85,6 +85,7 @@ pub(super) mod tests {
     fn threads_in_review_load_as_idle_once_and_keep_the_rest() {
         let hub = Hub::in_memory().unwrap();
         hub.apply(&Actor::App, &OldThreads).unwrap();
+        assert_eq!(super::super::run_one(&hub, super::super::repo_storage_names::SCRIPT), 3);
         assert_eq!(super::super::run_one(&hub, SCRIPT), 1);
         assert_eq!(super::super::run_one(&hub, SCRIPT), 0, "once");
         let threads = hub.read(ar_store::thread_data::all).unwrap();

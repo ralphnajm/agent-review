@@ -70,7 +70,7 @@ mod tests {
         let hub = Hub::in_memory().unwrap();
         for (id, pause) in [("old", json!({"since": 42})), ("idle", json!({"since": 43, "interrupted": false}))] {
             let row = OldThread(json!({
-                "id": id, "project_key": "/repo", "agent": "claude", "title": id,
+                "id": id, "repo_key": "/repo", "agent": "claude", "title": id,
                 "created": 1, "updated": 42, "state": "paused", "paused": pause,
             }));
             hub.apply(&Actor::App, &row).unwrap();

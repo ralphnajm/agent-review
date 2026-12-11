@@ -239,19 +239,19 @@ impl WorkspaceView {
             return;
         }
         if self.running_workers(&bot).is_empty()
-            && let Some(project) = self.workspace.active().map(std::path::Path::to_path_buf)
+            && let Some(repo) = self.workspace.active().map(std::path::Path::to_path_buf)
         {
             let role = Role::Bot { id: bot.id.clone() };
             let task = ar_tasks::NewTask {
                 title: "Refresh the install guide".into(),
-                repo: Some(project.clone()),
+                repo: Some(repo.clone()),
                 ready: true,
                 ..ar_tasks::NewTask::default()
             };
             if let Ok(applied) = self.apply_task(&role, ar_tasks::Op::Create(task), cx)
                 && let Some(id) = applied.created
             {
-                let thread = ThreadRef { repo: project, id: "screenshot-bot-worker".into() };
+                let thread = ThreadRef { repo, id: "screenshot-bot-worker".into() };
                 let _ = self.apply_task(&Role::Operator, ar_tasks::Op::Start { id, thread }, cx);
             }
         }

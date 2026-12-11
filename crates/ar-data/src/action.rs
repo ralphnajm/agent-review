@@ -143,27 +143,34 @@ impl Tx<'_> {
 
     /// Writes `entity`, replacing the one with its id.
     pub fn put<T: Entity>(&mut self, entity: &T) {
-        let id = entity.id();
+        self.put_entity(T::KIND, entity.id(), entity);
+    }
+
+    pub(crate) fn put_entity(&mut self, kind: &'static str, id: String, entity: &impl Serialize) {
         let written = serde_json::to_string(entity).map_err(|err| Error::Corrupt(err.to_string())).and_then(|body| {
             self.tx
                 .execute(
                     "INSERT INTO entities (kind, id, body, updated_at) VALUES (?1, ?2, ?3, ?4)
                      ON CONFLICT (kind, id) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at",
-                    params![T::KIND, id, body, self.now],
+                    params![kind, id, body, self.now],
                 )
                 .map_err(Error::from)
         });
         match written {
-            Ok(_) => self.changes.push(Change { kind: T::KIND, id, op: Op::Put }),
+            Ok(_) => self.changes.push(Change { kind, id, op: Op::Put }),
             Err(err) => self.fail(err),
         }
     }
 
     /// Removes the entity `id` of kind `T`, if there is one.
     pub fn delete<T: Entity>(&mut self, id: &str) {
-        match self.tx.execute("DELETE FROM entities WHERE kind = ?1 AND id = ?2", params![T::KIND, id]) {
+        self.delete_entity(T::KIND, id);
+    }
+
+    pub(crate) fn delete_entity(&mut self, kind: &'static str, id: &str) {
+        match self.tx.execute("DELETE FROM entities WHERE kind = ?1 AND id = ?2", params![kind, id]) {
             Ok(0) => {}
-            Ok(_) => self.changes.push(Change { kind: T::KIND, id: id.to_owned(), op: Op::Delete }),
+            Ok(_) => self.changes.push(Change { kind, id: id.to_owned(), op: Op::Delete }),
             Err(err) => self.fail(err.into()),
         }
     }
@@ -172,17 +179,21 @@ impl Tx<'_> {
     /// what's there. Subscribers hear one change of kind `T::KIND` for `owner`
     /// however many items the action writes.
     pub fn put_at<T: SeqItem>(&mut self, owner: &str, index: usize, item: &T) {
+        self.put_sequence_item(T::KIND, owner, index, item);
+    }
+
+    pub(crate) fn put_sequence_item(&mut self, kind: &'static str, owner: &str, index: usize, item: &impl Serialize) {
         let written = serde_json::to_string(item).map_err(|err| Error::Corrupt(err.to_string())).and_then(|body| {
             self.tx
                 .execute(
                     "INSERT INTO sequences (kind, owner, idx, body) VALUES (?1, ?2, ?3, ?4)
                      ON CONFLICT (kind, owner, idx) DO UPDATE SET body = excluded.body",
-                    params![T::KIND, owner, i64::try_from(index).unwrap_or(i64::MAX), body],
+                    params![kind, owner, i64::try_from(index).unwrap_or(i64::MAX), body],
                 )
                 .map_err(Error::from)
         });
         match written {
-            Ok(_) => self.sequence_changed(T::KIND, owner, Op::Put),
+            Ok(_) => self.sequence_changed(kind, owner, Op::Put),
             Err(err) => self.fail(err),
         }
     }

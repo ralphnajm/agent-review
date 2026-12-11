@@ -34,6 +34,8 @@ mod project_as_repo;
 mod project_history_as_repo;
 #[path = "2026_12_08_queued_usage_limit_notices.rs"]
 mod queued_usage_limit_notices;
+#[path = "2026_12_11_repo_storage_names.rs"]
+mod repo_storage_names;
 #[path = "2026_12_10_review_pins_and_claims_numbered.rs"]
 mod review_pins_and_claims_numbered;
 #[path = "2026_12_09_review_request_versions.rs"]
@@ -78,6 +80,7 @@ pub const SCRIPTS: &[Script] = &[
     // repo folder as `repo`. None of them writes a `project` back: the legacy review rows they
     // read (`legacy_reviews`) read either name.
     project_as_repo::SCRIPT,
+    repo_storage_names::SCRIPT,
     // Raw history rows only: what a ticket's repo changes were called when the repo was `project`.
     project_history_as_repo::SCRIPT,
     // Normalize old states before scripts that read typed threads, tasks and

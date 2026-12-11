@@ -1,13 +1,13 @@
 # Hover cards: a ticket, review, file and thread link in a chat, then the
 # ticket's relations on its page, each show their card after a short rest.
-# setup: printf 'fn main() { println!("changed"); }\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT" && printf 'fn extra() -> u32 {\n    let answer = 42; // not committed\n    answer\n}\n' > "$PROJECT/src/extra.rs" && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$PROJECT" 19e0000000c-1-0 "Show the links" "" idle "I made t1 and asked for Review r1 of src/extra.rs."
+# setup: printf 'fn main() { println!("changed"); }\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO" && printf 'fn extra() -> u32 {\n    let answer = 42; // not committed\n    answer\n}\n' > "$REPO/src/extra.rs" && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e0000000c-1-0 "Show the links" "" idle "I made t1 and asked for Review r1 of src/extra.rs."
 # env: AR_TEST_THREAD=19e0000000c-1-0
 item I made t1
 sh python3 scripts/mcp-call.py "Show the links" task_create '{"title":"Check the greeting"}'
 sh python3 scripts/mcp-call.py "Show the links" task_attach '{"id":"t1","executing":true}' in_development
 sh python3 scripts/mcp-call.py "Show the links" request_review '{"target":"main","title":"Check the greeting","summary":"Greets by name now.","items":[{"type":"diff","path":"src/main.rs","line":1},{"type":"file","path":"README.md"}]}' "on AH-1"
 sh python3 scripts/mcp-call.py "Show the links" task_update '{"id":"t1","purpose":"Links should show what they point at.\n\nA card opens after a short rest on a link.","priority":"high"}'
-sh python3 scripts/mcp-call.py "Show the links" task_create "{\"title\": \"Write the card tests\", \"parent\": \"AH-1\", \"repo\": \"$PROJECT\"}"
+sh python3 scripts/mcp-call.py "Show the links" task_create "{\"title\": \"Write the card tests\", \"parent\": \"AH-1\", \"repo\": \"$REPO\"}"
 sh python3 scripts/mcp-call.py "Show the links" task_update '{"id":"t2","add_blocked_by":["t1"]}'
 sh python3 scripts/mcp-call.py "Show the links" task_comment '{"id":"t2","text":"Starts once Review CR-1 is approved."}'
 wait 1500

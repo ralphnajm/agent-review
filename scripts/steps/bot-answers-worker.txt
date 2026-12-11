@@ -15,7 +15,7 @@ type hello watcher
 key Return
 item OK: hello watcher
 # The bot starts a task; its worker's question comes to the bot, which it wakes.
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Pick a colour\", \"purpose\": \"Ask a question.\", \"repo\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Pick a colour\", \"purpose\": \"Ask a question.\", \"repo\": \"$REPO\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 log Asked the bot what its thread asks
 sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' AND json_extract(body, '$.notices.urgent') IS NOT NULL => 1
@@ -37,7 +37,7 @@ shot waiting
 sh python3 scripts/mcp-call.py "hello watcher" thread_answer '{"thread": "nope", "request": "1bd08049-be87-4284-b584-b8c32526d752", "answers": [["Blue"]]}' 2>&1 | grep -q "no thread nope you can reach"
 sh python3 scripts/mcp-call.py "hello watcher" thread_permit '{"thread": "@Task AH-1: Pick a colour", "request": "1bd08049-be87-4284-b584-b8c32526d752", "decision": "allow"}' 2>&1 | grep -q "It asks for answers, not permission: decide it with thread_answer"
 sh python3 scripts/mcp-call.py "hello watcher" thread_answer '{"thread": "@Task AH-1: Pick a colour", "request": "1bd08049-be87-4284-b584-b8c32526d752", "answers": [["Green"]]}' 2>&1 | grep -q "pick from Red, Blue"
-# Another thread of the project, not the bot's: refused.
+# Another thread of the repo, not the bot's: refused.
 click Start a chat
 # A bot's thread has a message box too: wait for the chat to be what's shown.
 sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot'), 'none') => none
@@ -56,7 +56,7 @@ sh python3 scripts/mcp-call.py "hello watcher" thread_answer '{"thread": "@Task 
 within 28 item The agent on AH-1 (Pick a colour) stopped without completing it
 entity thread "title=hello watcher" state=idle
 # A question the bot can't decide: it asks the user in its own thread, which notifies.
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Escalate a colour\", \"purpose\": \"Ask a question.\", \"repo\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Escalate a colour\", \"purpose\": \"Ask a question.\", \"repo\": \"$REPO\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_development"}'
 within 28 log Desktop notification: hello watcher: The agent has a question
 click 25 65
@@ -74,7 +74,7 @@ sql SELECT json_extract(body, '$.asked.answers[0].typed') FROM sequences WHERE k
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-2: Escalate a colour') AND body LIKE '%"asking":%' => 0
 shot relayed
 # The user may answer in a worker's thread. The ticket stays with its bot.
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Another colour\", \"purpose\": \"Ask a question.\", \"repo\": \"$PROJECT\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Another colour\", \"purpose\": \"Ask a question.\", \"repo\": \"$REPO\", \"assignee\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t3", "status": "in_development"}'
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-3: Another colour') AND body LIKE '%"asking":%' => 1
 click Task AH-3: Another colour

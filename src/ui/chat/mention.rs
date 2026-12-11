@@ -1,5 +1,5 @@
 //! The pickers of the message box. Typing `@` offers what a message can refer
-//! to: the thread's files and folders, the project's other threads, and the
+//! to: the thread's files and folders, the repo's other threads, and the
 //! agent's subagents. Typing `/` at the start offers the agent's commands and
 //! skills. What is picked becomes a chip in the text, sent to the agent as
 //! `@relative/path`, `@agent-name` or `/command`.
@@ -161,7 +161,7 @@ pub(super) struct Sources {
     pub entries: Option<Arc<[Entry]>>,
     /// The files changed in the workspace.
     pub changed: Vec<String>,
-    /// The project's other threads, latest first.
+    /// The repo's other threads, latest first.
     pub threads: Vec<ThreadMeta>,
     pub subagents: Vec<Subagent>,
     pub commands: Vec<SlashCommand>,
@@ -238,7 +238,7 @@ pub(super) fn suggest(trigger: Trigger, query: &str, sources: &Sources) -> Vec<S
         }
         Trigger::Slash => {
             let mut commands: Vec<&SlashCommand> = sources.commands.iter().collect();
-            // The project's own first, the agent's last.
+            // The repo's own first, the agent's last.
             commands.sort_by_key(|command| source_order(command.source));
             let command = |command: &&SlashCommand| {
                 let kind = if command.skill { Kind::Skill } else { Kind::Command };
@@ -332,8 +332,8 @@ fn starters(entries: &[Entry], changed: &[String]) -> Vec<Suggestion> {
 
 impl ChatView {
     /// What the thread's agent offers: its session's, or before that, what
-    /// the agent offered in the project, or in another one (without that
-    /// project's own).
+    /// the agent offered in the repo, or in another one (without that
+    /// repo's own).
     fn capabilities(&self, cx: &App) -> Capabilities {
         if let Some(capabilities) = &self.transcript(cx).capabilities {
             return capabilities.clone();
@@ -388,11 +388,11 @@ impl ChatView {
         let Some(mention) = &mut self.mention else { return };
         mention.loading = trigger == Trigger::At && sources.entries.is_none();
         let query = mention.query.clone();
-        let (project, thread) = (self.cwd.clone(), self.id.clone());
+        let (repo, thread) = (self.cwd.clone(), self.id.clone());
         let hub = crate::data::database().clone();
         let work = cx.background_spawn(async move {
             if trigger == Trigger::At {
-                let mut threads = hub.read(|read| thread_data::threads_of(read, &project)).unwrap_or_default();
+                let mut threads = hub.read(|read| thread_data::threads_of(read, &repo)).unwrap_or_default();
                 threads.retain(|other| other.id != thread);
                 threads.sort_by_key(|other| std::cmp::Reverse(other.updated));
                 sources.threads = threads;

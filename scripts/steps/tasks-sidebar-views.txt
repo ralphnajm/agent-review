@@ -1,13 +1,13 @@
 # The Tasks sidebar leads with My tasks (the operator's open tickets) and To review
 # (what waits for their review), each with its count, then All tasks and Recently
 # deleted. The board opens on My tasks the first time, and on the view last picked after.
-# setup: printf 'fn main() {\n    println!("demo, changed");\n}\n' > "$PROJECT/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Change the greeting"
+# setup: printf 'fn main() {\n    println!("demo, changed");\n}\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO" "Change the greeting"
 click Message Claude Code
 type views fixture
 key Return
 item OK: views fixture
-sh python3 scripts/mcp-call.py "views fixture" task_create "{\"title\": \"Write the notes\", \"repo\": \"$PROJECT\", \"assignee\": \"operator\"}"
-sh python3 scripts/mcp-call.py "views fixture" task_create "{\"title\": \"Pick a logo\", \"repo\": \"$PROJECT\", \"assignee\": \"operator\"}"
+sh python3 scripts/mcp-call.py "views fixture" task_create "{\"title\": \"Write the notes\", \"repo\": \"$REPO\", \"assignee\": \"operator\"}"
+sh python3 scripts/mcp-call.py "views fixture" task_create "{\"title\": \"Pick a logo\", \"repo\": \"$REPO\", \"assignee\": \"operator\"}"
 sh python3 scripts/mcp-call.py "views fixture" task_update '{"id": "t2", "status": "done"}'
 sh python3 scripts/mcp-call.py "views fixture" task_create '{"title": "Check the greeting"}'
 sh python3 scripts/mcp-call.py "views fixture" task_attach '{"id": "t3", "executing": true}' in_development

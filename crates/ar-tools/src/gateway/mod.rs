@@ -551,7 +551,7 @@ mod tests {
                 server: "issues".into(),
                 instructions: None,
                 tools: vec![
-                    tool("create_issue", "Opens an issue in a project."),
+                    tool("create_issue", "Opens an issue in a repo."),
                     tool("search_issues", "Finds issues by text, label or assignee."),
                 ],
             },

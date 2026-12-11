@@ -1,12 +1,12 @@
 # Make a bot from the + on the Bots heading, then rename it in its settings; it's saved in
-# the data (its bot entity). A bot isn't tied to projects: neither has a project picker.
+# the data (its bot entity). A bot isn't tied to repos: neither has a repo picker.
 # setup: sed -i 's/"setup_done": true,/"setup_done": true, "bots": {"agent": "claude", "model": "legacy-model", "max_workers": 1},/' "$XDG/config/agent-hub/settings.json"
 # The + on the Bots heading makes a bot.
 click Add a bot
 text Name
 shot new-bot-form
 notext Works in
-notext All projects
+notext All repos
 type Helper
 click 572 385
 sql SELECT count(*) > 0 FROM entities WHERE kind = 'bot' AND body LIKE '%"name":"Helper"%' => 1
@@ -25,6 +25,6 @@ type Reviewer Bot
 key Return
 sql SELECT count(*) > 0 FROM entities WHERE kind = 'bot' AND body LIKE '%"name":"Reviewer Bot"%' => 1
 notext Works in
-notext All projects
+notext All repos
 sql SELECT count(*) FROM entities WHERE kind = 'bot' AND json_type(body, '$.access') IS NOT NULL => 0
 shot saved

@@ -1,8 +1,8 @@
 # A folder picked from a chat can be initialized. Cancel preserves the draft
 # and leaves the folder off the repo list. Confirm opens the repo with the draft.
-# setup: mkdir -p "$PROJECT/../plain" && printf 'Keep this file\n' > "$PROJECT/../plain/notes.txt"
-# env: AR_TEST_ADD_REPO=$PROJECT/../plain
-# env: GIT_CEILING_DIRECTORIES=$PROJECT/..
+# setup: mkdir -p "$REPO/../plain" && printf 'Keep this file\n' > "$REPO/../plain/notes.txt"
+# env: AR_TEST_ADD_REPO=$REPO/../plain
+# env: GIT_CEILING_DIRECTORIES=$REPO/..
 text Choose workspace: demo · main
 click 835 444
 type draft for plain
@@ -16,7 +16,7 @@ key Escape
 notext Initialize Git repo?
 text Choose workspace: demo · main
 sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'repos' AND body LIKE '%/plain"%' => 0
-nofile $PROJECT/../plain/.git/HEAD
+nofile $REPO/../plain/.git/HEAD
 shot cancelled
 click 563 484
 text Add repo…
@@ -25,8 +25,8 @@ key Down Return
 text Initialize Git repo?
 text Initialize
 key Tab Return
-file $PROJECT/../plain/.git/HEAD ref: refs/heads/main
-file $PROJECT/../plain/notes.txt Keep this file
+file $REPO/../plain/.git/HEAD ref: refs/heads/main
+file $REPO/../plain/notes.txt Keep this file
 text Choose workspace: plain · main
 sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'repos' AND body LIKE '%/plain"%' => 1
 shot initialized

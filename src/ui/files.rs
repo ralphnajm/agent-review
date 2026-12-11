@@ -448,8 +448,8 @@ impl gpui::EventEmitter<FileEvent> for FilesPanel {}
 /// A thread's file viewer, or a repo's in Repos.
 pub struct FilesPanel {
     folder: Entity<Folder>,
-    /// The project the thread belongs to, which commit authors are looked up in.
-    project: PathBuf,
+    /// The repo the thread belongs to, which commit authors are looked up in.
+    repo: PathBuf,
     tab: Tab,
     expanded: BTreeSet<String>,
     open: Option<OpenFile>,
@@ -473,11 +473,11 @@ pub struct FilesPanel {
 }
 
 impl FilesPanel {
-    pub fn new(folder: Entity<Folder>, project: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn new(folder: Entity<Folder>, repo: PathBuf, cx: &mut Context<Self>) -> Self {
         let subscriptions = Self::follow(&folder, cx);
         let mut this = Self {
             folder,
-            project,
+            repo,
             tab: Tab::Changes,
             expanded: BTreeSet::new(),
             open: None,
@@ -746,7 +746,7 @@ impl FilesPanel {
             })
             .collect();
         let ask = ar_profiles::data::Ask::Authors { authors };
-        let action = ar_profiles::data::ProfileAction::Ask { project: self.project.clone(), ask };
+        let action = ar_profiles::data::ProfileAction::Ask { repo: self.repo.clone(), ask };
         crate::data::apply(Actor::App, action, cx);
     }
 

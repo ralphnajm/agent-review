@@ -1,7 +1,7 @@
-//! A project's settings: its agent setup as the agent's files say:
+//! A repo's settings: its agent setup as the agent's files say:
 //! commands and skills, subagents, hooks, permission rules, environment and
 //! model. The agent's connector reads the setup from the agent's own files
-//! ([`ar_agents::Adapter::project_config`]) into the data layer
+//! ([`ar_agents::Adapter::repo_config`]) into the data layer
 //! (`ar_data::catalog`), which this follows.
 
 use std::path::{Path, PathBuf};
@@ -17,29 +17,29 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use crate::data::{self, Live};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_agents::config::{Decision, ProjectConfig, Scope};
+use ar_agents::config::{Decision, RepoConfig, Scope};
 use ar_agents::{AgentKind, DetectedAgent, Source};
 use ar_data::Actor;
 use ar_data::Entity as _;
-use ar_data::catalog::{Asked, CatalogAction, ProjectSetup, project_id};
+use ar_data::catalog::{Asked, CatalogAction, RepoSetup, repo_id};
 
 /// The widest the settings read.
 const COLUMN: f32 = 760.;
 
-pub struct ProjectSettingsView {
-    project: PathBuf,
+pub struct RepoSettingsView {
+    repo: PathBuf,
     agent: DetectedAgent,
     /// The setup, once read.
-    config: Option<ProjectConfig>,
+    config: Option<RepoConfig>,
     /// The setup in the data layer, followed once asked for.
-    setup: Option<Entity<Live<Option<ProjectSetup>>>>,
+    setup: Option<Entity<Live<Option<RepoSetup>>>>,
     /// Drawn inside another page, which scrolls it.
     embedded: bool,
 }
 
-impl ProjectSettingsView {
-    pub fn new(project: PathBuf, agent: DetectedAgent, cx: &mut Context<Self>) -> Self {
-        let mut this = Self { project, agent, config: None, setup: None, embedded: false };
+impl RepoSettingsView {
+    pub fn new(repo: PathBuf, agent: DetectedAgent, cx: &mut Context<Self>) -> Self {
+        let mut this = Self { repo, agent, config: None, setup: None, embedded: false };
         this.reload(cx);
         this
     }
@@ -49,8 +49,8 @@ impl ProjectSettingsView {
         self.embedded = true;
     }
 
-    pub fn project(&self) -> &Path {
-        &self.project
+    pub fn repo(&self) -> &Path {
+        &self.repo
     }
 
     pub fn agent_kind(&self) -> AgentKind {
@@ -59,11 +59,11 @@ impl ProjectSettingsView {
 
     /// Has the agent's connector read the setup again, in the background.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        let (project, agent) = (self.project.clone(), self.agent.kind);
-        data::apply(Actor::App, CatalogAction::Ask { agent, project: project.clone(), asked: Asked::Setup }, cx);
+        let (repo, agent) = (self.repo.clone(), self.agent.kind);
+        data::apply(Actor::App, CatalogAction::Ask { agent, repo: repo.clone(), asked: Asked::Setup }, cx);
         if self.setup.is_none() {
-            let id = project_id(agent, &project);
-            let setup = Live::new(&[ProjectSetup::KIND], move |read| read.get::<ProjectSetup>(&id), cx);
+            let id = repo_id(agent, &repo);
+            let setup = Live::new(&[RepoSetup::KIND], move |read| read.get::<RepoSetup>(&id), cx);
             cx.observe(&setup, |this: &mut Self, setup, cx| {
                 this.config = setup.read(cx).get().as_ref().map(|setup| setup.config.clone());
                 cx.notify();
@@ -76,7 +76,7 @@ impl ProjectSettingsView {
 
     /// The view's part of the window's top bar.
     pub fn render_header(&self, cx: &App) -> AnyElement {
-        let name = self.project.file_name().map_or_default(|name| name.to_string_lossy().into_owned());
+        let name = self.repo.file_name().map_or_default(|name| name.to_string_lossy().into_owned());
         h_flex()
             .flex_1()
             .min_w_0()
@@ -91,7 +91,7 @@ impl ProjectSettingsView {
     }
 }
 
-impl Render for ProjectSettingsView {
+impl Render for RepoSettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(config) = self.config.clone() else {
             return div().size_full().bg(cx.theme().background).into_any_element();
@@ -173,7 +173,7 @@ impl Render for ProjectSettingsView {
             return sections.into_any_element();
         }
         div()
-            .id("project-settings")
+            .id("repo-settings")
             .size_full()
             .bg(theme.background)
             .overflow_y_scrollbar()

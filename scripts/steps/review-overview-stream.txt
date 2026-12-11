@@ -5,7 +5,7 @@
 # own, a thread on a line as a compact card that opens in place, and the
 # approval.
 # setup: for bot in watcher:Watcher:19d0000000a-1-0; do id=${bot%%:*}; rest=${bot#*:}; name=${rest%%:*}; thread=${rest#*:}; mkdir -p "$XDG/data/agent-hub/bots/$id/memory" && printf '{"version":3,"id":"%s","name":"%s","agent":"claude","access":"all","thread":"%s","created":0}' "$id" "$name" "$thread" > "$XDG/data/agent-hub/bots/$id/bot.json" && printf 'Review.' > "$XDG/data/agent-hub/bots/$id/instructions.md"; done
-# setup: printf '\nMore about the demo.\n' >> "$PROJECT/README.md" && "$ROOT/scripts/commit-work.sh" "$PROJECT" "Say more about the demo"
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more about the demo"
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/watcher" 19d0000000a-1-0 "Watcher chat"
 click 835 444
 type review the demo
@@ -28,8 +28,8 @@ within 35 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' 
 # times are in seconds and the stream orders by them: the second commit must
 # come a second after the bot's comment, which nothing shows.
 wait 1100
-sh printf 'Even more.\n' >> "$PROJECT/README.md"
-sh scripts/commit-work.sh "$PROJECT" "Say even more"
+sh printf 'Even more.\n' >> "$REPO/README.md"
+sh scripts/commit-work.sh "$REPO" "Say even more"
 sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Added a line."}' "Review CR-1 on AH-1 is updated"
 sql SELECT json_extract(body, '$.request.timeline[3].text') FROM entities WHERE kind = 'review' AND id = 'r1' => Added a line.
 # Then it starts a thread on a line.
