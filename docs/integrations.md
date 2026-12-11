@@ -701,32 +701,21 @@ disabled controls say why on hover.
 - **An item waiting to be sent** looks like any other. Only an item being created shows a loading
   mark, where its key will be.
 
-## 9. Open questions for Ralph
+## 9. Decisions (Ralph, Dec 11)
 
-1. **How much does the first Linear import bring in?** "All tickets" of a long-lived workspace is
-   tens of thousands of closed issues nobody opens. *Recommendation:* every open issue of the
-   chosen teams, plus those closed in the last 90 days; an older one is fetched when something
-   refers to it (a link, a parent, a pull request's key). Everything changed after connecting
+1. **First Linear import:** every open issue of the chosen teams, plus those closed in the last 90
+   days; an older one is fetched when something refers to it. Everything changed after connecting
    syncs regardless.
-2. **Do agents' and bots' words go out under your account?** With a personal key or token,
-   whatever we send is posted as you. *Recommendation:* on Linear, only your own comments are
-   sent; agents' and bots' comments on a Linear ticket stay local. On GitHub, agents' replies in
-   review threads are sent (the pull request's author has to see them), starting with the agent's
-   name. A verdict (approve, request changes) is sent only when you gave it; a bot's approval of a
-   hosted pull request stays local.
-3. **Blocked and In review on a Linear ticket.** Linear teams have no Blocked, and often no review
-   state. *Recommendation:* they're local statuses there: the ticket shows Blocked or In review
-   here and stays where it was in Linear, unless the team's map names a state for it.
-4. **A ticket in a project of another host.** *Recommendation:* allow it, kept locally and not
-   sent (a local ticket in a Linear project isn't visible in Linear), rather than refuse it.
-5. **Fetching and pushing.** Today the app never fetches, pushes or moves a branch. Showing a pull
-   request's diff needs its commits: *recommendation,* fetch them into the app's own refs only
-   (`refs/agent-hub/reviews/…`), never touching your branches. Publish as pull request has to push
-   the head branch: *recommendation,* the app pushes that one branch on that click, and nothing
-   else ever.
-6. **Merging a pull request.** Local reviews are squash-merged by the agent into the local base.
-   *Recommendation:* a hosted one is merged by GitHub (squash where the repo allows), and your
-   local base moves when you pull, as with any teammate's merge.
+2. **Agents' and bots' words:** everything an agent or bot writes on a hosted item (comments,
+   thread replies, verdicts) is sent, posted under the connected account **without a prefix**,
+   on Linear and GitHub alike.
+3. **Blocked and In review on a Linear ticket:** local statuses there, unless the team's map names
+   a state for them.
+4. **A ticket in a project of another host:** allowed, kept locally and not sent.
+5. **Fetching and pushing:** fetch pull request commits into the app's own refs only
+   (`refs/agent-hub/reviews/…`); push one head branch only on Publish as pull request.
+6. **Merging a pull request:** through GitHub (squash where the repo allows); the local base moves
+   when you pull.
 
 ## 10. Build tickets
 
