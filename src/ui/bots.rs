@@ -280,16 +280,6 @@ impl WorkspaceView {
                         .child(SharedString::from(bot.purpose.clone())),
                 )
             })
-            .child(div().flex_1())
-            .when_some(bot, |this, bot| {
-                this.child(
-                    h_flex()
-                        .gap_1p5()
-                        .text_color(theme.muted_foreground)
-                        .child(agent_icon(bot.agent).size(IconSize::Md.px()))
-                        .child(bot.agent.name()),
-                )
-            })
             .into_any_element()
     }
 
