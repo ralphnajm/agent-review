@@ -895,6 +895,44 @@ A bot can call the app from its own shell and scripts, with no turn and no tool 
   and `AGENT_HUB_BOT` (`StartOptions::env`, set in `ThreadRunner::start_session` when the thread
   is the bot's). Worker threads, chats and the user's terminals never do.
 
+#### Automations that run scripts
+
+`Action::RunScript { script, args, timeout_minutes }` (`ar_store::automations`) runs a file of the
+bot's `scripts/` for any trigger (design: DOC-64 §2–4). Nothing runs on render or on the UI thread.
+
+- **Path.** `script` is relative to `<bot home>/scripts/`: `script_path` refuses an empty, absolute
+  or `..` path, and `check_action` a timeout outside 1–60 minutes (default 10), both on save (the
+  action refuses them too, not only the tools). Just before it starts, the connector
+  (`resolve_script`) canonicalises the file and refuses one that isn't an executable file really
+  inside `scripts/`: a symlink that leads out of it is no way out.
+- **A run is a process.** `AutomationAction::RunScript` (app only), in one transaction, counts the
+  run, starts a `Process` of the bot's thread (`processes::start_in`, the body of `Start`) and
+  appends a running `Run` that names it. The process's `script` field (`ScriptRun`) is what ties
+  the two. It's named `scripts/<name>`, so the side panel and `process_list` show it like any
+  process, with its log and Stop; Restart is another run of the automation. The command is the
+  quoted path and args (`quote`), run by `sh -c` in the bot's home: `ar-pty` takes a command string,
+  and the shebang decides the interpreter.
+- **Environment.** The stored process has only `AGENT_HUB_RUN=scripts/<name>` (which `notify` marks
+  its notices with). The processes connector adds the key, socket, bot and `PATH` with the shim
+  (`bot_keys::script_env`) as it spawns, so a key is never stored. A bot with no key fails the start.
+- **Timeout.** After a successful spawn the connector watches the run on a thread of its own and says
+  `ProcessAction::TimedOut` once it's over its time and still the same run that runs (a run that
+  ended early or was restarted since is left alone); the action stops it as `Stopped::TimedOut`.
+- **Outcome.** `Exited` carries the last lines of the log (read on the process's thread, so no
+  file is read in an action). In the same transaction as the process's end (or a failed start, a
+  stop, the app quitting) `script_ended` closes the `Run` with `Exit 0`, `Failed: exit N`,
+  `Failed: ended by <signal>`, `Failed: timed out after Nm`, `Failed: couldn't start: …`, or
+  `Stopped` / `Stopped when Agent Hub quit`, and keeps its last lines. `recent_runs` therefore shows
+  them in the Upcoming popover.
+- **Failure notice.** A failure (not a stop) also writes the notice, `scripts/<name> failed: <last
+  lines>`, on the run. The app tells each pending notice (`pending_notices`) to the bot as one notice
+  and then applies `Noticed`, which clears it: from the runs observer and once at start, so it comes
+  once, and one that was due as the app quit still comes at the next start. A success says nothing
+  unless the script calls `agent-hub notify`.
+- **Stored shape.** Only additions with defaults (`Run`'s `process`, `running`, `output`, `notice`;
+  `Process.script`; the new action and `Stopped::TimedOut`), so no migration; stored rows read
+  as before.
+
 ### Plans
 
 A ticket has at most one Plan: a Markdown document with versions, kept in `hub.db` as a

@@ -149,6 +149,18 @@ impl WorkspaceView {
                         .child(SharedString::from(automation.name.clone())),
                 ),
             )
+            .when_some(automation.action.script_label(), |this, label| {
+                this.child(
+                    div()
+                        .id(("upcoming-runs", index))
+                        .role(gpui::Role::Label)
+                        .aria_value(format!("Runs {label}"))
+                        .truncate()
+                        .text(Text::Xs, cx)
+                        .text_color(theme.muted_foreground)
+                        .child(SharedString::from(format!("Runs {label}"))),
+                )
+            })
             .child(
                 div()
                     .id(("upcoming-when", index))
@@ -235,6 +247,12 @@ impl WorkspaceView {
             Action::Message { text } => ("Sends the bot:", text.clone(), None),
             Action::CreateTask { title, purpose, .. } => {
                 ("Makes a task:", title.clone(), Some(purpose.clone()).filter(|purpose| !purpose.is_empty()))
+            }
+            Action::RunScript { args, timeout_minutes, .. } => {
+                let label = automation.action.script_label().unwrap_or_default();
+                let command = std::iter::once(label).chain(args.iter().cloned()).collect::<Vec<_>>().join(" ");
+                let limit = timeout_minutes.unwrap_or(ar_store::automations::DEFAULT_TIMEOUT);
+                ("Runs the script:", command, Some(format!("Stopped and failed after {limit}m")))
             }
         };
         let schedule = match &automation.trigger {
@@ -391,13 +409,34 @@ impl WorkspaceView {
 fn render_run(index: usize, run: &Run, now: i64, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let when = ago(now, run.at);
-    h_flex()
+    let failed = run.outcome.starts_with("Failed");
+    let outcome = div()
+        .flex_1()
+        .min_w_0()
+        .text_color(if failed { theme.danger } else { theme.foreground })
+        .child(SharedString::from(run.outcome.clone()));
+    // What a script wrote last, under how it went.
+    let output = run.output.iter().enumerate().map(|(line, text)| {
+        div()
+            .id(("upcoming-detail-output", index * 100 + line))
+            .role(gpui::Role::Label)
+            .aria_value(text.clone())
+            .text(Text::Xs, cx)
+            .text_color(theme.muted_foreground)
+            .truncate()
+            .child(SharedString::from(text.clone()))
+    });
+    v_flex()
         .id(("upcoming-detail-run", index))
         .role(gpui::Role::Label)
         .aria_value(format!("{when}: {}", run.outcome))
-        .gap_2()
-        .child(div().w(px(64.)).flex_none().text_color(theme.muted_foreground).child(SharedString::from(when)))
-        .child(div().flex_1().min_w_0().text_color(theme.foreground).child(SharedString::from(run.outcome.clone())))
+        .child(
+            h_flex()
+                .gap_2()
+                .child(div().w(px(64.)).flex_none().text_color(theme.muted_foreground).child(SharedString::from(when)))
+                .child(outcome),
+        )
+        .when(!run.output.is_empty(), |this| this.child(v_flex().pl(px(72.)).children(output)))
         .into_any_element()
 }
 

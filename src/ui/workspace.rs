@@ -367,7 +367,12 @@ impl WorkspaceView {
             |read| ar_store::automations::recent_runs(read, crate::ui::upcoming::RECENT_RUNS),
             cx,
         );
-        cx.observe(&automation_runs, |_: &mut Self, _, cx| cx.notify()).detach();
+        cx.observe(&automation_runs, |this: &mut Self, _, cx| {
+            // A script that failed since is told to its bot, once.
+            this.tell_script_failures(cx);
+            cx.notify();
+        })
+        .detach();
         cx.observe(&threads, |this: &mut Self, threads, cx| {
             let (seq, threads) = threads.read(cx).get().clone();
             // A read from before a change made here doesn't take its place.
@@ -605,6 +610,7 @@ impl WorkspaceView {
             this.focus_review_history(window, cx);
         }
         this.resume_waiting(cx);
+        this.tell_script_failures(cx);
         this.resume_interrupted(cx);
         this.receive_review_feedback(&review_feedback.read(cx).get().clone(), cx);
         // Bots' automations run while the app is open.

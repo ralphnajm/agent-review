@@ -13,7 +13,10 @@ use serde_json::Value;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use ar_agents::delivery::Origin;
-use ar_store::automations::{Action, AppEvent, Automation, AutomationStore, Trigger, describe_trigger, parse_trigger};
+use ar_store::automations::{
+    Action, AppEvent, Automation, AutomationAction, AutomationStore, Trigger, check_action, describe_trigger,
+    parse_trigger, script_path,
+};
 use ar_store::bots::Bot;
 use ar_tasks::history::Change;
 use ar_tasks::{Actor, Applied, NewTask, Op, Role, ThreadRef};
@@ -143,6 +146,10 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let (zone, at) = (TimeZone::system(), now());
+        if matches!(automation.action, Action::RunScript { .. }) {
+            self.run_script(bot, automation, at, cx);
+            return;
+        }
         let mut outcome = match &automation.action {
             Action::Message { text } => {
                 let runner = self.bot_runner(bot, cx);
@@ -171,6 +178,7 @@ impl WorkspaceView {
                     Err(err) => format!("Couldn't make the task: {err}"),
                 }
             }
+            Action::RunScript { .. } => unreachable!("a script's run is started by run_script"),
         };
         if late.is_some() {
             outcome.push_str(", late");
@@ -180,6 +188,56 @@ impl WorkspaceView {
         }
         tracing::info!(bot = %bot.id, automation = %automation.id, %outcome, "Automation ran");
         cx.notify();
+    }
+
+    /// Starts the script of `automation` as a process of `bot`. The data layer counts the run and
+    /// queues the start; the processes connector starts it (off this thread) and its end records how
+    /// it went as the run, and for a failure tells the bot (`tell_script_failures`).
+    fn run_script(&mut self, bot: &Bot, automation: &Automation, at: i64, cx: &mut Context<Self>) {
+        let action = AutomationAction::RunScript {
+            bot: bot.id.clone(),
+            id: automation.id.clone(),
+            at,
+            thread: bot.thread.clone(),
+            home: self.bot_store.home(&bot.id),
+        };
+        match crate::data::database().apply(&ar_data::Actor::App, &action) {
+            Ok(_) => tracing::info!(bot = %bot.id, automation = %automation.id, "Automation started a script"),
+            Err(err) => {
+                tracing::error!(bot = %bot.id, automation = %automation.id, "Could not start a script: {err}");
+                let outcome = format!("Couldn't start: {err}");
+                if let Err(err) = self.automations_of(bot).record_run(&automation.id, at, &outcome) {
+                    tracing::error!("Could not note the run of {}: {err}", automation.id);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Tells each bot of the scripts that failed (a non-zero exit, a timeout, a start that failed),
+    /// once: the notice is noted as told in the data, so none comes twice, nor is lost to a restart.
+    pub(super) fn tell_script_failures(&mut self, cx: &mut Context<Self>) {
+        let hub = crate::data::database();
+        let pending = hub.read(ar_store::automations::pending_notices).unwrap_or_default();
+        for (bot, process, text) in pending {
+            let Some(found) = self.bots.iter().find(|found| found.id == bot).cloned() else { continue };
+            let label = text.split(" failed").next().unwrap_or_default().to_owned();
+            let notice = ar_agents::delivery::BotNotice {
+                group: format!("script: {label}"),
+                origin: Origin::App,
+                card: ar_agents::delivery::MessageCard {
+                    title: format!("{label} failed"),
+                    text: text.clone(),
+                    source: None,
+                },
+                kind: ar_agents::delivery::NoticeKind::Message(text),
+            };
+            self.queue_bot_notice(&bot, notice, cx);
+            let told = AutomationAction::Noticed { bot: found.id, process };
+            if let Err(err) = hub.apply(&ar_data::Actor::App, &told) {
+                tracing::error!("Could not note a script's failure as told: {err}");
+            }
+        }
     }
 
     /// Carries out the automation tool `tool` for `bot`; what the tool answers.
@@ -206,6 +264,29 @@ impl WorkspaceView {
                 let repo = Some(field("repo")).filter(|repo| !repo.is_empty()).map(PathBuf::from);
                 return Ok(Some(Action::CreateTask { title, purpose: field("purpose"), repo }));
             }
+            if let Some(script) = arguments.get("script").filter(|script| script.is_object()) {
+                let path = script.get("path").and_then(Value::as_str).unwrap_or_default();
+                let args = match script.get("args") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(Value::Array(args)) => args
+                        .iter()
+                        .map(|arg| arg.as_str().map(str::to_owned).ok_or("A script's args are strings"))
+                        .collect::<Result<_, _>>()?,
+                    Some(_) => return Err("A script's args are a list of strings".into()),
+                };
+                let timeout_minutes = match script.get("timeout_minutes") {
+                    None | Some(Value::Null) => None,
+                    Some(minutes) => Some(
+                        minutes
+                            .as_u64()
+                            .and_then(|minutes| u32::try_from(minutes).ok())
+                            .ok_or("A script's timeout_minutes is a whole number of minutes")?,
+                    ),
+                };
+                let action = Action::RunScript { script: script_path(path)?, args, timeout_minutes };
+                check_action(&action)?;
+                return Ok(Some(action));
+            }
             Ok(text("message").map(|text| Action::Message { text: text.to_owned() }).or_else(|| current.cloned()))
         };
         let max_runs = arguments.get("max_runs").and_then(Value::as_u64).and_then(|runs| u32::try_from(runs).ok());
@@ -213,7 +294,7 @@ impl WorkspaceView {
             "automation_create" => {
                 let name = text("name").ok_or("Give it a name")?;
                 let trigger = parse_trigger(text("trigger").ok_or("Say when it runs")?, &zone)?;
-                let action = action(None)?.ok_or("Say what it does: a message, or a task")?;
+                let action = action(None)?.ok_or("Say what it does: a message, a task or a script")?;
                 let made = store.add(name, trigger, action, max_runs, now()).map_err(failed)?;
                 cx.notify();
                 Ok(format!("Made {}", line(&made, &zone)))
@@ -281,6 +362,10 @@ fn line(automation: &Automation, zone: &TimeZone) -> String {
     let what = match &automation.action {
         Action::Message { text } => format!("message: {text}"),
         Action::CreateTask { title, .. } => format!("task: {title}"),
+        Action::RunScript { args, .. } => {
+            let label = automation.action.script_label().unwrap_or_default();
+            format!("script: {}", std::iter::once(label).chain(args.iter().cloned()).collect::<Vec<_>>().join(" "))
+        }
     };
     format!(
         "{} {}: {}, {}{}, ran {}{}{}",

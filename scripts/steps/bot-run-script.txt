@@ -1,0 +1,53 @@
+# A bot's automation can run a script from its home: Upcoming says "Runs scripts/<name>", Run now starts it
+# as a process of the bot (shown in its side panel with its log), and its outcome is the automation's run in
+# the popover. A script that calls `agent-hub notify` lands a notice in the bot's thread; one that exits with
+# a failure gives the bot one failure notice with its last lines.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" "$XDG/data/agent-hub/bots/watcher/scripts" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: printf '#!/bin/sh\necho checking "$1"\nagent-hub notify "codex is back"\n' > "$XDG/data/agent-hub/bots/watcher/scripts/ok.sh" && printf '#!/bin/sh\necho "disk is full"\nexit 3\n' > "$XDG/data/agent-hub/bots/watcher/scripts/bad.sh" && chmod +x "$XDG/data/agent-hub/bots/watcher/scripts/ok.sh" "$XDG/data/agent-hub/bots/watcher/scripts/bad.sh"
+# setup: now=$(date +%s); now=$((now - now % 60)); printf '{"version":1,"next":2,"items":[{"id":"a1","name":"Codex check","trigger":{"type":"every","minutes":1440},"action":{"type":"run_script","script":"ok.sh","args":["two words"]},"created":%s},{"id":"a2","name":"Disk check","trigger":{"type":"every","minutes":1440},"action":{"type":"run_script","script":"scripts/bad.sh","timeout_minutes":5},"created":%s}]}' $((now - 600)) $((now - 600)) > "$XDG/data/agent-hub/bots/watcher/automations.json"
+click 25 65
+text Start a chat
+click Watcher
+# The session runs, so the bot hears notices.
+text Message Claude Code
+click 835 444
+type hello watcher
+key Return
+item OK: hello watcher
+sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0' => idle
+text Upcoming
+text Runs scripts/ok.sh
+text Runs scripts/bad.sh
+shot rows
+# Run now starts the script as a process of the bot, named after it, run in the bot's home.
+rclick Codex check
+click Run now
+within 20 entity process name=scripts/ok.sh thread=19d0000000a-1-0 status=exited exit_code=0 by=bot:watcher
+text Processes (1)
+text scripts/ok.sh
+entity automation name="Codex check" runs=1
+sql SELECT json_extract(body, '$.outcome') FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' AND json_extract(body, '$.automation') = 'a1' => Exit 0
+# It printed its argument whole (and what notify answers), and told the bot, marked with the script's name; a success says nothing else.
+sql SELECT json_extract(body, '$.output') FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' AND json_extract(body, '$.automation') = 'a1' => ["checking two words","Noted: your bot hears it with its next notices."]
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'app' AND json_extract(body, '$.text') LIKE '%From scripts/ok.sh%codex is back%' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%scripts/ok.sh failed%' => 0
+# The popover's recent runs show how it went and what it wrote.
+click Codex check
+text Runs the script:
+text scripts/ok.sh two words
+textmatch .+: Exit 0
+text checking two words
+shot popover-ok
+key Escape
+# A script that fails: its run says so, with the last lines, and the bot gets one notice.
+rclick Disk check
+click Run now
+within 20 entity process name=scripts/bad.sh status=exited exit_code=3
+sql SELECT json_extract(body, '$.outcome') FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' AND json_extract(body, '$.automation') = 'a2' => Failed: exit 3
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.text') LIKE '%scripts/bad.sh failed: disk is full%' => 1
+click Disk check
+textmatch .+: Failed: exit 3
+text disk is full
+text Stopped and failed after 5m
+shot popover-failed
+key Escape

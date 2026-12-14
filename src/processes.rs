@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, SyncError};
 use ar_data::{Action, Actor, Effect, Hub};
+use ar_store::automations;
 use ar_store::processes::{self, CONNECTOR, GRACE, Process, ProcessAction, Status};
 
 use crate::clock::now;
@@ -30,21 +31,42 @@ impl ProcessConnector {
     }
 
     fn start(&self, process: &Process, ctx: &Context<'_>) -> Result<(), SyncError> {
+        let (id, run) = (process.id.clone(), process.run);
+        let mut env = process.env.clone();
+        if let Some(script) = &process.script {
+            // A bot's script: the file must really be in its scripts/, and it gets the bot's key (here,
+            // as it starts, so no key is ever stored).
+            let ready = automations::resolve_script(&process.folder, &script.script).and_then(|_| {
+                crate::bot_keys::script_env(&script.bot).ok_or_else(|| "The bot has no key (any more)".to_owned())
+            });
+            match ready {
+                Ok(more) => env.extend(more),
+                Err(message) => {
+                    tracing::warn!(process = id, "Couldn't start a script: {message}");
+                    ctx.apply(&ProcessAction::Failed { id, run, message })?;
+                    return Ok(());
+                }
+            }
+        }
+        let log = processes::log_file(&process.id);
         let spec = ar_pty::Spec {
             id: process.id.clone(),
             run: process.run,
             command: process.command.clone(),
             folder: process.folder.clone(),
-            env: process.env.clone(),
-            log: processes::log_file(&process.id),
+            env,
+            log: log.clone(),
         };
-        let (hub, id, run) = (self.hub.clone(), process.id.clone(), process.run);
+        let (hub, sink_id) = (self.hub.clone(), id.clone());
         let started = ar_pty::run::start(spec, move |event| {
+            let id = sink_id.clone();
             let action = match event {
-                ar_pty::Event::Url(url) => ProcessAction::Url { id: id.clone(), run, url },
+                ar_pty::Event::Url(url) => ProcessAction::Url { id, run, url },
                 ar_pty::Event::Exited { code, signal } => {
                     tracing::info!(process = id, code, signal, "A process ended");
-                    ProcessAction::Exited { id: id.clone(), run, code, signal }
+                    // The last lines it wrote, for a script's run to show.
+                    let tail = ar_pty::log::tail(&log, SCRIPT_TAIL).map_or_default(|read| read.lines);
+                    ProcessAction::Exited { id, run, code, signal, tail }
                 }
             };
             record(&hub, &action);
@@ -53,13 +75,44 @@ impl ProcessConnector {
             Ok(pid) => {
                 tracing::info!(process = process.id, pid, command = process.command, "Started a process");
                 ctx.apply(&ProcessAction::Started { id: process.id.clone(), run, pid })?;
+                if let Some(script) = &process.script {
+                    time_out(
+                        self.hub.clone(),
+                        process.id.clone(),
+                        run,
+                        Duration::from_secs(u64::from(script.timeout_minutes) * 60),
+                    );
+                }
             }
             Err(err) => {
                 tracing::warn!(process = process.id, "Couldn't start a process: {err:#}");
-                ctx.apply(&ProcessAction::Failed { id: process.id.clone(), run, message: format!("{err:#}") })?;
+                ctx.apply(&ProcessAction::Failed { id: id.clone(), run, message: format!("{err:#}") })?;
             }
         }
         Ok(())
+    }
+}
+
+/// How many of its last lines a script's run keeps (it shows the last few).
+const SCRIPT_TAIL: usize = 8;
+
+/// Says a script's run is over its time once `limit` has passed while it still runs: on a thread of
+/// its own, which ends as the run does. Only that run: one that ended early, or was started again
+/// since, is left alone.
+fn time_out(hub: Arc<Hub>, id: String, run: u32, limit: Duration) {
+    let watching = std::thread::Builder::new().name(format!("process-{id}-timeout")).spawn(move || {
+        let deadline = std::time::Instant::now() + limit;
+        while ar_pty::run::running(&id) == Some(run) {
+            if std::time::Instant::now() >= deadline {
+                tracing::warn!(process = id, "A script ran past its timeout");
+                record(&hub, &ProcessAction::TimedOut { id, run });
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    });
+    if let Err(err) = watching {
+        tracing::error!("Couldn't watch a script's time: {err}");
     }
 }
 
@@ -114,7 +167,13 @@ impl Connector for ProcessConnector {
                     ar_pty::run::stop(&process.id, GRACE);
                 } else if process.status.is_live() {
                     // Not running here (the app started again since): it ended already.
-                    let exited = ProcessAction::Exited { id: process.id, run: process.run, code: None, signal: None };
+                    let exited = ProcessAction::Exited {
+                        id: process.id,
+                        run: process.run,
+                        code: None,
+                        signal: None,
+                        tail: Vec::new(),
+                    };
                     ctx.apply(&exited)?;
                 }
             }

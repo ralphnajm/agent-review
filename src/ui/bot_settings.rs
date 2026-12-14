@@ -153,6 +153,8 @@ impl WorkspaceView {
         let message = editing.map_or_else(String::new, |automation| match &automation.action {
             Action::Message { text } => text.clone(),
             Action::CreateTask { title, .. } => title.clone(),
+            // A script is edited by its path, as the message is.
+            Action::RunScript { script, .. } => script.clone(),
         });
         let name = field("Name", editing.map_or_else(String::new, |automation| automation.name.clone()), window, cx);
         let trigger = field(
@@ -201,6 +203,8 @@ impl WorkspaceView {
                         *text = message;
                     } else if let Action::CreateTask { title, .. } = &mut automation.action {
                         *title = message;
+                    } else if let Action::RunScript { script, .. } = &mut automation.action {
+                        *script = message;
                     }
                 })
                 .map(|_| ()),

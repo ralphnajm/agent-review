@@ -32,9 +32,12 @@ use ar_data::{Actor as ActorKind, Entity, Hub, Reader, Refused, SeqItem, Tx};
 
 use crate::bots::invalid;
 use crate::durable;
+use crate::processes::{self, Process, ScriptRun, StartSpec};
 use crate::thread_data::ImportError;
 
 const VERSION: u64 = 1;
+/// The variable that tells a script which run it is (`ar_tools::keys::RUN_VARIABLE`).
+pub const RUN_VARIABLE: &str = "AGENT_HUB_RUN";
 /// An event-triggered automation runs at most this often, in seconds, so
 /// automations can't set each other off in a loop.
 pub const EVENT_PAUSE: i64 = 60;
@@ -116,15 +119,118 @@ pub enum Action {
         #[serde(default, alias = "project")]
         repo: Option<PathBuf>,
     },
+    /// A script from the bot's home to run, as a process of the bot:
+    /// `script` is a path within its `scripts/` folder (see [`script_path`]).
+    RunScript {
+        script: String,
+        #[serde(default)]
+        args: Vec<String>,
+        /// Stopped, and failed, after this many minutes ([`DEFAULT_TIMEOUT`] when left out).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_minutes: Option<u32>,
+    },
+}
+
+/// How long a script runs by default, and at most, in minutes.
+pub const DEFAULT_TIMEOUT: u32 = 10;
+pub const MOST_TIMEOUT: u32 = 60;
+
+/// The path of a script within a bot's `scripts/` folder, from what the
+/// bot or user wrote (`check.sh`, or `scripts/check.sh`): never absolute,
+/// never up out of the folder.
+///
+/// # Errors
+/// What's wrong with `raw`.
+pub fn script_path(raw: &str) -> Result<String, String> {
+    use std::path::Component;
+
+    let raw = raw.trim();
+    let path = raw.strip_prefix("scripts/").unwrap_or(raw);
+    if path.is_empty() || path.ends_with('/') {
+        return Err("Name the script, a path within scripts/ such as check.sh".into());
+    }
+    if path.chars().any(char::is_control) {
+        return Err("A script's path can't hold control characters".into());
+    }
+    if Path::new(path).components().any(|part| !matches!(part, Component::Normal(_))) {
+        return Err(format!("'{raw}' must stay within scripts/: no absolute paths, no .. and no ."));
+    }
+    Ok(path.to_owned())
+}
+
+/// Finds the file `name` (see [`script_path`]) of the bot whose home is `home`, to run: it must be
+/// an executable file really within `home/scripts` (a link out of it is refused).
+///
+/// # Errors
+/// Why it can't run, in words for the bot.
+pub fn resolve_script(home: &Path, name: &str) -> Result<PathBuf, String> {
+    let scripts = home.join("scripts").canonicalize().map_err(|_| "The bot has no scripts/ folder".to_owned())?;
+    let file = scripts.join(name).canonicalize().map_err(|_| format!("There's no script scripts/{name}"))?;
+    if !file.starts_with(&scripts) {
+        return Err(format!("scripts/{name} leads out of scripts/"));
+    }
+    let meta = std::fs::metadata(&file).map_err(|err| format!("Can't read scripts/{name}: {err}"))?;
+    if !meta.is_file() {
+        return Err(format!("scripts/{name} isn't a file"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Err(format!("scripts/{name} isn't executable: chmod +x it"));
+        }
+    }
+    Ok(file)
+}
+
+/// Whether `action` can be saved: a script has a path within scripts/ and a timeout of 1 to 60 minutes.
+///
+/// # Errors
+/// What's wrong with it.
+pub fn check_action(action: &Action) -> Result<(), String> {
+    if let Action::RunScript { script, timeout_minutes, .. } = action {
+        script_path(script)?;
+        if let Some(minutes) = timeout_minutes
+            && !(1..=MOST_TIMEOUT).contains(minutes)
+        {
+            return Err(format!("A script's timeout is 1 to {MOST_TIMEOUT} minutes"));
+        }
+    }
+    Ok(())
+}
+
+impl Action {
+    /// What a script is called, `scripts/<name>`; none for any other action.
+    pub fn script_label(&self) -> Option<String> {
+        let Self::RunScript { script, .. } = self else { return None };
+        Some(format!("scripts/{}", script_path(script).unwrap_or_else(|_| script.clone())))
+    }
+}
+
+/// `text` as one word of a shell command line.
+pub fn quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 /// One run of an automation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Run {
     pub at: i64,
     pub automation: String,
     /// What happened, in a few words.
     pub outcome: String,
+    /// The process a script ran as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<String>,
+    /// A script run that hasn't ended.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub running: bool,
+    /// The last lines a script wrote.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output: Vec<String>,
+    /// What the bot is still to be told of a script that failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -241,6 +347,20 @@ pub enum AutomationAction {
         at: i64,
         outcome: String,
     },
+    /// A script automation runs at `at`: counted, and its script started as
+    /// a process of the bot's thread `thread`, in the bot's home `home`.
+    RunScript {
+        bot: String,
+        id: String,
+        at: i64,
+        thread: String,
+        home: PathBuf,
+    },
+    /// The bot was told of the failure of the script run `process` was.
+    Noticed {
+        bot: String,
+        process: String,
+    },
 }
 
 impl AutomationAction {
@@ -259,9 +379,12 @@ impl AutomationAction {
 
     fn bot(&self) -> &str {
         match self {
-            Self::Add { bot, .. } | Self::Save { bot, .. } | Self::Remove { bot, .. } | Self::RecordRun { bot, .. } => {
-                bot
-            }
+            Self::Add { bot, .. }
+            | Self::Save { bot, .. }
+            | Self::Remove { bot, .. }
+            | Self::RecordRun { bot, .. }
+            | Self::RunScript { bot, .. }
+            | Self::Noticed { bot, .. } => bot,
         }
     }
 }
@@ -273,6 +396,8 @@ impl ar_data::Action for AutomationAction {
             Self::Save { .. } => "automation.save",
             Self::Remove { .. } => "automation.remove",
             Self::RecordRun { .. } => "automation.record_run",
+            Self::RunScript { .. } => "automation.run_script",
+            Self::Noticed { .. } => "automation.noticed",
         }
     }
 
@@ -289,6 +414,7 @@ impl ar_data::Action for AutomationAction {
         let get = |tx: &Tx<'_>, id: &str| tx.read().get::<StoredAutomation>(&format!("{bot}/{id}")).map_err(invalid);
         match self {
             Self::Add { name, trigger, action, max_runs, created, made, .. } => {
+                check_action(action).map_err(Refused::Invalid)?;
                 let next = tx.read().get::<AutomationCounter>(bot).map_err(invalid)?.map_or(0, |c| c.next) + 1;
                 tx.put(&AutomationCounter { bot: bot.to_owned(), next });
                 let automation = Automation {
@@ -306,6 +432,7 @@ impl ar_data::Action for AutomationAction {
                 *made.lock().unwrap_or_else(PoisonError::into_inner) = Some(automation);
             }
             Self::Save { automation, .. } => {
+                check_action(&automation.action).map_err(Refused::Invalid)?;
                 let known = get(tx, &automation.id)?.ok_or_else(|| not_found(&automation.id))?;
                 // Its runs are the scheduler's to count.
                 let automation = Automation {
@@ -327,11 +454,168 @@ impl ar_data::Action for AutomationAction {
                 stored.automation.last_run = Some(*at);
                 tx.put(&stored);
                 let index = tx.read().seq_len::<Run>(bot).map_err(invalid)?;
-                tx.put_at(bot, index, &Run { at: *at, automation: id.clone(), outcome: outcome.clone() });
+                let run = Run { at: *at, automation: id.clone(), outcome: outcome.clone(), ..Run::default() };
+                tx.put_at(bot, index, &run);
+            }
+            Self::RunScript { id, at, thread, home, .. } => {
+                if !matches!(tx.actor(), ActorKind::Operator | ActorKind::App) {
+                    return Err(Refused::NotAllowed("Only the app runs a bot's scripts".into()));
+                }
+                let mut stored = get(tx, id)?.ok_or_else(|| not_found(id))?;
+                let Action::RunScript { script, args, timeout_minutes } = stored.automation.action.clone() else {
+                    return Err(Refused::Invalid(format!("Automation {id} doesn't run a script")));
+                };
+                check_action(&stored.automation.action).map_err(Refused::Invalid)?;
+                let name = script_path(&script).map_err(Refused::Invalid)?;
+                let label = format!("scripts/{name}");
+                let command = std::iter::once(label.as_str())
+                    .chain(args.iter().map(String::as_str))
+                    .map(quote)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let spec = StartSpec {
+                    thread: thread.clone(),
+                    command,
+                    folder: home.clone(),
+                    name: Some(label.clone()),
+                    // The key and the rest of what a script has are added as it starts, never stored.
+                    env: vec![(RUN_VARIABLE.to_owned(), label)],
+                    by: format!("bot:{bot}"),
+                    script: Some(ScriptRun {
+                        bot: bot.to_owned(),
+                        automation: id.clone(),
+                        script: name,
+                        timeout_minutes: timeout_minutes.unwrap_or(DEFAULT_TIMEOUT),
+                    }),
+                };
+                let process = processes::start_in(tx, spec)?;
+                stored.automation.runs += 1;
+                stored.automation.last_run = Some(*at);
+                tx.put(&stored);
+                append_script_run(tx, bot, id, *at, &process.id)?;
+            }
+            Self::Noticed { process, .. } => {
+                let len = tx.read().seq_len::<Run>(bot).map_err(invalid)?;
+                for (index, mut run) in
+                    tx.read().seq_range::<Run>(bot, len.saturating_sub(RECENT_RUNS)..len).map_err(invalid)?
+                {
+                    if run.process.as_deref() == Some(process.as_str()) && run.notice.is_some() {
+                        run.notice = None;
+                        tx.put_at(bot, index, &run);
+                    }
+                }
             }
         }
         Ok(())
     }
+}
+
+/// Notes in the bot's runs that a script run as `process` started.
+fn append_script_run(tx: &mut Tx<'_>, bot: &str, id: &str, at: i64, process: &str) -> Result<(), Refused> {
+    let index = tx.read().seq_len::<Run>(bot).map_err(invalid)?;
+    let run = Run {
+        at,
+        automation: id.to_owned(),
+        outcome: "Running".into(),
+        process: Some(process.to_owned()),
+        running: true,
+        ..Run::default()
+    };
+    tx.put_at(bot, index, &run);
+    Ok(())
+}
+
+/// A script process started again: another run of its automation.
+pub(crate) fn script_restarted(tx: &mut Tx<'_>, process: &Process) -> Result<(), Refused> {
+    let Some(script) = &process.script else { return Ok(()) };
+    let key = format!("{}/{}", script.bot, script.automation);
+    if let Some(mut stored) = tx.read().get::<StoredAutomation>(&key).map_err(invalid)? {
+        stored.automation.runs += 1;
+        stored.automation.last_run = Some(process.started);
+        tx.put(&stored);
+    }
+    append_script_run(tx, &script.bot, &script.automation, process.started, &process.id)
+}
+
+/// How many lines of a script's output a run keeps, and how long each may be.
+const OUTPUT_LINES: usize = 5;
+const LINE_CHARS: usize = 200;
+
+/// A script process ended (or couldn't start): its run gets how it went, the last
+/// lines it wrote (`tail`), and for a failure the notice the bot is still to be told.
+pub(crate) fn script_ended(tx: &mut Tx<'_>, process: &Process, tail: &[String]) -> Result<(), Refused> {
+    let Some(script) = &process.script else { return Ok(()) };
+    let bot = script.bot.as_str();
+    let len = tx.read().seq_len::<Run>(bot).map_err(invalid)?;
+    let recent = tx.read().seq_range::<Run>(bot, len.saturating_sub(RECENT_RUNS)..len).map_err(invalid)?;
+    for (index, mut run) in recent.into_iter().rev() {
+        if run.process.as_deref() != Some(process.id.as_str()) || !run.running {
+            continue;
+        }
+        let (outcome, failed) = script_outcome(process);
+        let lines: Vec<String> = tail
+            .iter()
+            .map(|line| line.trim_end().chars().take(LINE_CHARS).collect::<String>())
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        let skip = lines.len().saturating_sub(OUTPUT_LINES);
+        run.output = lines[skip..].to_vec();
+        run.running = false;
+        run.notice = failed.then(|| failure_notice(&format!("scripts/{}", script.script), &outcome, &run.output));
+        run.outcome = outcome;
+        tx.put_at(bot, index, &run);
+        return Ok(());
+    }
+    Ok(())
+}
+
+/// How a script's process went, in a few words, and whether that's a failure.
+fn script_outcome(process: &Process) -> (String, bool) {
+    if process.status == processes::Status::Failed {
+        let error = process.error.as_deref().unwrap_or("it didn't start");
+        return (format!("Failed: couldn't start: {error}"), true);
+    }
+    match (&process.stopped, process.exit_code, &process.signal) {
+        (Some(processes::Stopped::TimedOut { minutes }), ..) => (format!("Failed: timed out after {minutes}m"), true),
+        (Some(processes::Stopped::AppQuit), ..) => ("Stopped when Agent Hub quit".into(), false),
+        (Some(_), ..) => ("Stopped".into(), false),
+        (None, Some(0), _) => ("Exit 0".into(), false),
+        (None, Some(code), _) => (format!("Failed: exit {code}"), true),
+        (None, None, signal) => {
+            (format!("Failed: ended by {}", signal.as_deref().unwrap_or("a signal").to_lowercase()), true)
+        }
+    }
+}
+
+/// What the bot is told of a failed script: `scripts/x.sh failed: <last lines>`, and why when the lines don't say.
+fn failure_notice(label: &str, outcome: &str, output: &[String]) -> String {
+    let reason = outcome.strip_prefix("Failed: ").unwrap_or(outcome);
+    let lines = output.join("\n");
+    if lines.is_empty() {
+        format!("{label} failed: {reason}")
+    } else if reason.starts_with("timed out") || reason.starts_with("couldn't start") {
+        format!("{label} failed: {reason}\n{lines}")
+    } else {
+        format!("{label} failed: {lines}")
+    }
+}
+
+/// The failure notices the bots haven't been told yet: bot, process, what to say.
+///
+/// # Errors
+/// When the runs can't be read.
+pub fn pending_notices(read: &Reader<'_>) -> Result<Vec<(String, String, String)>, ar_data::Error> {
+    let bots: BTreeSet<String> = all(read)?.into_iter().map(|stored| stored.bot).collect();
+    let mut found = Vec::new();
+    for bot in bots {
+        let len = read.seq_len::<Run>(&bot)?;
+        for (_, run) in read.seq_range::<Run>(&bot, len.saturating_sub(RECENT_RUNS)..len)? {
+            if let (Some(process), Some(notice)) = (run.process, run.notice) {
+                found.push((bot.clone(), process, notice));
+            }
+        }
+    }
+    Ok(found)
 }
 
 fn not_found(id: &str) -> Refused {
@@ -981,6 +1265,7 @@ pub fn glob_matches(pattern: &str, path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::processes::ProcessAction;
 
     fn utc() -> TimeZone {
         TimeZone::UTC
@@ -1220,5 +1505,261 @@ mod tests {
         assert!(glob_matches("src/**/*.rs", "src/ui/a.rs"));
         assert!(glob_matches("src/**/*.rs", "src/a.rs"));
         assert!(glob_matches("**", "anything/at/all"));
+    }
+
+    fn script(name: &str, args: &[&str]) -> Action {
+        Action::RunScript {
+            script: name.into(),
+            args: args.iter().map(ToString::to_string).collect(),
+            timeout_minutes: None,
+        }
+    }
+
+    /// A hub with bot `bob`'s automation `a1` running `action` on a loop.
+    fn hub_with(action: Action) -> Hub {
+        let hub = Hub::in_memory().unwrap();
+        let add = AutomationAction::add("bob", "Check", Trigger::Every { minutes: 30 }, action, None, 1);
+        hub.apply(&ActorKind::App, &add).unwrap();
+        hub
+    }
+
+    fn run_script(hub: &Hub) -> String {
+        let action = AutomationAction::RunScript {
+            bot: "bob".into(),
+            id: "a1".into(),
+            at: 100,
+            thread: "bob-thread".into(),
+            home: PathBuf::from("/home/bob"),
+        };
+        hub.apply(&ActorKind::App, &action).unwrap();
+        hub.read(processes::all).unwrap().last().unwrap().id.clone()
+    }
+
+    fn connector() -> ActorKind {
+        ActorKind::Connector { name: processes::CONNECTOR.into() }
+    }
+
+    fn exited(hub: &Hub, id: &str, run: u32, code: Option<i32>, tail: &[&str]) {
+        let action = ProcessAction::Exited {
+            id: id.into(),
+            run,
+            code,
+            signal: None,
+            tail: tail.iter().map(ToString::to_string).collect(),
+        };
+        hub.apply(&connector(), &action).unwrap();
+    }
+
+    fn started(hub: &Hub, id: &str, run: u32) {
+        hub.apply(&connector(), &ProcessAction::Started { id: id.into(), run, pid: 9 }).unwrap();
+    }
+
+    fn runs(hub: &Hub) -> Vec<Run> {
+        hub.read(|read| Ok(recent_runs(read, 10)?.remove("bob/a1").unwrap_or_default())).unwrap()
+    }
+
+    fn process_of(hub: &Hub, id: &str) -> Process {
+        hub.read(|read| processes::get(read, id)).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_script_action_reads_and_writes_as_before_and_old_shapes_still_read() {
+        let action = script("check.sh", &["--fast"]);
+        let json = serde_json::to_value(&action).unwrap();
+        assert_eq!(json, serde_json::json!({"type": "run_script", "script": "check.sh", "args": ["--fast"]}));
+        assert_eq!(serde_json::from_value::<Action>(json).unwrap(), action);
+        let bare: Action = serde_json::from_str(r#"{"type":"run_script","script":"a/b.py"}"#).unwrap();
+        assert_eq!(bare, Action::RunScript { script: "a/b.py".into(), args: Vec::new(), timeout_minutes: None });
+        let timed = Action::RunScript { script: "x".into(), args: Vec::new(), timeout_minutes: Some(30) };
+        assert_eq!(serde_json::from_value::<Action>(serde_json::to_value(&timed).unwrap()).unwrap(), timed);
+        // A run and a process written before scripts have no new fields, and write none.
+        let old: Run = serde_json::from_str(r#"{"at":5,"automation":"a1","outcome":"Sent"}"#).unwrap();
+        assert_eq!(old, Run { at: 5, automation: "a1".into(), outcome: "Sent".into(), ..Run::default() });
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"at":5,"automation":"a1","outcome":"Sent"}"#);
+        let process: Process = serde_json::from_value(serde_json::json!({
+            "id": "p1", "thread": "t", "command": "x", "folder": "/f", "status": "running", "started": 1, "run": 1
+        }))
+        .unwrap();
+        assert_eq!(process.script, None);
+    }
+
+    #[test]
+    fn a_script_stays_within_scripts() {
+        assert_eq!(script_path("check.sh").as_deref(), Ok("check.sh"));
+        assert_eq!(script_path(" scripts/sub/check.py ").as_deref(), Ok("sub/check.py"));
+        for bad in
+            ["", "scripts/", "/etc/passwd", "../x.sh", "a/../../x", "scripts/../x", "a/..", "./x", "a\nb", "dir/"]
+        {
+            assert!(script_path(bad).is_err(), "{bad:?}");
+        }
+        assert!(check_action(&Action::Message { text: "x".into() }).is_ok());
+        assert!(check_action(&script("../x", &[])).is_err());
+        for (minutes, ok) in [(0, false), (1, true), (60, true), (61, false)] {
+            let action = Action::RunScript { script: "x".into(), args: Vec::new(), timeout_minutes: Some(minutes) };
+            assert_eq!(check_action(&action).is_ok(), ok, "{minutes}");
+        }
+        // Saving one refuses what the tools would have.
+        let hub = Hub::in_memory().unwrap();
+        let add = AutomationAction::add("bob", "x", Trigger::Every { minutes: 5 }, script("/bin/sh", &[]), None, 1);
+        assert!(hub.apply(&ActorKind::App, &add).is_err());
+        let hub = hub_with(script("ok.sh", &[]));
+        let mut automation = hub.read(|read| of(read, "bob")).unwrap().remove(0);
+        automation.action = script("../x", &[]);
+        assert!(hub.apply(&ActorKind::App, &AutomationAction::Save { bot: "bob".into(), automation }).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_an_executable_file_really_within_scripts_runs() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let outside = dir.path().join("outside.sh");
+        std::fs::create_dir_all(home.join("scripts/sub")).unwrap();
+        for file in [home.join("scripts/ok.sh"), home.join("scripts/sub/in.sh"), outside.clone()] {
+            std::fs::write(&file, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(home.join("scripts/plain.txt"), "x").unwrap();
+        symlink(&outside, home.join("scripts/escape.sh")).unwrap();
+        symlink(dir.path(), home.join("scripts/up")).unwrap();
+        symlink(home.join("scripts/sub/in.sh"), home.join("scripts/alias.sh")).unwrap();
+        let scripts = home.join("scripts").canonicalize().unwrap();
+        assert_eq!(resolve_script(&home, "ok.sh").unwrap(), scripts.join("ok.sh"));
+        assert!(resolve_script(&home, "sub/in.sh").is_ok());
+        // A link that stays inside is fine; one that leaves, by the file or by a folder, isn't.
+        assert!(resolve_script(&home, "alias.sh").is_ok());
+        assert!(resolve_script(&home, "escape.sh").unwrap_err().contains("leads out"));
+        assert!(resolve_script(&home, "up/outside.sh").unwrap_err().contains("leads out"));
+        assert!(resolve_script(&home, "plain.txt").unwrap_err().contains("executable"));
+        assert!(resolve_script(&home, "sub").unwrap_err().contains("isn't"));
+        assert!(resolve_script(&home, "missing.sh").unwrap_err().contains("no script"));
+        assert!(resolve_script(dir.path(), "ok.sh").unwrap_err().contains("scripts/"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn arguments_reach_the_script_whole_whatever_they_hold() {
+        let args = ["plain", "two words", "it's", "\"double\"", "$HOME `date` ; rm -rf /", "", "-n"];
+        let line = args.iter().map(|arg| quote(arg)).collect::<Vec<_>>().join(" ");
+        let out = std::process::Command::new("sh")
+            .args(["-c", &format!("for a in {line}; do printf '[%s]' \"$a\"; done")])
+            .output()
+            .unwrap();
+        let expected: String = args.iter().map(|arg| ["[", arg, "]"].concat()).collect();
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_run_is_a_process_of_the_bot_whose_outcome_is_the_runs() {
+        let hub = hub_with(script("check.sh", &["a b", "it's"]));
+        let id = run_script(&hub);
+        let process = process_of(&hub, &id);
+        assert_eq!(
+            (process.thread.as_str(), process.name.as_deref(), process.by.as_str()),
+            ("bob-thread", Some("scripts/check.sh"), "bot:bob")
+        );
+        assert_eq!(process.command, r"'scripts/check.sh' 'a b' 'it'\''s'");
+        assert_eq!(process.folder, Path::new("/home/bob"));
+        // Only which run it is: the key is added as it starts, never kept.
+        assert_eq!(process.env, [(RUN_VARIABLE.to_owned(), "scripts/check.sh".to_owned())]);
+        let effects = hub.pending_effects(processes::CONNECTOR).unwrap();
+        assert_eq!(effects[0].kind, processes::START);
+        let automation = hub.read(|read| of(read, "bob")).unwrap().remove(0);
+        assert_eq!((automation.runs, automation.last_run), (1, Some(100)));
+        assert_eq!(runs(&hub)[0].outcome, "Running");
+        started(&hub, &id, 1);
+        exited(&hub, &id, 1, Some(0), &["all good"]);
+        let run = runs(&hub).remove(0);
+        assert_eq!((run.outcome.as_str(), run.running, run.notice), ("Exit 0", false, None));
+        assert_eq!(run.output, ["all good"]);
+        // Nothing is told of a success.
+        assert_eq!(hub.read(pending_notices).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_failure_keeps_the_last_lines_and_tells_the_bot_once() {
+        let hub = hub_with(script("sub/bad.sh", &[]));
+        let id = run_script(&hub);
+        started(&hub, &id, 1);
+        let lines: Vec<String> = (1..=8).map(|n| format!("line {n}")).collect();
+        let tail: Vec<&str> = lines.iter().map(String::as_str).collect();
+        exited(&hub, &id, 1, Some(3), &tail);
+        let run = runs(&hub).remove(0);
+        assert_eq!(run.outcome, "Failed: exit 3");
+        assert_eq!(run.output, ["line 4", "line 5", "line 6", "line 7", "line 8"]);
+        let notices = hub.read(pending_notices).unwrap();
+        let text = "scripts/sub/bad.sh failed: line 4\nline 5\nline 6\nline 7\nline 8";
+        assert_eq!(notices, [("bob".to_owned(), id.clone(), text.to_owned())]);
+        hub.apply(&ActorKind::App, &AutomationAction::Noticed { bot: "bob".into(), process: id }).unwrap();
+        assert_eq!(hub.read(pending_notices).unwrap().len(), 0);
+        assert_eq!(runs(&hub).remove(0).outcome, "Failed: exit 3");
+        // Without output the notice says why.
+        let id = run_script(&hub);
+        started(&hub, &id, 1);
+        exited(&hub, &id, 1, Some(2), &[]);
+        assert_eq!(hub.read(pending_notices).unwrap()[0].2, "scripts/sub/bad.sh failed: exit 2");
+    }
+
+    #[test]
+    fn a_timeout_stops_the_run_that_runs_and_counts_as_failed() {
+        let hub = hub_with(Action::RunScript { script: "slow.sh".into(), args: Vec::new(), timeout_minutes: Some(3) });
+        let id = run_script(&hub);
+        let timed_out = ProcessAction::TimedOut { id: id.clone(), run: 1 };
+        // Only the connector says so, and not before it runs.
+        assert!(hub.apply(&ActorKind::App, &timed_out).is_err());
+        hub.apply(&connector(), &timed_out).unwrap();
+        assert_eq!(process_of(&hub, &id).status, processes::Status::Starting);
+        started(&hub, &id, 1);
+        hub.apply(&connector(), &timed_out).unwrap();
+        assert_eq!(process_of(&hub, &id).status, processes::Status::Stopping);
+        assert_eq!(hub.pending_effects(processes::CONNECTOR).unwrap().last().unwrap().kind, processes::STOP);
+        exited(&hub, &id, 1, None, &["still going"]);
+        let run = runs(&hub).remove(0);
+        assert_eq!(run.outcome, "Failed: timed out after 3m");
+        assert_eq!(run.notice.as_deref(), Some("scripts/slow.sh failed: timed out after 3m\nstill going"));
+        // A timeout of the run before, heard late, never stops the run restarted since.
+        hub.apply(&ActorKind::Operator, &ProcessAction::Restart { id: id.clone() }).unwrap();
+        started(&hub, &id, 2);
+        hub.apply(&connector(), &timed_out).unwrap();
+        assert_eq!(process_of(&hub, &id).status, processes::Status::Running);
+    }
+
+    #[test]
+    fn stops_and_restarts_and_start_failures_are_recorded_too() {
+        let hub = hub_with(script("check.sh", &[]));
+        let id = run_script(&hub);
+        started(&hub, &id, 1);
+        hub.apply(&ActorKind::Operator, &ProcessAction::Stop { id: id.clone() }).unwrap();
+        exited(&hub, &id, 1, None, &[]);
+        let run = runs(&hub).remove(0);
+        assert_eq!((run.outcome.as_str(), run.notice), ("Stopped", None));
+        // Starting it again is another run of the automation.
+        hub.apply(&ActorKind::Operator, &ProcessAction::Restart { id: id.clone() }).unwrap();
+        let all = runs(&hub);
+        assert_eq!((all.len(), all[0].outcome.as_str(), all[0].running), (2, "Running", true));
+        assert_eq!(hub.read(|read| of(read, "bob")).unwrap()[0].runs, 2);
+        let failed = ProcessAction::Failed { id: id.clone(), run: 2, message: "isn't executable".into() };
+        hub.apply(&connector(), &failed).unwrap();
+        let run = runs(&hub).remove(0);
+        assert_eq!(run.outcome, "Failed: couldn't start: isn't executable");
+        assert!(run.notice.is_some());
+        // The app quitting while one runs is no failure.
+        let id = run_script(&hub);
+        started(&hub, &id, 1);
+        hub.apply(&ActorKind::App, &ProcessAction::AppQuit).unwrap();
+        assert_eq!(runs(&hub).remove(0).outcome, "Stopped when Agent Hub quit");
+        exited(&hub, &id, 1, None, &[]);
+        assert_eq!(runs(&hub).remove(0).outcome, "Stopped when Agent Hub quit");
+        // Only the app runs scripts.
+        let by_bot = AutomationAction::RunScript {
+            bot: "bob".into(),
+            id: "a1".into(),
+            at: 1,
+            thread: "t".into(),
+            home: PathBuf::from("/h"),
+        };
+        assert!(hub.apply(&ActorKind::Bot { id: "bob".into() }, &by_bot).is_err());
     }
 }

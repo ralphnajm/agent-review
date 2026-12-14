@@ -69,6 +69,32 @@ pub enum Stopped {
     ThreadDeleted,
     /// The app quit (or stopped without quitting) while it ran.
     AppQuit,
+    /// A script that ran longer than its timeout (in minutes).
+    TimedOut { minutes: u32 },
+}
+
+/// The automation run a process is, when it runs a bot's script.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptRun {
+    pub bot: String,
+    /// The automation's id within the bot.
+    pub automation: String,
+    /// The script's path within the bot's `scripts/`.
+    pub script: String,
+    /// Stopped, and failed, after this many minutes.
+    pub timeout_minutes: u32,
+}
+
+/// What [`start_in`] starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartSpec {
+    pub thread: String,
+    pub command: String,
+    pub folder: PathBuf,
+    pub name: Option<String>,
+    pub env: Vec<(String, String)>,
+    pub by: String,
+    pub script: Option<ScriptRun>,
 }
 
 /// A process, as the views and tools see it.
@@ -113,6 +139,9 @@ pub struct Process {
     /// Who started it: `operator`, `bot:<id>` or `agent:<thread>`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub by: String,
+    /// The automation run it is, for a bot's script.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<ScriptRun>,
 }
 
 impl Entity for Process {
@@ -149,6 +178,7 @@ impl Process {
             Status::Failed => Some(format!("Failed: {}", self.error.as_deref().unwrap_or("it couldn't start"))),
             Status::Exited => Some(match (&self.stopped, self.exit_code) {
                 (Some(Stopped::AppQuit), _) => "Stopped when Agent Hub quit".to_owned(),
+                (Some(Stopped::TimedOut { minutes }), _) => format!("Timed out after {minutes}m"),
                 (Some(Stopped::ThreadDone), _) => "Stopped when its thread was done".to_owned(),
                 (Some(Stopped::ThreadDeleted), _) => "Stopped when its thread was deleted".to_owned(),
                 (Some(Stopped::Asked { .. }), _) => "Stopped".to_owned(),
@@ -261,8 +291,10 @@ pub enum ProcessAction {
     Failed { id: String, run: u32, message: String },
     /// Its output showed the local address it listens at.
     Url { id: String, run: u32, url: String },
-    /// It ended.
-    Exited { id: String, run: u32, code: Option<i32>, signal: Option<String> },
+    /// It ended; `tail` is the last lines of its output, kept for a script's run.
+    Exited { id: String, run: u32, code: Option<i32>, signal: Option<String>, tail: Vec<String> },
+    /// A script ran past its timeout (said by the connector): it's stopped.
+    TimedOut { id: String, run: u32 },
     /// Stops thread `thread`'s processes, for `why`.
     StopThread { thread: String, why: Stopped },
     /// The app quits (or a start finds what a run that stopped without
@@ -282,6 +314,7 @@ impl Action for ProcessAction {
             Self::Failed { .. } => "process.failed",
             Self::Url { .. } => "process.url",
             Self::Exited { .. } => "process.exited",
+            Self::TimedOut { .. } => "process.timed_out",
             Self::StopThread { .. } => "process.stop_thread",
             Self::AppQuit => "process.app_quit",
             Self::Prune { .. } => "process.prune",
@@ -302,39 +335,16 @@ impl Action for ProcessAction {
                 if !allowed {
                     return Err(Refused::NotAllowed("A process belongs to the thread that starts it".into()));
                 }
-                let command = command.trim();
-                if command.is_empty() {
-                    return Err(Refused::Invalid("command is missing".into()));
-                }
-                if !folder.is_absolute() {
-                    return Err(Refused::Invalid(format!("{} isn't an absolute folder", folder.display())));
-                }
-                if let Some((bad, _)) = env.iter().find(|(name, _)| !valid_variable(name)) {
-                    return Err(Refused::Invalid(format!("{bad} isn't a variable name")));
-                }
-                let next = tx.read().get::<Counter>("next").map_err(invalid)?.map_or(1, |counter| counter.next);
-                tx.put(&Counter { next: next + 1 });
-                let process = Process {
-                    id: format!("p{next}"),
+                let spec = StartSpec {
                     thread: thread.clone(),
-                    name: name.as_deref().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned),
-                    command: command.to_owned(),
+                    command: command.clone(),
                     folder: folder.clone(),
+                    name: name.clone(),
                     env: env.clone(),
-                    status: Status::Starting,
-                    pid: None,
-                    exit_code: None,
-                    signal: None,
-                    error: None,
-                    stopped: None,
-                    started: tx.now(),
-                    ended: None,
-                    url: None,
-                    run: 1,
                     by: who(&actor),
+                    script: None,
                 };
-                queue(tx, START, &process)?;
-                tx.put(&process);
+                start_in(tx, spec)?;
             }
             Self::Restart { id } => {
                 let mut process = found(tx, id)?;
@@ -349,6 +359,7 @@ impl Action for ProcessAction {
                 (process.stopped, process.ended, process.url) = (None, None, None);
                 queue(tx, START, &process)?;
                 tx.put(&process);
+                crate::automations::script_restarted(tx, &process)?;
             }
             Self::Stop { id } => {
                 let process = found(tx, id)?;
@@ -376,6 +387,7 @@ impl Action for ProcessAction {
                     process.ended = Some(tx.now());
                     process.pid = None;
                     tx.put(&process);
+                    crate::automations::script_ended(tx, &process, &[])?;
                 }
             }
             Self::Url { id, run, url } => {
@@ -387,7 +399,7 @@ impl Action for ProcessAction {
                     tx.put(&process);
                 }
             }
-            Self::Exited { id, run, code, signal } => {
+            Self::Exited { id, run, code, signal, tail } => {
                 connector_only(by_connector)?;
                 if let Some(mut process) = this_run(tx, id, *run)?
                     && process.status != Status::Failed
@@ -397,6 +409,17 @@ impl Action for ProcessAction {
                     process.pid = None;
                     process.ended = process.ended.or(Some(tx.now()));
                     tx.put(&process);
+                    crate::automations::script_ended(tx, &process, tail)?;
+                }
+            }
+            Self::TimedOut { id, run } => {
+                connector_only(by_connector)?;
+                // Only the run that's running: a run that ended early never stops a later one.
+                if let Some(process) = this_run(tx, id, *run)?
+                    && process.status == Status::Running
+                    && let Some(script) = process.script.clone()
+                {
+                    stop(tx, process, Stopped::TimedOut { minutes: script.timeout_minutes })?;
                 }
             }
             Self::StopThread { thread, why } => {
@@ -420,6 +443,7 @@ impl Action for ProcessAction {
                     process.ended = Some(now);
                     process.pid = None;
                     tx.put(&process);
+                    crate::automations::script_ended(tx, &process, &[])?;
                 }
             }
             Self::Prune { before } => {
@@ -455,12 +479,57 @@ fn stop(tx: &mut Tx<'_>, mut process: Process, why: Stopped) -> Result<(), Refus
         // The connector skips a start that's no longer asked for.
         process.status = Status::Exited;
         process.ended = Some(tx.now());
+        tx.put(&process);
+        return crate::automations::script_ended(tx, &process, &[]);
     } else if process.status == Status::Running {
         process.status = Status::Stopping;
         queue(tx, STOP, &process)?;
     }
     tx.put(&process);
     Ok(())
+}
+
+/// Starts a process by `spec`, in an action's transaction: it's written first and queued for the
+/// connector, which carries it out; the process.
+///
+/// # Errors
+/// When the command is empty, the folder isn't absolute or a variable isn't one.
+pub fn start_in(tx: &mut Tx<'_>, spec: StartSpec) -> Result<Process, Refused> {
+    let command = spec.command.trim();
+    if command.is_empty() {
+        return Err(Refused::Invalid("command is missing".into()));
+    }
+    if !spec.folder.is_absolute() {
+        return Err(Refused::Invalid(format!("{} isn't an absolute folder", spec.folder.display())));
+    }
+    if let Some((bad, _)) = spec.env.iter().find(|(name, _)| !valid_variable(name)) {
+        return Err(Refused::Invalid(format!("{bad} isn't a variable name")));
+    }
+    let next = tx.read().get::<Counter>("next").map_err(invalid)?.map_or(1, |counter| counter.next);
+    tx.put(&Counter { next: next + 1 });
+    let process = Process {
+        id: format!("p{next}"),
+        thread: spec.thread,
+        name: spec.name.as_deref().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned),
+        command: command.to_owned(),
+        folder: spec.folder,
+        env: spec.env,
+        status: Status::Starting,
+        pid: None,
+        exit_code: None,
+        signal: None,
+        error: None,
+        stopped: None,
+        started: tx.now(),
+        ended: None,
+        url: None,
+        run: 1,
+        by: spec.by,
+        script: spec.script,
+    };
+    queue(tx, START, &process)?;
+    tx.put(&process);
+    Ok(process)
 }
 
 fn queue(tx: &mut Tx<'_>, kind: &str, process: &Process) -> Result<(), Refused> {
@@ -612,7 +681,13 @@ mod tests {
         hub.apply(&Actor::Agent { thread: "a".into() }, &ProcessAction::Stop { id: id.clone() }).unwrap();
         assert_eq!(process(&hub, &id).status, Status::Stopping);
         assert_eq!(hub.pending_effects(CONNECTOR).unwrap().last().unwrap().kind, STOP);
-        let exited = ProcessAction::Exited { id: id.clone(), run: 1, code: None, signal: Some("Terminated".into()) };
+        let exited = ProcessAction::Exited {
+            id: id.clone(),
+            run: 1,
+            code: None,
+            signal: Some("Terminated".into()),
+            tail: Vec::new(),
+        };
         hub.apply(&connector(), &exited).unwrap();
         let ended = process(&hub, &id);
         assert_eq!((ended.status, ended.outcome().as_deref()), (Status::Exited, Some("Stopped")));
@@ -625,8 +700,11 @@ mod tests {
         hub.apply(&connector(), &ProcessAction::Started { id: id.clone(), run: 1, pid: 7 }).unwrap();
         assert_eq!(process(&hub, &id).status, Status::Starting);
         hub.apply(&connector(), &ProcessAction::Started { id: id.clone(), run: 2, pid: 43 }).unwrap();
-        hub.apply(&connector(), &ProcessAction::Exited { id: id.clone(), run: 2, code: Some(1), signal: None })
-            .unwrap();
+        hub.apply(
+            &connector(),
+            &ProcessAction::Exited { id: id.clone(), run: 2, code: Some(1), signal: None, tail: Vec::new() },
+        )
+        .unwrap();
         assert_eq!(process(&hub, &id).outcome().as_deref(), Some("Exited (1)"));
         let failed = ProcessAction::Failed { id: id.clone(), run: 2, message: "no such folder".into() };
         hub.apply(&connector(), &failed).unwrap();
@@ -674,7 +752,11 @@ mod tests {
         assert_eq!(quit.outcome().as_deref(), Some("Stopped when Agent Hub quit"));
         assert_eq!(hub.read(|read| live_in(read, Path::new("/work"))).unwrap(), Vec::new());
         // Its exit, heard as the app stops it, keeps why.
-        hub.apply(&connector(), &ProcessAction::Exited { id: id.clone(), run: 1, code: None, signal: None }).unwrap();
+        hub.apply(
+            &connector(),
+            &ProcessAction::Exited { id: id.clone(), run: 1, code: None, signal: None, tail: Vec::new() },
+        )
+        .unwrap();
         assert_eq!(process(&hub, &id).stopped, Some(Stopped::AppQuit));
         let ended = quit.ended.unwrap();
         hub.apply(&Actor::App, &ProcessAction::Prune { before: ended }).unwrap();

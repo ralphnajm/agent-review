@@ -36,6 +36,15 @@ pub fn session_env(bot: Option<&str>, socket: Option<&Path>) -> Vec<(String, Sec
     env_of(&keys(), bot, socket, &ar_store::shim::bin_dir(), std::env::var_os("PATH").as_deref())
 }
 
+/// The variables a bot's script runs with, as it starts: the key, the app's socket, the bot's id and
+/// `PATH` with the shim first. None when the bot has no key (it was deleted, or its key ended).
+pub fn script_env(bot: &str) -> Option<Vec<(String, String)>> {
+    let socket = ar_tools::ipc::socket_path();
+    let env =
+        env_of(&keys(), Some(bot), Some(&socket), &ar_store::shim::bin_dir(), std::env::var_os("PATH").as_deref());
+    (!env.is_empty()).then(|| env.into_iter().map(|(name, value)| (name, value.expose().to_owned())).collect())
+}
+
 fn env_of(
     keys: &Keys,
     bot: Option<&str>,

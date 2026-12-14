@@ -2257,6 +2257,16 @@ fn automation_definitions() -> Vec<Value> {
             "properties": { "title": text("What to do, in a few words."), "purpose": text("What to do and why."), "repo": text("The repo's folder.") },
             "required": ["title"],
         },
+        "script": {
+            "type": "object",
+            "description": "A script of yours to run when it runs, instead of a message or task: an executable file in the scripts/ folder of your home (any language, by its shebang: bash, python, …). It runs with your home as its working folder and your key in the environment, so it can call Agent Hub with agent-hub call <tool> '<json>' and tell you with agent-hub notify '<text>', with no turn of yours. It shows among your processes, with its log and Stop. A success says nothing unless the script notifies you; a non-zero exit or a timeout sends you one notice with its last lines.",
+            "properties": {
+                "path": text("The file within scripts/, such as check-codex.sh or sub/sweep.py. Never absolute, never with .."),
+                "args": { "type": "array", "items": { "type": "string" }, "description": "Arguments for it, each passed as it is." },
+                "timeout_minutes": { "type": "integer", "minimum": 1, "maximum": 60, "description": "Stopped, and failed, after this long; 10 when left out." },
+            },
+            "required": ["path"],
+        },
     });
     let mut create = serde_json::Map::new();
     create.insert("name".into(), text("A name for it, in a few words."));
@@ -2273,7 +2283,7 @@ fn automation_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "automation_create",
-            "description": "Makes an automation: a message to yourself, or a task, at set times, on a loop, or when something happens in Agent Hub. It runs while Agent Hub is open; a time that comes while it's closed runs at its next start, saying it's late. Use it for work that recurs or that waits for an event, instead of remembering to check.",
+            "description": "Makes an automation: a message to yourself, a task, or a script of yours to run (script), at set times, on a loop, or when something happens in Agent Hub. It runs while Agent Hub is open; a time that comes while it's closed runs at its next start, saying it's late. Use it for work that recurs or that waits for an event, instead of remembering to check. For a check that's a few lines of logic (is Codex still limited? is a review still waiting?), write a script in scripts/ and run it with script: it costs no turn, and wakes you only when it calls agent-hub notify or fails.",
             "inputSchema": { "type": "object", "properties": create, "required": ["name", "trigger"] },
         }),
         json!({
@@ -2284,7 +2294,7 @@ fn automation_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "automation_update",
-            "description": "Changes an automation: its name, trigger, message, task or number of runs. Fields left out stay as they are. Use it when what or when should change, rather than making a second one.",
+            "description": "Changes an automation: its name, trigger, message, task, script or number of runs. Fields left out stay as they are. Use it when what or when should change, rather than making a second one.",
             "inputSchema": { "type": "object", "properties": update, "required": ["id"] },
         }),
         json!({
