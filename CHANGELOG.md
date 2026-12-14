@@ -26,6 +26,7 @@ same on Linux, macOS and Windows.
 
 ### Changed
 
+- Picking another agent in the message box's model picker of a conversation that has started carries it over to that agent when you send, history included, and goes on past a usage limit's pause. Picking a model of the same agent switches it as before.
 - A bot needs only a name and, if you like, starting instructions: the "what it's for" line is gone. A bot keeps its instructions.md up to date itself, and every fresh session starts from it. Bots that already have a purpose keep it.
 - An Upcoming row has no icon or hover buttons: its schedule reads in words ("Weekdays at 10:00", "Every 2 hours", "Monthly on the 1st at 09:00") instead of as a cron expression, and right-clicking it offers Run now, Pause or Resume, and Delete….
 - A done ticket's plan is archived, and the Documents explorer lists only documents that aren't archived. Archived documents still open from links, are found by Ctrl+P and are edited as any other; the document shows a quiet "Archived" mark and a Restore button.
@@ -149,6 +150,7 @@ same on Linux, macOS and Windows.
 
 ### Removed
 - Removed **Any agent**, the usage-based agent choice at ticket startup and its wait comments and cooldown. Tickets saved with **Any agent** use the default assignment.
+- "Continue with…" is gone from a conversation's menu, from a paused conversation and from a ticket's page. To go on with another agent or model, pick it in the message box and send; a ticket's page still says why its agent is out.
 - The search field at the top of Conversations, with its link to matching chats in History. Search done chats from the History page; the Tasks search stays.
 - The ticket button in a code review’s toolbar. The ticket at the start of the title still opens it and shows its card.
 - Tickets have no Merge button: merge from the code review, or tell the agent to merge without one.

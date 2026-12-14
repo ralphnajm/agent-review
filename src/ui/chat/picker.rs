@@ -10,7 +10,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::hover_card::HoverCard;
 use gpui_component::popover::Popover;
 use gpui_component::progress::{Progress, ProgressCircle};
-use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 
 use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
@@ -21,7 +21,7 @@ use ar_agents::{ContextKind, ContextUsage};
 impl ChatView {
     /// The model and effort, which open a picker of the agent, its models and their effort.
     pub(super) fn render_model_picker(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let agent = self.agents.get(self.active(cx))?;
+        let agent = self.agents.get(self.shown(cx))?;
         let model = self.current_model(cx)?;
         let effort = self.current_effort(cx);
         let theme = cx.theme();
@@ -47,7 +47,7 @@ impl ChatView {
                 let models = this.models(cx);
                 let heading =
                     |text: &'static str| div().text(Text::Sm, cx).text_color(theme.muted_foreground).child(text);
-                let (started, active) = (!this.transcript(cx).items.is_empty(), this.active(cx));
+                let active = this.shown(cx);
                 // The agents as tabs, when there's more than one to pick from.
                 let tabs = (this.agents.len() > 1).then(|| {
                     h_flex().gap_1().children(this.agents.iter().enumerate().map(|(index, agent)| {
@@ -58,14 +58,15 @@ impl ChatView {
                             .small()
                             .rounded_full()
                             .selected(index == active)
-                            .disabled(started && index != active)
                             .child(
                                 h_flex()
                                     .gap_1p5()
                                     .child(agent_icon(agent.kind).size(IconSize::Sm.px()))
                                     .child(agent.kind.name()),
                             )
-                            .on_click(move |_, _, cx| view.update(cx, |this, cx| this.select_agent(index, cx)))
+                            .on_click(move |_, window, cx| {
+                                view.update(cx, |this, cx| this.select_agent(index, window, cx));
+                            })
                     }))
                 });
                 let models = v_flex().id("models").max_h(px(240.)).overflow_y_scroll().gap_0p5().children(

@@ -37,7 +37,7 @@ shot opened-from-task
 click my own chat
 sql SELECT count(*) FROM entities AS ui JOIN entities AS chat ON chat.id = json_extract(ui.body, '$.value[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'chat' AND chat.kind = 'thread' AND json_extract(chat.body, '$.title') = 'my own chat' => 1
 rclick my own chat
-text Continue with…
+notext Continue with…
 notext Delete
 key Escape
 move 835 444

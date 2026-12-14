@@ -1,6 +1,7 @@
 # A ticket assigned to Claude Code pauses after its first turn hits the usage limit.
 # The bot sees the pause and the option to continue with Codex. The ticket's page
-# offers the same action, and clicking it carries on in the same thread.
+# says why Claude Code is out, and picking Codex in the ticket thread's message
+# box and sending carries on in the same thread, the ticket following.
 # setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click Watcher
@@ -23,7 +24,7 @@ entity task "title=Port the parser" agent.kind=claude status=in_development
 entity thread "title=Task AH-1: Port the parser" agent=claude state=paused
 sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.agent') = 'codex' => 0
 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.task') = 't1' AND json_extract(body, '$.change.type') IN ('comment', 'continued') => 0
-# The ticket's page offers Codex, with why Claude Code is out.
+# The ticket's page says why Claude Code is out; it has no button to go on elsewhere.
 click Tasks
 text Search tasks
 click All tasks, 1            # the bot's ticket isn't the operator's
@@ -31,7 +32,18 @@ click AH-1 Port the parser
 text Leave a comment…
 textmatch Claude Code hit its 5-hour limit \(resets .*\)\.
 shot offer
-click Continue with Codex
+notext Continue with Codex
+click 529 329
+text Message Claude Code
+notext Continue with
+# Codex is picked in the message box and the message sent.
+click 1010 835
+click 940 553
+shot picked
+key Escape
+click 835 795
+type go on with the parser
+key Return
 # The thread goes on with Codex: the same thread, from a handoff, and the ticket is Codex's.
 within 20 entity task "title=Port the parser" agent.kind=codex status=in_development
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.agent') = 'codex' AND json_extract(body, '$.paused') IS NULL => 1

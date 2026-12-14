@@ -836,14 +836,12 @@ impl WorkspaceView {
         )
     }
 
-    /// While a usage limit pauses `task`'s thread and another agent has room
-    /// by routing's rules: why its agent is out, and going on with that one
-    /// (the thread, its folder and a handoff). Only offered: nothing moves
-    /// until someone asks.
+    /// While a usage limit pauses `task`'s thread: why its agent is out, as a
+    /// status line. Going on with another agent is done in the thread's
+    /// message box.
     fn limit_offer(&self, task: &Task, cx: &mut Context<Self>) -> Option<AnyElement> {
         let thread = task.threads.executing.clone().filter(|_| task.is_open())?;
         let limit = self.limit_pause(&thread, cx)?;
-        let to = limit.to?;
         let why = SharedString::from(format!("{}.", limit.reason));
         Some(
             h_flex()
@@ -853,17 +851,6 @@ impl WorkspaceView {
                 .text_color(cx.theme().muted_foreground)
                 .child(
                     div().id("limit-offer-why").role(gpui::Role::Status).aria_label(why.clone()).min_w_0().child(why),
-                )
-                .child(
-                    Button::new("limit-continue-with")
-                        .icon(icon(IconName::CornerDownRight, IconSize::Sm))
-                        .label(SharedString::from(format!("Continue with {}", to.name())))
-                        .ghost()
-                        .small()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let to = crate::runner::ContinueWith { agent: to, model: None, effort: None, reason: None };
-                            this.continue_now(&thread, &to, window, cx);
-                        })),
                 )
                 .into_any_element(),
         )

@@ -2680,6 +2680,13 @@ impl ThreadRunner {
         self.run(steps, cx);
     }
 
+    /// The models of `kind` the catalog knows, and the effort it starts with: what the
+    /// message box's picker offers for an agent the thread may go on with.
+    pub fn catalog_of(&self, kind: AgentKind, cx: &App) -> (Vec<ModelOption>, Option<String>) {
+        let catalog = self.catalog.read(cx);
+        (catalog.models.get(&kind).cloned().unwrap_or_default(), catalog.effort.get(&kind).cloned())
+    }
+
     /// The model of `kind` named `choice` (its id, the model it runs, or its
     /// name), or without one the model `kind` starts with; `None` when the
     /// agent's models aren't known. Refused when `kind` has no such model.

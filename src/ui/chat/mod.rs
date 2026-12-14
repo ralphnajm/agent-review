@@ -44,9 +44,10 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, TextareaState};
 use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
-use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::notification::Notification;
+use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 
-use crate::runner::{ItemsChanged, ItemsPrepended, TRANSCRIPT_PAGE, ThreadRunner};
+use crate::runner::{ContinueWith, ItemsChanged, ItemsPrepended, TRANSCRIPT_PAGE, ThreadRunner};
 use crate::ui::copy_button::CopyFeedback;
 use crate::ui::files::{FilesPanel, Folder};
 use crate::ui::icons::{IconName, icon};
@@ -140,6 +141,9 @@ pub struct ChatView {
     /// The workspace, which draws the chip of the thread's task.
     workspace: Option<gpui::WeakEntity<crate::ui::workspace::WorkspaceView>>,
     workspace_picker: Option<Entity<workspace_picker::PickerList>>,
+    /// Another agent or model picked in a started chat: the next message sent carries the
+    /// thread over to it ([`ThreadRunner::continue_with`]), history included.
+    switch_to: Option<ContinueWith>,
     /// Voice input: recording, transcribing, or what went wrong.
     voice: voice::VoiceInput,
     _subscriptions: Vec<Subscription>,
@@ -206,10 +210,9 @@ impl ChatView {
         }));
         // The message box names the thread's agent, also when it's switched before the first message.
         subscriptions.push(cx.observe_in(&runner, window, |this, runner, window, cx| {
-            let placeholder = runner.read(cx).agent_kind().map_or_default(|kind| format!("Message {}", kind.name()));
             // The thread may have gone on with an agent turned on after it started.
             this.agents.clone_from(&runner.read(cx).agents);
-            this.input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
+            this.refresh_placeholder(window, cx);
             this.busy_changed(cx);
             cx.notify();
         }));
@@ -320,6 +323,7 @@ impl ChatView {
             draft_save: None,
             workspace: None,
             workspace_picker: None,
+            switch_to: None,
             voice: voice::VoiceInput::default(),
             _subscriptions: subscriptions,
         }
@@ -613,16 +617,42 @@ impl ChatView {
         self.runner.update(cx, ThreadRunner::mark_done);
     }
 
+    /// The agent the picker shows: the one picked to go on with, or the thread's.
+    fn shown(&self, cx: &App) -> usize {
+        self.switch_to
+            .as_ref()
+            .and_then(|to| self.agents.iter().position(|agent| agent.kind == to.agent))
+            .unwrap_or_else(|| self.active(cx))
+    }
+
     fn current_model(&self, cx: &App) -> Option<ModelOption> {
-        self.thread(cx).current_model(cx)
+        match &self.switch_to {
+            Some(to) => {
+                let thread = self.thread(cx);
+                thread
+                    .model_of(to.agent, to.model.as_deref(), cx)
+                    .ok()
+                    .flatten()
+                    .or_else(|| self.models(cx).first().cloned())
+            }
+            None => self.thread(cx).current_model(cx),
+        }
     }
 
     fn current_effort(&self, cx: &App) -> Option<String> {
-        self.thread(cx).current_effort(cx)
+        let Some(to) = &self.switch_to else { return self.thread(cx).current_effort(cx) };
+        let efforts = self.current_model(cx).map_or_default(|model| model.efforts);
+        to.effort
+            .clone()
+            .or_else(|| self.thread(cx).catalog_of(to.agent, cx).1)
+            .filter(|effort| efforts.contains(effort))
     }
 
     fn models(&self, cx: &App) -> Vec<ModelOption> {
-        self.thread(cx).models(cx)
+        match &self.switch_to {
+            Some(to) => self.thread(cx).catalog_of(to.agent, cx).0,
+            None => self.thread(cx).models(cx),
+        }
     }
 
     fn can_send(&self, cx: &App) -> bool {
@@ -632,7 +662,7 @@ impl ChatView {
     /// Whether the thread's agent is on; one the user turned off keeps its threads readable but takes no messages.
     pub(super) fn agent_enabled(&self, cx: &App) -> bool {
         self.agents
-            .get(self.active(cx))
+            .get(self.shown(cx))
             .is_none_or(|agent| crate::ui::settings::store().read(|settings| settings.agent_enabled(agent.kind)))
     }
 
@@ -648,6 +678,11 @@ impl ChatView {
         if thread.meta(cx).is_none() && thread.bot.is_none() {
             crate::ui::workspace::WorkspaceView::note_pick(&self.cwd, thread.in_worktree);
         }
+        // Another agent picked: the thread goes on with it first, then the message follows the handoff.
+        if let Some(to) = self.switch_to.clone() {
+            self.submit_switched(to, text, images, window, cx);
+            return;
+        }
         // While a turn runs, the message goes at the earliest point the agent can take it in.
         let busy = self.transcript(cx).busy && self.thread(cx).has_session();
         if busy {
@@ -656,6 +691,35 @@ impl ChatView {
         } else if self.runner.update(cx, |runner, cx| runner.send_user(text, Vec::new(), images, cx)) {
             self.input.update(cx, |input, cx| input.clean(window, cx));
         }
+    }
+
+    /// Sends `text` after the thread went on with `to`; the pick stays, with why, when it can't.
+    fn submit_switched(
+        &mut self,
+        to: ContinueWith,
+        text: String,
+        images: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.workspace.clone() else { return };
+        let (view, thread) = (cx.entity(), ar_tasks::ThreadRef { repo: self.cwd.clone(), id: self.id.clone() });
+        // After this event: the workspace draws this chat again as the thread changes hands.
+        window.defer(cx, move |window, cx| {
+            let done = workspace
+                .update(cx, |workspace, cx| workspace.continue_thread(&thread, &to, &ar_tasks::Role::Operator, cx));
+            match done {
+                Ok(Ok(_)) => view.update(cx, |this, cx| {
+                    this.switch_to = None;
+                    this.refresh_placeholder(window, cx);
+                    this.runner.update(cx, |runner, cx| runner.queue_user(text, Vec::new(), images, cx));
+                    this.input.update(cx, |input, cx| input.clean(window, cx));
+                    cx.notify();
+                }),
+                Ok(Err(err)) => window.push_notification(Notification::error(err), cx),
+                Err(_) => {}
+            }
+        });
     }
 
     fn answer(&mut self, index: usize, allow: bool, cx: &mut Context<Self>) {
@@ -671,15 +735,43 @@ impl ChatView {
     }
 
     fn set_model(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(to) = &mut self.switch_to {
+            to.model = Some(id.to_owned());
+            to.effort = None;
+            cx.notify();
+            return;
+        }
         self.runner.update(cx, |runner, cx| runner.set_model(id, cx));
     }
 
     fn set_effort(&mut self, effort: &str, cx: &mut Context<Self>) {
+        if let Some(to) = &mut self.switch_to {
+            to.effort = Some(effort.to_owned());
+            cx.notify();
+            return;
+        }
         self.runner.update(cx, |runner, cx| runner.set_effort(effort, cx));
     }
 
-    fn select_agent(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.runner.update(cx, |runner, cx| runner.select_agent(index, cx));
+    /// Picks the agent in the model picker: the thread's own before it starts; after, the one
+    /// the next message carries the thread over to (the thread's own again clears it).
+    fn select_agent(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.transcript(cx).items.is_empty() {
+            self.runner.update(cx, |runner, cx| runner.select_agent(index, cx));
+            return;
+        }
+        let Some(kind) = self.agents.get(index).map(|agent| agent.kind) else { return };
+        self.switch_to =
+            (index != self.active(cx)).then_some(ContinueWith { agent: kind, model: None, effort: None, reason: None });
+        self.refresh_placeholder(window, cx);
+        cx.notify();
+    }
+
+    /// The message box names the agent the next message goes to: the one picked to go on with, or the thread's.
+    fn refresh_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = self.switch_to.as_ref().map(|to| to.agent).or_else(|| self.thread(cx).agent_kind());
+        let placeholder = kind.map_or_default(|kind| format!("Message {}", kind.name()));
+        self.input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
     }
 
     /// Shows the items from `first` on, which were added or changed.

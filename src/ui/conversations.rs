@@ -853,21 +853,15 @@ impl WorkspaceView {
                     }
                 } else if state != ThreadState::Running {
                     let (repo, id, workspace) = (repo.clone(), id.clone(), workspace.clone());
-                    let thread = ThreadRef { repo: repo.clone(), id: id.clone() };
-                    let picker = workspace.clone();
-                    menu = menu
-                        .when(!is_bot_home, |menu| {
-                            menu.item(PopupMenuItem::new("Mark done").on_click(move |_, window, cx| {
-                                workspace.update(cx, |this, cx| {
-                                    if !this.runners.get(&id).is_some_and(|runner| runner.read(cx).is_busy()) {
-                                        this.mark_done(&repo, &id, window, cx);
-                                    }
-                                });
-                            }))
-                        })
-                        .item(PopupMenuItem::new("Continue with…").on_click(move |_, window, cx| {
-                            picker.update(cx, |this, cx| this.pick_continuation(&thread, None, window, cx));
-                        }));
+                    menu = menu.when(!is_bot_home, |menu| {
+                        menu.item(PopupMenuItem::new("Mark done").on_click(move |_, window, cx| {
+                            workspace.update(cx, |this, cx| {
+                                if !this.runners.get(&id).is_some_and(|runner| runner.read(cx).is_busy()) {
+                                    this.mark_done(&repo, &id, window, cx);
+                                }
+                            });
+                        }))
+                    });
                 }
                 with_delete_chat(menu, workspace.clone(), thread_ref.clone(), can_delete)
             })

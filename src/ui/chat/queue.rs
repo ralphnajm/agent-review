@@ -10,7 +10,7 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::{ChatView, TOOL_RADIUS};
-use crate::runner::{ContinueWith, ThreadRunner};
+use crate::runner::ThreadRunner;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::delivery::{Origin, Queued};
@@ -131,9 +131,8 @@ impl ChatView {
 
 impl ChatView {
     /// The usage limit that holds the thread, while one does: why its agent
-    /// is out and until when, and the ways to go on now: with another agent
-    /// that has room by routing's rules (named when there's one, else the
-    /// picker), or trying the same again. Nothing moves until someone asks.
+    /// is out and until when, and trying the same again; going on with another
+    /// agent is picking it in the message box. Nothing moves until someone asks.
     /// Someone's pause says who paused it and why, with Resume.
     pub(super) fn render_paused(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let thread = self.thread(cx);
@@ -171,36 +170,6 @@ impl ChatView {
             .into(),
             (None, None) => format!("{agent} is out until its usage limit resets").into(),
         };
-        // Another agent that takes work now by routing's rules, with the model it would start with.
-        let other = limit.as_ref().and_then(|limit| limit.to);
-        let continue_label: SharedString = match other {
-            Some(kind) => {
-                let model = thread.model_of(kind, None, cx).ok().flatten();
-                format!("Continue with {}", crate::agents::label(kind, model.as_ref())).into()
-            }
-            None => "Continue with…".into(),
-        };
-        let continue_with = self.workspace.clone().filter(|_| pause.is_limit()).map(|workspace| {
-            let thread = thread_ref.clone();
-            Button::new("continue-with")
-                .icon(icon(IconName::CornerDownRight, IconSize::Sm))
-                .label(continue_label)
-                .ghost()
-                .small()
-                .on_click(move |_, window, cx| {
-                    let (workspace, thread) = (workspace.clone(), thread.clone());
-                    // After this click: the workspace draws this chat again as the thread changes hands.
-                    window.defer(cx, move |window, cx| {
-                        let _ = workspace.update(cx, |workspace, cx| match other {
-                            Some(agent) => {
-                                let to = ContinueWith { agent, model: None, effort: None, reason: None };
-                                workspace.continue_now(&thread, &to, window, cx);
-                            }
-                            None => workspace.pick_continuation(&thread, None, window, cx),
-                        });
-                    });
-                })
-        });
         Some(
             h_flex()
                 .id("paused")
@@ -224,7 +193,6 @@ impl ChatView {
                         .text_color(theme.muted_foreground)
                         .child(when),
                 )
-                .children(continue_with)
                 .child(
                     Button::new("resume-now")
                         .icon(icon(IconName::Play, IconSize::Sm))
