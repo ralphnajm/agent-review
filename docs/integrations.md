@@ -731,6 +731,12 @@ detail is.
 
 ### 4. Linear pull: issues, comments and teammates
 
+- **Built** (AH-242). Limits it keeps: Linear's rate-limit headers aren't read (the curl helper returns
+  none), so a `RATELIMITED` answer is a failed pull that backs off; an issue's first 30 comments, 20
+  subscribers and 20 relations come with it (later comments arrive through the comment poll); an issue
+  something refers to is fetched one level deep, and only for chosen teams. Pulled changes never notify,
+  route work or start an agent. The read-only rule is in `permissions::admit` and the page controls, each
+  marked `until AH-243 (ticket 5)`.
 - **Purpose.** Linear issues of the chosen teams appear as tickets and stay current, read-only for
   now (sections 2 "Pull", 3 "Linear" and 5). Add the `ar-linear` crate (wire types, queries,
   recorded fixtures) and `ar_tasks::hosted` (`Pulled`, `HostedAction::Store`, upsert by

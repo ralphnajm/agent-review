@@ -310,7 +310,10 @@ pub fn connectors(hub: &Arc<Hub>) -> Vec<Box<dyn Connector>> {
         repos: Arc::new(|| crate::data::settings().read(|settings| settings.repos.clone())),
     };
     vec![
-        Box::new(ar_linear::LinearConnector::new(Arc::new(|| token(Host::Linear)))),
+        Box::new(
+            ar_linear::LinearConnector::new(Arc::new(|| token(Host::Linear)))
+                .with_on_screen(Arc::new(crate::connectors::tasks_on_screen)),
+        ),
         Box::new(ar_github::GithubConnector::new(github)),
     ]
 }

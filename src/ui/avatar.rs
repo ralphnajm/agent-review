@@ -112,5 +112,9 @@ pub fn actor_mark(actor: &Actor, repo: Option<&Path>, size: IconSize, cx: &App) 
         Actor::Agent { .. } => icon(IconName::Sparkles, size).text_color(theme.muted_foreground).into_any_element(),
         Actor::Bot { .. } => icon(IconName::Bot, size).text_color(theme.muted_foreground).into_any_element(),
         Actor::App => icon(IconName::CircleDot, size).text_color(theme.muted_foreground).into_any_element(),
+        Actor::Person { .. } => icon(IconName::CircleUser, size).text_color(theme.muted_foreground).into_any_element(),
+        Actor::Host { host } => {
+            super::assets::host_icon(*host).size(size.px()).text_color(theme.muted_foreground).into_any_element()
+        }
     }
 }

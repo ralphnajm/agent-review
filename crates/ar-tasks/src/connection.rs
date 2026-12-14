@@ -8,12 +8,13 @@
 //! reports `NeedsSignIn` without one. The app changes a connection (a token
 //! saved, a choice made); the connector alone records what the host said.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use ar_data::{Action, Actor, Entity, Error, Reader, Refused, Tx};
 use serde::{Deserialize, Serialize};
 
+use crate::model::Status;
 use crate::remote::{Account, Host};
 
 /// A Linear team.
@@ -23,6 +24,81 @@ pub struct Team {
     /// What its tickets are numbered after: `WW`.
     pub key: String,
     pub name: String,
+}
+
+/// One workflow state of a Linear team, as Linear has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowState {
+    pub id: String,
+    pub name: String,
+    /// Linear's type: `triage`, `backlog`, `unstarted`, `started`, `completed` or `canceled`.
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+impl WorkflowState {
+    /// The status a state of this type means here, until the team's map says otherwise.
+    pub fn default_status(&self) -> Status {
+        match self.kind.as_str() {
+            "unstarted" => Status::ToDo,
+            "started" if self.name.to_lowercase().contains("review") => Status::InReview,
+            "started" => Status::InDevelopment,
+            "completed" => Status::Done,
+            "canceled" => Status::Cancelled,
+            // Backlog and triage.
+            _ => Status::Backlog,
+        }
+    }
+}
+
+/// Both directions between one team's workflow states and our statuses.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StateMap {
+    /// Its states, in Linear's order.
+    #[serde(default)]
+    pub states: Vec<WorkflowState>,
+    /// State id → our status.
+    #[serde(default)]
+    pub into: BTreeMap<String, Status>,
+    /// Our status → the state id it's sent as; a status with none is set here and not sent
+    /// (Blocked, and In review when no state is named for review).
+    #[serde(default)]
+    pub out: Vec<(Status, String)>,
+}
+
+impl StateMap {
+    /// The default map of `states`, which must be in Linear's order.
+    pub fn build(states: Vec<WorkflowState>) -> Self {
+        let mut map = Self::default();
+        map.merge(states);
+        map
+    }
+
+    /// Learns of `fresh` (the team's states, in Linear's order): states not seen get their
+    /// default, gone ones are dropped, and what was mapped stays as it is.
+    pub fn merge(&mut self, fresh: Vec<WorkflowState>) {
+        for state in &fresh {
+            self.into.entry(state.id.clone()).or_insert_with(|| state.default_status());
+        }
+        self.into.retain(|id, _| fresh.iter().any(|state| state.id == *id));
+        self.out.retain(|(_, id)| fresh.iter().any(|state| state.id == *id));
+        for status in Status::ALL {
+            if status == Status::Blocked || self.out.iter().any(|(has, _)| *has == status) {
+                continue;
+            }
+            // The first state of the matching type; In review only for a state named for it.
+            let state = fresh.iter().find(|state| self.into.get(&state.id) == Some(&status));
+            if let Some(state) = state {
+                self.out.push((status, state.id.clone()));
+            }
+        }
+        self.states = fresh;
+    }
+
+    pub fn state(&self, id: &str) -> Option<&WorkflowState> {
+        self.states.iter().find(|state| state.id == id)
+    }
 }
 
 /// A repo of the user's with a github.com origin.
@@ -87,6 +163,9 @@ pub struct Connection {
     pub repos: Vec<HostedRepo>,
     #[serde(default)]
     pub scope: Scope,
+    /// Linear: each team's states and how they map to statuses, by team id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub states: BTreeMap<String, StateMap>,
     /// Why the host refused the token, for showing under its field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_error: Option<String>,
@@ -114,6 +193,7 @@ impl Connection {
             teams: Vec::new(),
             repos: Vec::new(),
             scope: Scope::default(),
+            states: BTreeMap::new(),
             token_error: None,
             from_cli: false,
             on: true,

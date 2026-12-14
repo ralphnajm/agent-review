@@ -340,7 +340,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn notice_group(&self, thread: &ThreadRef) -> String {
-        self.worker_ticket(thread).map_or_else(|| thread.id.clone(), |task| task.id.to_string())
+        self.worker_ticket(thread).map_or_else(|| thread.id.clone(), ar_tasks::Task::key)
     }
 
     /// The latest instruction in the worker's conversation came from this bot.

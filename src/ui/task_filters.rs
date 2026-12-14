@@ -154,6 +154,8 @@ impl Subject for TaskItem<'_> {
                 Actor::Bot { id } => vec!["bots".into(), format!("bot:{id}")],
                 Actor::Agent { .. } => one("agents"),
                 Actor::App => one("app"),
+                Actor::Person { .. } => one("people"),
+                Actor::Host { .. } => one("host"),
             },
             "priority" => one(priority_key(task.priority)),
             "host" => one(host_key(task.remote.as_ref().map(|remote| remote.host))),

@@ -77,9 +77,10 @@ pub enum DocPaneEvent {
 pub(super) fn author(actor: &Actor) -> String {
     match actor {
         Actor::Operator => "You".to_owned(),
-        Actor::Bot { id } => id.clone(),
+        Actor::Bot { id } | Actor::Person { id } => id.clone(),
         Actor::Agent { .. } => "Agent".to_owned(),
         Actor::App => "The app".to_owned(),
+        Actor::Host { host } => host.label().to_owned(),
     }
 }
 

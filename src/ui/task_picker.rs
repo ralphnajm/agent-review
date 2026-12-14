@@ -13,7 +13,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_component::popover::Popover;
-use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use serde::{Deserialize, Serialize};
 
 use super::board::status_icon;
@@ -41,7 +41,21 @@ pub enum Field {
     Watchers,
 }
 
+// until AH-243 (ticket 5): Linear tickets are read-only here, so a control that changes what Linear
+// owns is disabled with this as its tooltip. Remove this, its callers and `Field::synced` with it.
+/// Why `task`'s fields that its host owns can't be changed here yet, when it's hosted.
+pub(super) fn hosted_read_only(task: &Task) -> Option<SharedString> {
+    let remote = task.remote.as_ref()?;
+    Some(format!("{} tickets are read-only here for now", remote.host.label()).into())
+}
+
 impl Field {
+    // until AH-243 (ticket 5)
+    /// Whether the field is one its host owns: the agent and the repo are only here.
+    fn synced(self) -> bool {
+        !matches!(self, Self::Agent | Self::Repo)
+    }
+
     /// The picker's search placeholder.
     fn prompt(self) -> &'static str {
         match self {
@@ -351,6 +365,12 @@ impl WorkspaceView {
     /// Opens the picker of `field` for `target`, with its search focused.
     pub(super) fn open_picker(&mut self, field: Field, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         if self.props_of(target).is_none() {
+            return;
+        }
+        // until AH-243 (ticket 5)
+        if field.synced()
+            && matches!(target, Target::Task(id) if self.tasks.tasks().get_including_deleted(id).is_some_and(|task| hosted_read_only(task).is_some()))
+        {
             return;
         }
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(field.prompt()));
@@ -829,14 +849,27 @@ impl WorkspaceView {
         let id = SharedString::from(format!("chip-{field:?}-{target:?}"));
         // A wide chip is a row of the properties sidebar: its height, inset and hover.
         let row = ButtonCustomVariant::new(cx).hover(cx.theme().secondary).active(cx.theme().secondary);
+        // until AH-243 (ticket 5): a hosted ticket's chip says it's read-only, and what its host calls the state.
+        let hosted = match target {
+            Target::Task(task) if field.synced() => self.tasks.tasks().get_including_deleted(task).and_then(|task| {
+                let why = hosted_read_only(task)?;
+                Some(match (&task.remote_state, field) {
+                    (Some(state), Field::Status) => format!("{} there. {why}", state.name),
+                    _ => why.to_string(),
+                })
+            }),
+            _ => None,
+        };
         let trigger = Button::new(id.clone())
             .small()
+            .disabled(hosted.is_some())
             .when(wide, |button| button.custom(row).w_full().h_8().px_2())
             .when(!wide, |button| button.outline().rounded_full())
             .child(h_flex().w_full().gap_2().child(content))
-            .tooltip(match field.key() {
-                Some(key) => format!("{} ({key})", field.prompt().trim_end_matches('…')),
-                None => field.prompt().trim_end_matches('…').to_owned(),
+            .tooltip(match (&hosted, field.key()) {
+                (Some(why), _) => why.clone(),
+                (None, Some(key)) => format!("{} ({key})", field.prompt().trim_end_matches('…')),
+                (None, None) => field.prompt().trim_end_matches('…').to_owned(),
             });
         let on_change = view.clone();
         Popover::new(SharedString::from(format!("picker-{field:?}-{target:?}")))

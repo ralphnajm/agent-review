@@ -3,7 +3,7 @@ name = "ar-linear"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
-description = "Linear: its GraphQL API, and the connector that checks the connection"
+description = "Linear: its GraphQL API, and the connector that checks the connection and pulls issues"
 license = "MIT"
 publish = false
 
@@ -11,6 +11,8 @@ publish = false
 ar-data = { path = "../ar-data" }
 ar-http = { path = "../ar-http" }
 ar-tasks = { path = "../ar-tasks" }
+jiff.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 

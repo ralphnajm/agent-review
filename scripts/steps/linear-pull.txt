@@ -1,0 +1,56 @@
+# Linear issues arrive as tickets: connecting with a key and picking the team WW imports its open
+# issues page by page (WW-1 to WW-4, one of them archived there), their comments and the
+# teammates, and the key's owner becomes the operator. Recorded responses only
+# (scripts/fake-curl.sh): nothing reaches Linear. The tickets are read-only here for now, and
+# the one on screen follows Linear: when WW-1 moves to QA there, its page shows it.
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+window
+# A good key reads who it is; the team isn't imported until it's picked.
+settled
+click 930 234
+type lin_api_good
+key Return
+within 15 entity connection id=linear viewer.login=ada on=true
+sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.remote.host') = 'linear' => 0
+click 1142 441
+within 15 entity connection id=linear scope.teams.0=3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10
+# Every issue of the team comes in, hosted: their keys are Linear's, the numbers their own.
+within 30 entity task remote.key=WW-4 deleted=true status=done
+sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.remote.host') = 'linear' => 4
+sql SELECT count(*) FROM entities WHERE kind = 'task' AND id LIKE 'h%' => 4
+sql SELECT count(*) FROM entities WHERE kind = 'task_counter' => 0
+entity task remote.key=WW-1 status=in_development priority=high title="Sync the board" aliases.0=OPS-7 remote_state.name="In Progress"
+entity task remote.key=WW-3 status=in_review assignee.type=person
+# The parent and the blocker are tickets of the store.
+sql SELECT json_extract(p.body, '$.remote.key') FROM entities c JOIN entities p ON p.kind = 'task' AND p.id = json_extract(c.body, '$.parent') WHERE c.kind = 'task' AND json_extract(c.body, '$.remote.key') = 'WW-2' => WW-1
+sql SELECT json_extract(b.body, '$.remote.key') FROM entities c JOIN entities b ON b.kind = 'task' AND b.id = json_extract(c.body, '$.blocked_by[0]') WHERE c.kind = 'task' AND json_extract(c.body, '$.remote.key') = 'WW-2' => WW-3
+# The states come as the team's map; the teammates as people, the key's owner as the operator.
+sql SELECT json_extract(body, '$.states."3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10".into."ww-state-review"') FROM entities WHERE kind = 'connection' AND id = 'linear' => in_review
+entity person accounts.linear.login=grace name="Grace Hopper"
+sql SELECT json_extract(body, '$.accounts.linear.id') FROM entities WHERE kind = 'person' AND id = 'operator' => 7a1c0f3e-5d2b-4e8a-9c61-0b2f4d8e1a35
+sql SELECT count(*) FROM entities WHERE kind = 'person' => 3
+# Their comments, by the people who wrote them there, and the history the host wrote.
+sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.type') = 'comment' => 2
+sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.remote.id') = 'cm-1' AND json_extract(body, '$.actor.type') = 'person' => 1
+# On the board they carry Linear's mark, and the page is read-only.
+click Tasks
+click All tasks, 3
+text WW-1 Sync the board
+shot board
+click WW-1 Sync the board
+disabled Delete task
+disabled Add subtask
+shot ticket
+# While it's on screen it follows Linear: WW-1 moves to QA there, and a comment comes in.
+sh printf updated > "$XDG/state/linear-stage"
+within 40 entity task remote.key=WW-1 remote_state.name=QA
+sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.remote.id') = 'cm-3' => 1
+shot followed
+# Nothing the app wrote reaches Linear, and no key is in the data.
+sh ! grep -aq lin_api_good "$HUB"*
+sh ! grep -rq lin_api_good "$XDG/config"
+sh test "$(grep -vc '^https://api.linear.app/graphql$' "$XDG/state/fake-curl.log")" = 0
+sh ! grep -q -i -e mutation "$XDG/state/fake-curl.ops"

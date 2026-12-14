@@ -456,7 +456,7 @@ impl WorkspaceView {
 
     pub(super) fn task_card(&self, id: TaskId, text: String) -> MessageCard {
         let task = self.tasks.tasks().get_including_deleted(id);
-        let title = task.map_or_else(|| id.to_string(), |task| format!("{} · {}", task.id, task.title));
+        let title = task.map_or_else(|| id.to_string(), |task| format!("{} · {}", task.key(), task.title));
         let source =
             task.and_then(|task| task.threads.executing.as_ref()).and_then(|thread| self.message_source(thread));
         MessageCard { title, text, source }

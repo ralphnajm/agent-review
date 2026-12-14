@@ -16,7 +16,7 @@ use gpui_component::dialog::{Confirm, DialogFooter};
 use gpui_component::input::{Escape, Input, InputEvent, InputState, TextareaState};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::text::TextView;
-use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use jiff::tz::TimeZone;
 
 use super::attachments;
@@ -26,10 +26,10 @@ use super::hover_card::{self, HoverCardExt as _, Target as Link};
 use super::places;
 use super::sidebar::path_name;
 use super::task_files::{self, Editor};
-use super::task_picker::{Field, Target, mark_slot, priority_label, priority_mark};
+use super::task_picker::{Field, Target, hosted_read_only, mark_slot, priority_label, priority_mark};
 use super::workspace::WorkspaceView;
 use crate::clock::now;
-use crate::ui::assets::{agent_icon, app_mark};
+use crate::ui::assets::{agent_icon, app_mark, host_icon};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::resize_handle::{Side, Split, pane_toggle, pane_visible, show_pane, workspace_width};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -186,7 +186,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn clear_task_page(&mut self) {
-        self.board.page.selected = None;
+        self.board.page.select(None);
         self.board.page.editing = None;
         self.board.page.comment = None;
         self.board.page.subtask = None;
@@ -247,7 +247,8 @@ impl WorkspaceView {
         if fresh {
             side.page = super::board::TaskPage { comment, ..super::board::TaskPage::default() };
         }
-        side.page.selected = Some(id);
+        side.page.select(Some(id));
+        self.refresh_hosted(id, cx);
         cx.notify();
         true
     }
@@ -268,6 +269,10 @@ impl WorkspaceView {
     /// Turns the task's title into a field, in place.
     pub(super) fn start_editing(&mut self, host: PageHost, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(task) = self.tasks.tasks().get(id).cloned() else { return };
+        // until AH-243 (ticket 5)
+        if hosted_read_only(&task).is_some() {
+            return;
+        }
         let title = cx.new(|cx| {
             let mut input = InputState::new(window, cx).placeholder("Task title");
             input.set_value(task.title.clone(), window, cx);
@@ -296,6 +301,10 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let Some(task) = self.tasks.tasks().get(id).cloned() else { return };
+        // until AH-243 (ticket 5)
+        if hosted_read_only(&task).is_some() {
+            return;
+        }
         let dirs = Editor::Purpose(id).dirs(&FileStore::app());
         let purpose = cx.new(|cx| {
             let mut input =
@@ -400,6 +409,10 @@ impl WorkspaceView {
 
     pub(super) fn add_comment(&mut self, host: PageHost, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(id), Some(input)) = (self.page(host).selected, self.page(host).comment.clone()) else { return };
+        // until AH-243 (ticket 5)
+        if self.tasks.tasks().get(id).is_some_and(|task| hosted_read_only(task).is_some()) {
+            return;
+        }
         // Names typed without the picker count as mentions too.
         let text = ar_tasks::mentions::resolve(input.read(cx).value().trim(), &self.mentionable());
         let blocking = self.page(host).blocking == Some(id);
@@ -430,6 +443,15 @@ impl WorkspaceView {
 
     /// Opens the box for a subtask's title under the subtasks.
     fn open_subtask(&mut self, host: PageHost, window: &mut Window, cx: &mut Context<Self>) {
+        // until AH-243 (ticket 5)
+        if self
+            .page(host)
+            .selected
+            .and_then(|id| self.tasks.tasks().get(id))
+            .is_some_and(|task| hosted_read_only(task).is_some())
+        {
+            return;
+        }
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Subtask title"));
         cx.subscribe_in(&input, window, move |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { .. } => this.add_subtask(host, window, cx),
@@ -582,6 +604,8 @@ impl WorkspaceView {
         let title_input = editing.and_then(|editing| editing.title.clone());
         let purpose_input = editing.and_then(|editing| editing.purpose.clone());
 
+        // until AH-243 (ticket 5)
+        let read_only = hosted_read_only(&task);
         let title = match title_input {
             Some(input) => div().child(Input::new(&input).large()).into_any_element(),
             None => div()
@@ -591,6 +615,9 @@ impl WorkspaceView {
                 .cursor_text()
                 .on_click(cx.listener(move |this, _, window, cx| this.start_editing(host, id, window, cx)))
                 .child(SharedString::from(task.title.clone()))
+                .when_some(read_only.clone(), |el, why| {
+                    el.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(why.clone()).build(window, cx))
+                })
                 .into_any_element(),
         };
         let purpose = match purpose_input {
@@ -615,6 +642,9 @@ impl WorkspaceView {
                 .text_color(theme.muted_foreground)
                 .on_click(cx.listener(move |this, _, window, cx| this.start_editing_purpose(host, id, window, cx)))
                 .child("Add description…")
+                .when_some(read_only.clone(), |el, why| {
+                    el.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(why.clone()).build(window, cx))
+                })
                 .into_any_element(),
             None => div()
                 .id("task-purpose")
@@ -627,6 +657,9 @@ impl WorkspaceView {
                     &task.files,
                     cx,
                 ))
+                .when_some(read_only.clone(), |el, why| {
+                    el.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(why.clone()).build(window, cx))
+                })
                 .into_any_element(),
         };
 
@@ -723,6 +756,8 @@ impl WorkspaceView {
                                             .label("Add subtask")
                                             .ghost()
                                             .small()
+                                            .disabled(read_only.is_some())
+                                            .when_some(read_only.clone(), Button::tooltip)
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.open_subtask(host, window, cx);
                                             })),
@@ -982,12 +1017,7 @@ impl WorkspaceView {
             .cursor_pointer()
             .hover(|style| style.bg(theme.secondary))
             .on_click(cx.listener(move |this, _, window, cx| this.open_ticket_at(host, other, window, cx)))
-            .child(
-                div()
-                    .text(Text::Xs, cx)
-                    .text_color(theme.muted_foreground)
-                    .child(SharedString::from(other.to_string())),
-            )
+            .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(SharedString::from(task.key())))
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(task.title.clone())))
             .child(self.assignee_avatar(&task.assignee, IconSize::Md, cx))
             .into_any_element()
@@ -1054,6 +1084,10 @@ impl WorkspaceView {
                 icon(IconName::Bot, IconSize::Md).text_color(theme.muted_foreground).into_any_element()
             }
             Actor::App => app_mark().size(IconSize::Md.px()).text_color(theme.muted_foreground).into_any_element(),
+            Actor::Person { id } => self.party_face(&ar_tasks::Party::Person { id: id.clone() }, IconSize::Md, cx),
+            Actor::Host { host } => {
+                host_icon(*host).size(IconSize::Md.px()).text_color(theme.muted_foreground).into_any_element()
+            }
         }
     }
 
@@ -1067,6 +1101,8 @@ impl WorkspaceView {
                 .thread(&thread.repo, &thread.id)
                 .map_or_else(|| "The agent".to_owned(), |meta| meta.agent.name().to_owned()),
             Actor::App => "Agent Hub".into(),
+            Actor::Person { id } => self.party_name(&ar_tasks::Party::Person { id: id.clone() }),
+            Actor::Host { host } => host.label().into(),
         }
     }
 
@@ -1078,6 +1114,8 @@ impl WorkspaceView {
             history.iter().enumerate().map(|(index, entry)| self.render_entry(task, index, entry, cx)).collect();
         let comment = self.page(host).comment.clone();
         let editor = Editor::Comment(task.id);
+        // until AH-243 (ticket 5)
+        let read_only = hosted_read_only(task);
         v_flex()
             .gap_3()
             .text(Text::Sm, cx)
@@ -1112,7 +1150,7 @@ impl WorkspaceView {
                                 ),
                         )
                     })
-                    .child(task_files::textarea(&comment).appearance(false))
+                    .child(task_files::textarea(&comment).appearance(false).disabled(read_only.is_some()))
                     .children(self.render_party_picker(host, cx))
                     .child(
                         h_flex()
@@ -1122,6 +1160,7 @@ impl WorkspaceView {
                             .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child("Ctrl+Enter"))
                             .child(if blocking {
                                 Button::new("send-comment")
+                                    .disabled(read_only.is_some())
                                     .icon(icon(IconName::CircleSlash, IconSize::Sm))
                                     .label("Block")
                                     .danger()
@@ -1134,7 +1173,8 @@ impl WorkspaceView {
                                     .icon(icon(IconName::ArrowUp, IconSize::Sm))
                                     .primary()
                                     .small()
-                                    .tooltip("Comment")
+                                    .disabled(read_only.is_some())
+                                    .tooltip(read_only.clone().unwrap_or_else(|| "Comment".into()))
                                     .on_click(
                                         cx.listener(move |this, _, window, cx| this.add_comment(host, window, cx)),
                                     )
@@ -1471,6 +1511,8 @@ impl WorkspaceView {
                         .h_8()
                         .px_2()
                         .accessibility_label("Delete task")
+                        .disabled(hosted_read_only(task).is_some())
+                        .when_some(hosted_read_only(task), Button::tooltip)
                         .custom(
                             ButtonCustomVariant::new(cx)
                                 .foreground(theme.muted_foreground)

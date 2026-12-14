@@ -704,9 +704,10 @@ impl ReviewScreen {
         }
         match actor {
             Actor::Operator => "You".into(),
-            Actor::Bot { id } => id.clone(),
+            Actor::Bot { id } | Actor::Person { id } => id.clone(),
             Actor::Agent { .. } => "The agent".into(),
             Actor::App => "Agent Hub".into(),
+            Actor::Host { host } => host.label().into(),
         }
     }
 

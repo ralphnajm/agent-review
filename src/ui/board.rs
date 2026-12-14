@@ -102,8 +102,10 @@ impl Board {
 /// One ticket page's state: the one in the main area, or one beside a chat.
 #[derive(Default)]
 pub struct TaskPage {
-    /// The task whose detail is open.
+    /// The task whose detail is open: change it with [`TaskPage::select`].
     pub selected: Option<TaskId>,
+    /// Keeps the selected ticket followed on its host while it's open.
+    pub on_screen: Option<crate::connectors::OnScreenTask>,
     /// The task page's comment box, for the selected task.
     pub comment: Option<Entity<gpui_component::input::TextareaState>>,
     /// The selected task's title or description, while being edited.
@@ -135,7 +137,24 @@ pub struct SidePage {
     pub page: TaskPage,
 }
 
+impl TaskPage {
+    /// Opens ticket `id`, or none: a hosted ticket on a page is read again from its host every
+    /// 15 seconds.
+    pub fn select(&mut self, id: Option<TaskId>) {
+        self.selected = id;
+        self.on_screen = id.map(crate::connectors::OnScreenTask::new);
+    }
+}
+
 impl WorkspaceView {
+    /// Asks for hosted ticket `id` to be read again from its host now; a local one has no host.
+    pub(super) fn refresh_hosted(&self, id: TaskId, cx: &mut App) {
+        let hosted = self.tasks.tasks().get_including_deleted(id).is_some_and(|task| task.remote.is_some());
+        if hosted {
+            crate::data::apply(ar_data::Actor::App, ar_tasks::HostedAction::Refresh { task: id }, cx);
+        }
+    }
+
     /// The state of the ticket page at `host`.
     pub(super) fn page(&self, host: PageHost) -> &TaskPage {
         match host {
@@ -510,7 +529,8 @@ impl WorkspaceView {
             self.board.picker = None;
             self.board.page.comment = (!deleted).then(|| Self::comment_box(PageHost::Board, id, window, cx));
         }
-        self.board.page.selected = Some(id);
+        self.board.page.select(Some(id));
+        self.refresh_hosted(id, cx);
         self.focus_board(window, cx);
         self.save_settings();
         cx.notify();
@@ -624,7 +644,7 @@ impl WorkspaceView {
         }
         self.show_rail(Rail::Tasks, cx);
         self.board.layout = Layout::List;
-        self.board.page.selected = None;
+        self.board.page.select(None);
         let mut board = FilterSet::default();
         board.toggle("assignee", "me");
         board.toggle("assignee", "agents");
@@ -1285,7 +1305,8 @@ impl WorkspaceView {
             .bg(theme.secondary.opacity(0.55))
             .cursor_pointer()
             .hover(|style| style.bg(theme.secondary))
-            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            // until AH-243 (ticket 5): a hosted card's status is its host's, so it isn't dragged.
+            .when(task.remote.is_none(), |card| card.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone())))
             .on_click(cx.listener(move |this, _, window, cx| this.select_task(id, window, cx)))
             .text(Text::Sm, cx)
             .child(

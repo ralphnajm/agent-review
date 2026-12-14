@@ -175,6 +175,10 @@ pub struct Task {
     /// `AH-N` if it was moved there. A hosted ticket is found by them too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
+    /// The state it's in on its host, by its own name and colour (`QA`),
+    /// which its status maps to: shown on hover over the status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_state: Option<RemoteState>,
     /// The files kept with it, in the order they were added: those its
     /// description and comments embed, and others (see [`crate::files`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -253,6 +257,15 @@ impl Task {
     pub fn goes_to_assignee(&self) -> bool {
         self.has_agent() && self.assignee != Assignee::Unassigned
     }
+}
+
+/// A workflow state as its host names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteState {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 /// A file kept with a task: a copy in the app's data, in the task's own
@@ -466,15 +479,25 @@ pub enum Actor {
     },
     /// The app itself, such as when a thread's state moved a task.
     App,
+    /// Someone else, known from a host (a Linear teammate): they never act
+    /// here, they're only named as who did something there.
+    Person {
+        id: String,
+    },
+    /// A host itself, when it didn't say who: Linear changed the ticket.
+    Host {
+        host: crate::remote::Host,
+    },
 }
 
 impl Actor {
-    /// The party it is: the operator, or a bot. An agent and the app act for others.
+    /// The party it is: the operator, a bot, or a teammate. An agent, the app and a host act for others.
     pub fn party(&self) -> Option<Party> {
         match self {
             Self::Operator => Some(Party::operator()),
             Self::Bot { id } => Some(Party::Bot { id: id.clone() }),
-            Self::Agent { .. } | Self::App => None,
+            Self::Person { id } => Some(Party::Person { id: id.clone() }),
+            Self::Agent { .. } | Self::App | Self::Host { .. } => None,
         }
     }
 }

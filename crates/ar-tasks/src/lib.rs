@@ -20,6 +20,7 @@
 //! - [`reviews`]: reviewed marks and review drafts in the data layer.
 //! - [`legacy`]: the tasks folder from before the data layer, imported once.
 //! - [`legacy_reviews`]: reviews as they were kept when they were tasks.
+//! - [`hosted`]: what a host's connector pulled, stored as hosted tickets, comments and people.
 //! - [`sync`]: keeping tasks and their threads in step.
 //! - [`routing`]: the agent a task that names none starts with.
 //! - [`routing_history`]: what ran on each task and how the work turned out.
@@ -30,6 +31,7 @@ pub mod data;
 pub mod documents;
 pub mod files;
 pub mod history;
+pub mod hosted;
 pub mod keys;
 pub mod legacy;
 pub mod legacy_reviews;
@@ -68,6 +70,7 @@ mod tests;
 pub use connection::{Connection, ConnectionAction};
 pub use data::TaskAction;
 pub use files::FileStore;
+pub use hosted::{HostedAction, Pulled};
 pub use model::{
     Actor, AgentSpec, Assignee, OPERATOR, Party, Priority, Ran, Status, Task, TaskFile, TaskId, ThreadRef,
 };

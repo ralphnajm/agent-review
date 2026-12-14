@@ -29,8 +29,8 @@ use ar_store::processes;
 use ar_store::thread_data;
 use ar_store::worktree_sweep::{self, SweepRequest};
 use ar_tasks::CodeReview;
-use ar_tasks::ReviewId;
 use ar_tasks::review_git::{self, MergeClaim, ReviewGitAction, ReviewGitRequest};
+use ar_tasks::{ReviewId, TaskId};
 
 use crate::agents;
 use crate::clock::now;
@@ -413,6 +413,37 @@ impl Drop for OnScreen {
 
 fn on_screen() -> Vec<ReviewId> {
     ON_SCREEN.lock().unwrap_or_else(PoisonError::into_inner).keys().copied().collect()
+}
+
+/// The tickets on a page, with how many pages show each.
+static TASKS_ON_SCREEN: Mutex<BTreeMap<TaskId, usize>> = Mutex::new(BTreeMap::new());
+
+/// Ticket `id` is on a page until this is dropped: the host's connector reads it again every
+/// 15 seconds meanwhile if it's a hosted one (and does nothing for a local one).
+pub struct OnScreenTask(TaskId);
+
+impl OnScreenTask {
+    pub fn new(id: TaskId) -> Self {
+        *TASKS_ON_SCREEN.lock().unwrap_or_else(PoisonError::into_inner).entry(id).or_default() += 1;
+        Self(id)
+    }
+}
+
+impl Drop for OnScreenTask {
+    fn drop(&mut self) {
+        let mut shown = TASKS_ON_SCREEN.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = shown.get_mut(&self.0) {
+            *count -= 1;
+            if *count == 0 {
+                shown.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// The tickets on a page now.
+pub fn tasks_on_screen() -> Vec<TaskId> {
+    TASKS_ON_SCREEN.lock().unwrap_or_else(PoisonError::into_inner).keys().copied().collect()
 }
 
 /// Git, as the sync engine's connector, and the only part of the app that

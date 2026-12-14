@@ -1827,6 +1827,8 @@ fn actor_name(actor: &Actor) -> String {
         Actor::Bot { id } => format!("bot:{id}"),
         Actor::Agent { thread } => format!("the agent of thread {}", thread.id),
         Actor::App => "Agent Hub".into(),
+        Actor::Person { id } => format!("person:{id}"),
+        Actor::Host { host } => host.label().into(),
     }
 }
 

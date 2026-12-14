@@ -1203,6 +1203,7 @@ impl Run<'_> {
             threads: TaskThreads::default(),
             remote: None,
             aliases: Vec::new(),
+            remote_state: None,
             files: self.files_added(Vec::new(), new.files),
             outcome: None,
             idle: false,
