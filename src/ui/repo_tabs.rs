@@ -12,12 +12,14 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::files::split_path;
 use super::icons::{IconName, icon};
 use super::repo_diff::RepoDiff;
 use super::repo_history::{HistoryEvent, RepoHistory};
+use super::repo_settings::RepoSettingsView;
 use super::resize_handle::{Split, pane_visible, workspace_width};
 use super::sizes::{IconSize, SizeExt as _, Text};
 use super::workspace::WorkspaceView;
@@ -25,10 +27,12 @@ use ar_store::ui_state::{Pane, RepoPage, RepoTab, RepoTabs};
 
 /// What a tab says: a file's name, or the file's name and the commit's short id.
 fn label(tab: &RepoTab) -> String {
-    let name = split_path(tab.path()).1;
     match tab {
-        RepoTab::File { .. } => name,
-        RepoTab::Commit { commit, .. } => format!("{name} @ {}", commit.get(..7).unwrap_or(commit)),
+        RepoTab::File { path } => split_path(path).1,
+        RepoTab::Commit { commit, path } => {
+            format!("{} @ {}", split_path(path).1, commit.get(..7).unwrap_or(commit))
+        }
+        RepoTab::Settings => "Settings".to_owned(),
     }
 }
 
@@ -79,6 +83,11 @@ impl WorkspaceView {
     /// Opens `path` of `repo` in a tab, or switches to its tab.
     pub(super) fn open_file_tab(&mut self, repo: &Path, path: &str, cx: &mut Context<Self>) {
         self.show_tab(repo, RepoTab::File { path: path.to_owned() }, cx);
+    }
+
+    /// Opens `repo`'s settings as a tab, or switches to it.
+    pub(super) fn open_settings_tab(&mut self, repo: &Path, cx: &mut Context<Self>) {
+        self.show_tab(repo, RepoTab::Settings, cx);
     }
 
     /// Opens what `commit` changed in `path` as a tab of its own, after the one showing.
@@ -143,7 +152,7 @@ impl WorkspaceView {
         let Some(repo) = self.sidebar.repo_page.as_ref().map(|page| page.repo.clone()) else { return };
         let active = self.active_tab(&repo);
         let history = self.repo_history(&repo, cx);
-        let path = active.as_ref().map(|tab| tab.path().to_owned());
+        let path = active.as_ref().and_then(RepoTab::path).map(str::to_owned);
         history.update(cx, |history, cx| history.show(path, cx));
         if let Some(RepoTab::Commit { commit, path }) = active {
             let diff = self.repo_diff(&repo, cx);
@@ -196,8 +205,11 @@ impl WorkspaceView {
         for (index, tab) in tabs.tabs.iter().enumerate() {
             let active = tabs.active == Some(index);
             let label = SharedString::from(label(tab));
-            let glyph =
-                if matches!(tab, RepoTab::Commit { .. }) { IconName::GitCommitVertical } else { IconName::File };
+            let glyph = match tab {
+                RepoTab::File { .. } => IconName::File,
+                RepoTab::Commit { .. } => IconName::GitCommitVertical,
+                RepoTab::Settings => IconName::Settings,
+            };
             let (select, middle, close) = (repo.to_path_buf(), repo.to_path_buf(), repo.to_path_buf());
             row = row.child(
                 h_flex()
@@ -280,11 +292,64 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// A repo's settings tab: its worktrees and agent setup, and Remove repo.
+    fn render_settings_tab(&mut self, repo: &Path, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let view = if let Some(view) = self.repo_settings_tabs.get(repo) {
+            view.clone()
+        } else {
+            let agent = self.agents.first().cloned();
+            let at = repo.to_path_buf();
+            let view = cx.new(|cx| {
+                let mut view = RepoSettingsView::new(at, agent, cx);
+                view.embed();
+                view
+            });
+            self.repo_settings_tabs.insert(repo.to_path_buf(), view.clone());
+            view
+        };
+        // Taking it off the list leaves its folder and its chats alone.
+        let removed = repo.to_path_buf();
+        let remove = Button::new("remove-repo")
+            .icon(icon(IconName::X, IconSize::Sm))
+            .label("Remove repo")
+            .small()
+            .outline()
+            .on_click(cx.listener(move |this, _, window, cx| this.remove_repo(&removed, window, cx)));
+        v_flex()
+            .size_full()
+            .overflow_y_scrollbar()
+            .child(
+                h_flex()
+                    .w_full()
+                    .max_w(px(760.))
+                    .mx_auto()
+                    .px_4()
+                    .pt_8()
+                    .pb_4()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text(Text::Sm, cx)
+                            .text_color(theme.muted_foreground)
+                            .child(SharedString::from(repo.display().to_string())),
+                    )
+                    .child(remove),
+            )
+            .child(div().w_full().max_w(px(760.)).mx_auto().px_4().pb_8().child(view))
+            .into_any_element()
+    }
+
     /// The main area of a repo open in Repos: its tabs over the tab showing (the overview
     /// with none), and the history panel beside, while it's shown.
     pub(super) fn render_repo_tabs(&mut self, repo: &Path, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let body = match self.active_tab(repo) {
             Some(RepoTab::Commit { commit, path }) => Some(self.render_commit_tab(repo, &commit, &path, cx)),
+            Some(RepoTab::Settings) => Some(self.render_settings_tab(repo, cx)),
             Some(RepoTab::File { .. }) => {
                 let panel = self.repo_files.get(repo).cloned();
                 panel.and_then(|panel| panel.update(cx, |panel, cx| panel.render_file(None, window, cx)))

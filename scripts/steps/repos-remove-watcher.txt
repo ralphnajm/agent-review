@@ -9,12 +9,14 @@ text Repos
 click Repos
 text alpha · trunk
 sh export alpha="$(dirname "$REPO")/alpha"; timeout 5 bash -c 'until (( $(awk -v folder="path=$alpha" -f "$HOME/live-watchers.awk" "$XDG"/state/agent-hub/logs/*.log) > 0 )); do sleep .05; done'
+# Settings has no Repos tab: a repo's settings are in Repos.
 click Demo · Settings
 text Search settings
-click Repos settings
+notext Repos settings
+click Repos
+rclick alpha · trunk
+click Settings
 text Remove repo
-# The repo shown is alpha, the first by name.
-text alpha
 click Remove repo
 sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'repos' AND body LIKE '%/alpha"%' => 0
 sh export alpha="$(dirname "$REPO")/alpha"; timeout 5 bash -c 'until [[ $(awk -v folder="path=$alpha" -f "$HOME/live-watchers.awk" "$XDG"/state/agent-hub/logs/*.log) == 0 ]]; do sleep .05; done'

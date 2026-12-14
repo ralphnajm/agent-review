@@ -27,6 +27,7 @@ same on Linux, macOS and Windows.
 ### Changed
 
 - Picking another agent in the message box's model picker of a conversation that has started carries it over to that agent when you send, history included, and goes on past a usage limit's pause. Picking a model of the same agent switches it as before.
+- A repo's settings open in Repos, as a tab beside its files (from its right-click menu or the Settings button of its overview), with its worktrees, its agent's setup and Remove repo. Settings no longer has a Repos tab.
 - A bot needs only a name and, if you like, starting instructions: the "what it's for" line is gone. A bot keeps its instructions.md up to date itself, and every fresh session starts from it. Bots that already have a purpose keep it.
 - An Upcoming row has no icon or hover buttons: its schedule reads in words ("Weekdays at 10:00", "Every 2 hours", "Monthly on the 1st at 09:00") instead of as a cron expression, and right-clicking it offers Run now, Pause or Resume, and Delete….
 - A done ticket's plan is archived, and the Documents explorer lists only documents that aren't archived. Archived documents still open from links, are found by Ctrl+P and are edited as any other; the document shows a quiet "Archived" mark and a Restore button.
@@ -405,6 +406,7 @@ A pre-release: Check for Updates offers it on the **Pre-releases** channel.
 
 ### Changed
 
+- A repo's settings open in Repos, as a tab beside its files (from its right-click menu or the Settings button of its overview), with its worktrees, its agent's setup and Remove repo. Settings no longer has a Repos tab.
 - **Posted Reviews** leads each comment with what you wrote, its file and lines above it in small print, and shows a
   preview of the code it covers. Each review is headed by the commit it is on, then when you posted it and how many of
   its comments are resolved.
@@ -428,6 +430,7 @@ A pre-release: Check for Updates offers it on the **Pre-releases** channel.
 
 ### Changed
 
+- A repo's settings open in Repos, as a tab beside its files (from its right-click menu or the Settings button of its overview), with its worktrees, its agent's setup and Remove repo. Settings no longer has a Repos tab.
 - Posted Reviews is a panel on the right instead of a dialog. It opens when you post a review or approve, so you can
   follow your agent's progress beside the code or the product. Ctrl+Shift+R, or Posted Reviews in the main menu,
   shows or hides it.
@@ -451,6 +454,7 @@ A pre-release: Check for Updates offers it on the **Pre-releases** channel.
 
 ### Changed
 
+- A repo's settings open in Repos, as a tab beside its files (from its right-click menu or the Settings button of its overview), with its worktrees, its agent's setup and Remove repo. Settings no longer has a Repos tab.
 - The list above the file panel is now the commits of the branch you're on, newest first, each with its author, instead
   of the versions your agent asked you to review. A green check marks the commits you reviewed: every file marked
   reviewed, or a review posted. Each commit shows the changes it made; when your agent asks you to review a branch or a
@@ -477,6 +481,7 @@ A pre-release: Check for Updates offers it on the **Pre-releases** channel.
 
 ### Changed
 
+- A repo's settings open in Repos, as a tab beside its files (from its right-click menu or the Settings button of its overview), with its worktrees, its agent's setup and Remove repo. Settings no longer has a Repos tab.
 - The whiteboard's tools, Undo and Redo have new icons, from [Phosphor](https://phosphoricons.com).
 - The colours are gone from the whiteboard's bar: select what you drew to change its colour.
 
@@ -496,6 +501,7 @@ A pre-release: Check for Updates offers it on the **Pre-releases** channel.
 
 ### Changed
 
+- A repo's settings open in Repos, as a tab beside its files (from its right-click menu or the Settings button of its overview), with its worktrees, its agent's setup and Remove repo. Settings no longer has a Repos tab.
 - The whiteboard is now [Excalidraw](https://excalidraw.com). Sticky notes and text are typed right where you put
   them, instead of in a box that pops up. Select anything you drew to move it, resize it, change its colour, font
   size or layer, or delete it; double-click a note or text to edit it. The **Select** tool is first in the bar, and
@@ -516,6 +522,7 @@ A pre-release: Check for Updates offers it on the **Pre-releases** channel.
 
 ### Changed
 
+- A repo's settings open in Repos, as a tab beside its files (from its right-click menu or the Settings button of its overview), with its worktrees, its agent's setup and Remove repo. Settings no longer has a Repos tab.
 - Drawing on the product is all you need to do: the pencil above the page freezes it into a screenshot, the drawing
   tools take the place of the browser's bar, as icons, and the pencil becomes **Done**, which adds your drawing to the
   review and takes you back to the page (Ctrl+Enter; Esc throws the drawing away). What you write on sticky notes and
@@ -547,6 +554,7 @@ A pre-release: Check for Updates offers it on the **Pre-releases** channel.
 
 ### Changed
 
+- A repo's settings open in Repos, as a tab beside its files (from its right-click menu or the Settings button of its overview), with its worktrees, its agent's setup and Remove repo. Settings no longer has a Repos tab.
 - Agent Review now only reviews versions your agent asks you to review. The current one opens by itself, and the
   button above the file panel lists them all, newest first, instead of the repository's history.
 
@@ -596,6 +604,7 @@ release to try it.
 
 ### Changed
 
+- A repo's settings open in Repos, as a tab beside its files (from its right-click menu or the Settings button of its overview), with its worktrees, its agent's setup and Remove repo. Settings no longer has a Repos tab.
 - Agent Review now needs WebKitGTK 2.44 or later (`webkitgtk6.0` on Fedora, `libwebkitgtk-6.0-4` on Ubuntu). It only
   starts once you open a product.
 
@@ -611,6 +620,7 @@ release to try it.
 
 ### Changed
 
+- A repo's settings open in Repos, as a tab beside its files (from its right-click menu or the Settings button of its overview), with its worktrees, its agent's setup and Remove repo. Settings no longer has a Repos tab.
 - **Self-Update** is now **Check for Updates**. It opens a dialog that checks for a newer release and tells you
   when you already have the latest one. When there is a newer one, it asks before updating.
 
@@ -653,6 +663,7 @@ release to try it.
 
 ### Changed
 
+- A repo's settings open in Repos, as a tab beside its files (from its right-click menu or the Settings button of its overview), with its worktrees, its agent's setup and Remove repo. Settings no longer has a Repos tab.
 - The line counts in a file's header are green and red, as in the file panel.
 - A file's header no longer says whether it is staged.
 
@@ -665,6 +676,7 @@ release to try it.
 
 ### Changed
 
+- A repo's settings open in Repos, as a tab beside its files (from its right-click menu or the Settings button of its overview), with its worktrees, its agent's setup and Remove repo. Settings no longer has a Repos tab.
 - The button for commenting on lines shows a plus again: press it to comment on the line, or drag it to pick more lines.
 - The **Post Review** button no longer shows an icon.
 
@@ -682,6 +694,7 @@ release to try it.
 
 ### Changed
 
+- A repo's settings open in Repos, as a tab beside its files (from its right-click menu or the Settings button of its overview), with its worktrees, its agent's setup and Remove repo. Settings no longer has a Repos tab.
 - **Posted Reviews** moved from its button in the top bar to the main menu (still Ctrl+Shift+R).
 - The button for commenting on lines shows a comment icon instead of a plus.
 
@@ -694,6 +707,7 @@ release to try it.
 
 ### Changed
 
+- A repo's settings open in Repos, as a tab beside its files (from its right-click menu or the Settings button of its overview), with its worktrees, its agent's setup and Remove repo. Settings no longer has a Repos tab.
 - Long lines wrap to fit the window instead of scrolling the review sideways.
 - Hovering a line shows a **+** button at its start: click it to comment on the line, or drag it
   up or down to comment on several lines. The lines are outlined in a blue box rather than
@@ -723,6 +737,7 @@ release to try it.
 
 ### Changed
 
+- A repo's settings open in Repos, as a tab beside its files (from its right-click menu or the Settings button of its overview), with its worktrees, its agent's setup and Remove repo. Settings no longer has a Repos tab.
 - Copy Feedback moved to the arrow next to Post Review; Ctrl+Shift+C still copies.
 - The main panel now shows every changed file in one scrolling view, so you can read through
   all the changes in one go. Each file's header stays at the top while you scroll through it.
@@ -744,6 +759,7 @@ release to try it.
 
 ### Changed
 
+- A repo's settings open in Repos, as a tab beside its files (from its right-click menu or the Settings button of its overview), with its worktrees, its agent's setup and Remove repo. Settings no longer has a Repos tab.
 - Comments already sent to the agent no longer appear in the diff. A button next to the file
   name shows how many there are and opens them above the diff, with the lines they were
   about, for reference.
@@ -757,6 +773,7 @@ release to try it.
 
 ### Changed
 
+- A repo's settings open in Repos, as a tab beside its files (from its right-click menu or the Settings button of its overview), with its worktrees, its agent's setup and Remove repo. Settings no longer has a Repos tab.
 - Clicking a line number no longer opens the comment box straight away: drag down the line
   numbers to select several lines, and the comment box opens when you release the button.
 - The "Comment on lines …" button for selected text is gone: select lines from the line numbers
@@ -790,6 +807,7 @@ release to try it.
 
 ### Changed
 
+- A repo's settings open in Repos, as a tab beside its files (from its right-click menu or the Settings button of its overview), with its worktrees, its agent's setup and Remove repo. Settings no longer has a Repos tab.
 - Wording no longer mentions Claude: Agent Review works with any coding agent, and the
   copied feedback can be pasted into whichever one you use.
 

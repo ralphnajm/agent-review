@@ -180,13 +180,10 @@ impl WorkspaceView {
         .detach();
     }
 
-    /// Opens Settings on `repo`'s settings.
-    fn open_repo_settings(&mut self, repo: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_app_settings(window, cx);
-        if let Some(page) = &self.app_settings {
-            let repo = repo.to_path_buf();
-            page.update(cx, |page, cx| page.open_repo(repo, window, cx));
-        }
+    /// Opens `repo`'s settings, as a tab of Repos.
+    fn open_repo_settings(&mut self, repo: &Path, cx: &mut Context<Self>) {
+        self.open_settings_tab(repo, cx);
+        self.show_rail(Rail::Repos, cx);
     }
 
     /// Starts a chat working in `repo`'s checkout.
@@ -353,8 +350,8 @@ impl WorkspaceView {
                 )
                 .item(
                     PopupMenuItem::new("Settings").icon(icon(IconName::Settings, IconSize::Sm)).on_click(
-                        move |_, window, cx| {
-                            let _ = settings.update(cx, |this, cx| this.open_repo_settings(&settings_repo, window, cx));
+                        move |_, _, cx| {
+                            let _ = settings.update(cx, |this, cx| this.open_repo_settings(&settings_repo, cx));
                         },
                     ),
                 )
@@ -510,8 +507,8 @@ impl WorkspaceView {
                                     .accessibility_label(SharedString::from(format!("Settings of {}", path_name(repo))))
                                     .ghost()
                                     .small()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_repo_settings(&settings_repo, window, cx);
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_repo_settings(&settings_repo, cx);
                                     })),
                             ),
                     )

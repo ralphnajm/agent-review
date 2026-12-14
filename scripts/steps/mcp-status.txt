@@ -45,7 +45,7 @@ text oauth-docs · Off
 click Use oauth-docs
 within 30 textmatch oauth-docs · Connected
 # The screen opened anew (another tab and back) asks again.
-click Repos settings
+click General settings
 click Agents settings
 scroll 800 500 30
 within 30 textmatch broken-tracker · Failed · Claude Code: Connection refused

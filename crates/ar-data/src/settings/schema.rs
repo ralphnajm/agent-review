@@ -29,9 +29,6 @@ pub enum Tab {
     General,
     Appearance,
     Agents,
-    /// Settings a repo changes for itself.
-    #[serde(alias = "projects")]
-    Repos,
     Integrations,
     Tasks,
     Keyboard,
@@ -40,11 +37,10 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 8] = [
         Self::General,
         Self::Appearance,
         Self::Agents,
-        Self::Repos,
         Self::Integrations,
         Self::Tasks,
         Self::Keyboard,
@@ -57,7 +53,6 @@ impl Tab {
             Self::General => "General",
             Self::Appearance => "Appearance",
             Self::Agents => "Agents",
-            Self::Repos => "Repos",
             Self::Integrations => "Integrations",
             Self::Tasks => "Tasks and reviews",
             Self::Keyboard => "Keyboard",
@@ -66,10 +61,9 @@ impl Tab {
         }
     }
 
-    /// The tabs with settings in them, and those the app draws itself
-    /// (Repos); the others aren't built yet.
+    /// The tabs with settings in them; the others aren't built yet.
     pub fn shown() -> Vec<Self> {
-        Self::ALL.into_iter().filter(|tab| *tab == Self::Repos || defs().iter().any(|def| def.tab == *tab)).collect()
+        Self::ALL.into_iter().filter(|tab| defs().iter().any(|def| def.tab == *tab)).collect()
     }
 }
 
@@ -553,16 +547,7 @@ mod tests {
         let shown = Tab::shown();
         assert_eq!(
             shown,
-            [
-                Tab::General,
-                Tab::Appearance,
-                Tab::Agents,
-                Tab::Repos,
-                Tab::Integrations,
-                Tab::Keyboard,
-                Tab::Storage,
-                Tab::About
-            ]
+            [Tab::General, Tab::Appearance, Tab::Agents, Tab::Integrations, Tab::Keyboard, Tab::Storage, Tab::About]
         );
     }
 

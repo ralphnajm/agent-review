@@ -203,6 +203,8 @@ pub struct WorkspaceView {
     pub(super) repo_history: HashMap<PathBuf, Entity<super::repo_history::RepoHistory>>,
     /// Each repo's open commit diff in Repos, once shown.
     pub(super) repo_diffs: HashMap<PathBuf, Entity<super::repo_diff::RepoDiff>>,
+    /// Each repo's settings tab in Repos, once shown.
+    pub(super) repo_settings_tabs: HashMap<PathBuf, Entity<RepoSettingsView>>,
     /// Each repo's remote and worktrees, as last read for its overview.
     pub(super) repo_facts: HashMap<PathBuf, super::repos::RepoFacts>,
     /// The document library: its tree in the sidebar and the document open.
@@ -470,6 +472,7 @@ impl WorkspaceView {
             repo_files: HashMap::new(),
             repo_history: HashMap::new(),
             repo_diffs: HashMap::new(),
+            repo_settings_tabs: HashMap::new(),
             repo_facts: HashMap::new(),
             documents,
             side_pages: HashMap::new(),
@@ -1392,6 +1395,7 @@ impl WorkspaceView {
         self.repo_files.remove(repo);
         self.repo_history.remove(repo);
         self.repo_diffs.remove(repo);
+        self.repo_settings_tabs.remove(repo);
         self.sidebar.repo_tabs.remove(repo);
         // Release the cache's ownership; any other view using it keeps it alive.
         self.folders.release(repo);
@@ -1475,12 +1479,11 @@ impl WorkspaceView {
         &mut self,
         _: &Entity<SettingsPage>,
         event: &PageEvent,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
             PageEvent::RestoreBot(id) => self.restore_deleted_bot(id, cx),
-            PageEvent::RemoveRepo(repo) => self.remove_repo(repo, window, cx),
             PageEvent::ClearReviewed(repo) => {
                 // At once, so the settings page shows none left as it draws again.
                 let clear = ar_tasks::reviews::ReviewAction::ClearMarks { repo: repo.clone() };
@@ -1576,7 +1579,7 @@ impl WorkspaceView {
         self.repo_settings = match (open, agent) {
             (false, Some(agent)) => {
                 let (repo, agent) = (repo.to_path_buf(), agent.clone());
-                Some(cx.new(|cx| RepoSettingsView::new(repo, agent, cx)))
+                Some(cx.new(|cx| RepoSettingsView::new(repo, Some(agent), cx)))
             }
             _ => None,
         };

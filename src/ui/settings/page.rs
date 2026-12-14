@@ -73,8 +73,6 @@ pub(super) struct Conflict {
 pub enum PageEvent {
     /// Bring the deleted bot `id` back from the trash.
     RestoreBot(String),
-    /// Take the repo off the list; its folder and chats stay.
-    RemoveRepo(PathBuf),
     /// Forget which files of the repo were reviewed.
     ClearReviewed(PathBuf),
 }
@@ -85,13 +83,8 @@ pub struct SettingsPage {
     pub(super) tab: Tab,
     /// The repos whose operator was asked for, from this page.
     pub(super) profiles_asked: std::collections::HashSet<PathBuf>,
-    /// The repo picked in the Repos tab, and its setup.
-    pub(super) repo: Option<PathBuf>,
-    pub(super) repo_view: Option<Entity<crate::ui::repo_settings::RepoSettingsView>>,
     /// The connections and the connectors' states, in the Integrations tab.
     pub(super) connections: Entity<crate::data::Live<super::sections::Integrations>>,
-    /// The picked repo's worktrees as last swept, and whether a sweep was asked for.
-    pub(super) worktrees: Option<(PathBuf, Entity<crate::data::Live<super::sections::Worktrees>>)>,
     /// The MCP servers every session gets, in the Agents tab.
     pub(super) servers_view: Option<Entity<crate::ui::mcp_servers::McpServersView>>,
     search: Entity<InputState>,
@@ -209,10 +202,7 @@ impl SettingsPage {
         }
         Self {
             profiles_asked: std::collections::HashSet::new(),
-            repo: None,
-            repo_view: None,
             connections,
-            worktrees: None,
             servers_view: None,
             tab: crate::ui::places::store().read(|state| state.settings_tab),
             search,
@@ -654,7 +644,7 @@ impl SettingsPage {
         if let Some(done) = group {
             children.extend(self.render_group_extras(done, cx));
         }
-        children.extend(self.render_sections(window, cx));
+        children.extend(self.render_sections(cx));
         if self.tab == Tab::Keyboard {
             children.push(
                 div()
@@ -728,7 +718,6 @@ fn tab_icon(tab: Tab) -> IconName {
         Tab::General => IconName::Settings,
         Tab::Appearance => IconName::Palette,
         Tab::Agents => IconName::Bot,
-        Tab::Repos => IconName::Folder,
         Tab::Integrations => IconName::Plug,
         Tab::Tasks => IconName::SquareKanban,
         Tab::Keyboard => IconName::Keyboard,
@@ -761,7 +750,7 @@ fn clear_folder(dir: &std::path::Path) -> std::io::Result<()> {
 }
 
 /// `bytes` for people: 12 KB, 3.4 MB.
-pub(super) fn size_label(bytes: u64) -> String {
+pub(crate) fn size_label(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
     #[allow(clippy::cast_precision_loss)]
     let mut size = bytes as f64;

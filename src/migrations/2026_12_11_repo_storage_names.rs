@@ -353,7 +353,8 @@ mod tests {
         assert!(!settings.general.desktop_notifications);
         assert_eq!(body("settings", "repo_defaults")["value"]["/repo"]["worktree"], true);
         let state = hub.read(ar_data::ui_state::read).unwrap();
-        assert_eq!(state.settings_tab, ar_data::settings::schema::Tab::Repos);
+        // `projects` became `repos`, which Settings no longer has: it opens on its first tab.
+        assert_eq!(state.settings_tab, ar_data::settings::schema::Tab::General);
         assert_eq!(state.repos[std::path::Path::new("/repo")].thread.as_deref(), Some("t1"));
         assert_eq!(state.sidebar.project.as_deref(), Some("p1"));
         assert_eq!(state.board_drafts.new_task.unwrap().properties, json!({"repo": "/repo", "in_project": "p1"}));

@@ -52,6 +52,8 @@ mod reviews_have_reviewers;
 mod reviews_merge_into_local_branches;
 #[path = "2026_12_09_routing_without_kinds.rs"]
 mod routing_without_kinds;
+#[path = "2026_12_14_settings_tab_without_repos.rs"]
+mod settings_tab_without_repos;
 #[path = "2026_12_04_split_task_assignments.rs"]
 mod split_task_assignments;
 #[path = "2026_12_11_task_external_as_remote.rs"]
@@ -125,6 +127,8 @@ pub const SCRIPTS: &[Script] = &[
     person_external_as_accounts::SCRIPT,
     // Last: reads plan records and tickets as stored now.
     done_ticket_plans_archived::SCRIPT,
+    // Raw UI state: after the script that renamed the `projects` tab to `repos`.
+    settings_tab_without_repos::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed.

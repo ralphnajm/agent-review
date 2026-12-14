@@ -11,24 +11,32 @@ use gpui::{
     AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
+use gpui_component::button::Button;
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 
 use crate::data::{self, Live};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::config::{Decision, RepoConfig, Scope};
-use ar_agents::{AgentKind, DetectedAgent, Source};
+use ar_agents::{DetectedAgent, Source};
 use ar_data::Actor;
 use ar_data::Entity as _;
 use ar_data::catalog::{Asked, CatalogAction, RepoSetup, repo_id};
+use ar_store::worktree_sweep::{self, SweepAction, SweepRequest, WorktreeSummary};
+
+/// The repo's worktrees as last swept, and whether a sweep waits.
+type Worktrees = (Option<WorktreeSummary>, bool);
 
 /// The widest the settings read.
 const COLUMN: f32 = 760.;
 
 pub struct RepoSettingsView {
     repo: PathBuf,
-    agent: DetectedAgent,
+    /// The agent whose setup is shown; none, only the worktrees are.
+    agent: Option<DetectedAgent>,
+    /// The worktrees the agents made in the repo, followed.
+    worktrees: Entity<Live<Worktrees>>,
     /// The setup, once read.
     config: Option<RepoConfig>,
     /// The setup in the data layer, followed once asked for.
@@ -38,8 +46,16 @@ pub struct RepoSettingsView {
 }
 
 impl RepoSettingsView {
-    pub fn new(repo: PathBuf, agent: DetectedAgent, cx: &mut Context<Self>) -> Self {
-        let mut this = Self { repo, agent, config: None, setup: None, embedded: false };
+    pub fn new(repo: PathBuf, agent: Option<DetectedAgent>, cx: &mut Context<Self>) -> Self {
+        let path = repo.clone();
+        let kinds = &[WorktreeSummary::KIND, SweepRequest::KIND];
+        let worktrees = Live::new(
+            kinds,
+            move |read| Ok((worktree_sweep::summary(read, &path)?, worktree_sweep::asked(read, &path)?)),
+            cx,
+        );
+        cx.observe(&worktrees, |_, _, cx| cx.notify()).detach();
+        let mut this = Self { repo, agent, worktrees, config: None, setup: None, embedded: false };
         this.reload(cx);
         this
     }
@@ -53,13 +69,10 @@ impl RepoSettingsView {
         &self.repo
     }
 
-    pub fn agent_kind(&self) -> AgentKind {
-        self.agent.kind
-    }
-
     /// Has the agent's connector read the setup again, in the background.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        let (repo, agent) = (self.repo.clone(), self.agent.kind);
+        let Some(agent) = self.agent.as_ref().map(|agent| agent.kind) else { return };
+        let repo = self.repo.clone();
         data::apply(Actor::App, CatalogAction::Ask { agent, repo: repo.clone(), asked: Asked::Setup }, cx);
         if self.setup.is_none() {
             let id = repo_id(agent, &repo);
@@ -86,16 +99,51 @@ impl RepoSettingsView {
             .text(Text::Sm, cx)
             .child(icon(IconName::Settings, IconSize::Sm).text_color(cx.theme().muted_foreground))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
-            .child(div().text_color(cx.theme().muted_foreground).child(self.agent.kind.name()))
+            .children(
+                self.agent.as_ref().map(|agent| div().text_color(cx.theme().muted_foreground).child(agent.kind.name())),
+            )
             .into_any_element()
     }
 }
 
-impl Render for RepoSettingsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(config) = self.config.clone() else {
-            return div().size_full().bg(cx.theme().background).into_any_element();
-        };
+impl RepoSettingsView {
+    /// The worktrees the agents made in the repo, with their disk use as last
+    /// swept, and Clean up now, which sweeps it again.
+    fn worktrees_section(&self, cx: &App) -> AnyElement {
+        let (summary, asked) = self.worktrees.read(cx).get().clone();
+        let description = summary.map_or_else(
+            || "Not looked at yet".to_owned(),
+            |summary| {
+                let count = summary.worktrees.len();
+                let listed = if count == 1 { "1 worktree".to_owned() } else { format!("{count} worktrees") };
+                format!("{listed} · {}", super::settings::size_label(summary.bytes()))
+            },
+        );
+        let repo = self.repo.clone();
+        let clean = Button::new("clean-up-worktrees")
+            .label(if asked { "Cleaning up…" } else { "Clean up now" })
+            .small()
+            .outline()
+            .disabled(asked)
+            .on_click(move |_, _, cx| {
+                data::apply(Actor::Operator, SweepAction::Ask { repo: repo.clone() }, cx);
+            });
+        let rows = std::iter::once(
+            row(cx)
+                .child(name("Worktrees"))
+                .child(div().flex_1().min_w_0().child(muted(description, cx)))
+                .child(clean)
+                .into_any_element(),
+        );
+        v_flex()
+            .gap_2()
+            .child(div().text(Text::Base, cx).font_weight(FontWeight::SEMIBOLD).child("Worktrees"))
+            .child(list(false, rows, cx))
+            .into_any_element()
+    }
+
+    /// The agent's setup: what its files declare for the repo.
+    fn setup_sections(config: &RepoConfig, cx: &App) -> Vec<AnyElement> {
         let theme = cx.theme();
         let commands = config.commands.iter().map(|command| {
             row(cx)
@@ -156,6 +204,24 @@ impl Render for RepoSettingsView {
         }))
         .collect();
         let general_empty = general.is_empty();
+        vec![
+            section("Commands and skills", config.commands.is_empty(), commands, cx),
+            section("Subagents", config.subagents.is_empty(), subagents, cx),
+            section("Hooks", config.hooks.is_empty(), hooks, cx),
+            section("Permissions", config.permissions.is_empty(), rules, cx),
+            section("General", general_empty, general.into_iter(), cx),
+        ]
+    }
+}
+
+impl Render for RepoSettingsView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        // The setup shows once read; a repo with no agent has none.
+        let setup = match (&self.agent, &self.config) {
+            (Some(_), None) => return div().size_full().bg(theme.background).into_any_element(),
+            (_, config) => config.as_ref().map(|config| Self::setup_sections(config, cx)),
+        };
         let embedded = self.embedded;
         let sections = v_flex()
             .w_full()
@@ -164,11 +230,8 @@ impl Render for RepoSettingsView {
             .when(!embedded, |this| this.px_4().py_8())
             .gap_8()
             .text(Text::Sm, cx)
-            .child(section("Commands and skills", config.commands.is_empty(), commands, cx))
-            .child(section("Subagents", config.subagents.is_empty(), subagents, cx))
-            .child(section("Hooks", config.hooks.is_empty(), hooks, cx))
-            .child(section("Permissions", config.permissions.is_empty(), rules, cx))
-            .child(section("General", general_empty, general.into_iter(), cx));
+            .child(self.worktrees_section(cx))
+            .children(setup.unwrap_or_default());
         if embedded {
             return sections.into_any_element();
         }

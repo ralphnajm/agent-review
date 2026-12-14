@@ -220,8 +220,8 @@ asked sees an error. When the thread's agent runs again, the runner makes the wo
 the same path from its branch (`worktree::restore`, `GitAction::Restored`).
 
 The `worktrees` connector sweeps ([`ar_store::worktree_sweep`](../crates/ar-store/src/worktree_sweep.rs)):
-on its own worker, at start and once a day for every repo, and for a repo when Settings › Repos'
-Clean up now asks (`SweepAction::Ask`, a `worktree_sweep` request). It lists each repo's
+on its own worker, at start and once a day for every repo, and for a repo when Clean up now in a repo's settings tab in Repos
+asks (`SweepAction::Ask`, a `worktree_sweep` request). It lists each repo's
 worktrees in the agents' folders and decides each with `verdict`: one a thread that isn't done
 works in (running, paused or waiting) stays; one no thread owns stays while an agent holds its
 lock (Claude Code's lock names its pid) or if git recorded a change in it in the last day; any

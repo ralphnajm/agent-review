@@ -35,7 +35,9 @@ within 30 text docs · Connected
 sql SELECT count(*) FROM entities WHERE kind = 'repo_offer' AND instr(body, '"name":"claude.ai Demo"') > 0 => 0
 shot added
 # The repo's settings have no MCP servers of their own.
-click Repos settings
+click Repos
+rclick demo · main
+click Settings
 text Remove repo
 notext Use docs
 # A chat in the repo is started with it.

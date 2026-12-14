@@ -485,13 +485,16 @@ pub enum RepoTab {
     File { path: String },
     /// What one commit changed in a file: its diff against the commit's first parent.
     Commit { commit: String, path: String },
+    /// The repo's settings.
+    Settings,
 }
 
 impl RepoTab {
-    /// The file's path, relative to the repo.
-    pub fn path(&self) -> &str {
+    /// The file's path, relative to the repo; none for the settings.
+    pub fn path(&self) -> Option<&str> {
         match self {
-            Self::File { path } | Self::Commit { path, .. } => path,
+            Self::File { path } | Self::Commit { path, .. } => Some(path),
+            Self::Settings => None,
         }
     }
 }
@@ -993,6 +996,7 @@ mod tests {
                     tabs: vec![
                         RepoTab::File { path: "src/main.rs".into() },
                         RepoTab::Commit { commit: "1a2b3c4d".into(), path: "src/main.rs".into() },
+                        RepoTab::Settings,
                     ],
                     active: Some(1),
                 },

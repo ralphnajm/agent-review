@@ -14,6 +14,7 @@ use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscrip
 use ar_data::settings::store::{self, Store};
 pub use ar_store::settings::store::Change;
 use ar_store::settings::{Density, Settings};
+pub(crate) use page::size_label;
 pub use page::{PageEvent, SettingsPage};
 
 use crate::ui::theme;

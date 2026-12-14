@@ -22,7 +22,7 @@ text Reveal in folder
 shot menu
 # The menu's Settings, not the overview's (Settings of plain).
 click Settings
-text Search settings
+text Remove repo
 shot settings
 click Repos
 rclick plain · main · Uncommitted changes
