@@ -149,6 +149,8 @@ same on Linux, macOS and Windows.
 - Restoring a done ticket's plan keeps it active when Agent Hub restarts.
 - Upcoming lists the actual run times for cron steps with uneven gaps, such as **At :00 and :35 every hour**.
 - Bots can report a review's squash merge from a conversation outside its repository.
+- Escape keeps your partial answers to a held question even if you restart Agent Hub before reopening it.
+- An agent switched on in Settings → Agents is offered at once, and the chat composer’s agent picker includes it in a chat already open. It stays available and shows the selected agent’s name when its models are unavailable.
 - A remote MCP server that failed (an expired sign-in answers 401) offers Sign in in Settings → MCP servers, as one that needs a sign-in does.
 - Claude's sessions keep Claude in Chrome: when Claude Code's own setting turns it on (`claudeInChromeDefaultEnabled` in `~/.claude.json`, or in `CLAUDE_CONFIG_DIR`'s), the browser tools are there in Agent Hub's sessions too. They were lost before.
 - Questions an agent asked before Agent Hub quit are still questions after it starts again: they wait for you with the answers you had picked, and the agent gets your answers instead of asking again. Before, they became a dead "Not answered" card and the agent asked a duplicate that, once skipped to reach the message box, it took as declined. Escape puts such questions away to write a message first; Skip declines them.

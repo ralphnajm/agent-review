@@ -19,7 +19,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v
 use super::{COMPOSER_RADIUS, ChatView};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_agents::{Answer, Prompt, PromptAnswer, Question};
+use ar_agents::{Answer, PermissionRequest, Prompt, PromptAnswer, Question};
 use ar_store::threads::{AnswerDraft, Answering};
 
 /// The questions of one request the agent waits on, being answered.
@@ -266,7 +266,7 @@ impl ChatView {
             .filter(|id| self.runner.read(cx).transcript.held_at(id).is_some());
         let Some(id) = held else { return self.skip_questions(cx) };
         // What's picked so far is there again when they come back.
-        self.saved_answering = self.answering();
+        self.saved_answering = self.questionnaire.as_ref().map(|shown| shown.answering.clone());
         self.put_away.insert(id);
         self.refocus_input = true;
         cx.notify();
@@ -493,8 +493,13 @@ impl ChatView {
     }
 
     /// Answers in progress, to keep with the message being written.
-    pub(super) fn answering(&self) -> Option<Answering> {
-        self.questionnaire.as_ref().map(|shown| shown.answering.clone())
+    pub(super) fn answering(&self, cx: &App) -> Option<Answering> {
+        draft_answering(
+            self.questionnaire.as_ref().map(|shown| &shown.answering),
+            self.saved_answering.as_ref(),
+            self.transcript(cx).held_questions().map(|(_, request)| request),
+        )
+        .cloned()
     }
 
     /// Answers in progress kept from before, for when their questions show.
@@ -512,6 +517,21 @@ impl ChatView {
         shown.focus.focus(window, cx);
         true
     }
+}
+
+/// Escape puts the questionnaire away, but the draft is still for a held request.
+fn draft_answering<'a, 'r>(
+    shown: Option<&'a Answering>,
+    saved: Option<&'a Answering>,
+    mut held: impl Iterator<Item = &'r PermissionRequest>,
+) -> Option<&'a Answering> {
+    shown.or_else(|| {
+        saved.filter(|saved| {
+            held.any(|request| {
+                matches!(&request.prompt, Some(Prompt::Questions { questions }) if saved.questions == texts(questions))
+            })
+        })
+    })
 }
 
 /// The questions' texts, which tell them apart.
@@ -647,5 +667,27 @@ mod tests {
         let back = answering_for(&questions, Some(answering));
         assert_eq!((back.at, back.answers[0].picked.as_slice()), (1, &[][..]));
         assert_eq!(back.answers[1].typed, "own");
+    }
+
+    #[test]
+    fn a_hidden_answer_is_saved_while_its_question_is_held() {
+        let questions = vec![question(false)];
+        let mut saved = answering_for(&questions, None);
+        write(&mut saved.answers[0], &questions[0], "teal".into());
+        let mut held = PermissionRequest {
+            id: "held-question".into(),
+            tool_call_id: None,
+            tool: "AskUserQuestion".into(),
+            kind: ar_agents::ToolKind::Other,
+            summary: String::new(),
+            input: "{}".into(),
+            always: None,
+            prompt: Some(Prompt::Questions { questions }),
+        };
+        assert_eq!(draft_answering(None, Some(&saved), std::iter::once(&held)), Some(&saved));
+        held.prompt = Some(Prompt::Questions { questions: vec![question(true)] });
+        assert_eq!(draft_answering(None, Some(&saved), std::iter::once(&held)), None);
+        assert_eq!(draft_answering(None, Some(&saved), std::iter::empty()), None);
+        assert_eq!(draft_answering(Some(&saved), None, std::iter::empty()), Some(&saved));
     }
 }

@@ -55,7 +55,7 @@ use crate::ui::processes::{LogEvent, ProcessLog, ProcessesSection, SectionEvent}
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
 use ar_agents::transcript::Transcript;
-use ar_agents::{DetectedAgent, ModelOption};
+use ar_agents::{AgentKind, DetectedAgent, ModelOption};
 use ar_store::threads::Draft;
 
 /// The width of the conversation and the message box.
@@ -75,7 +75,7 @@ pub struct ChatView {
     /// The thread's id and scratch pad, which don't change.
     id: String,
     scratch: PathBuf,
-    /// The agents the user can pick, and their models.
+    /// The agents known to the runner, indexed by its active choice.
     agents: Vec<DetectedAgent>,
     catalog: Entity<Catalog>,
     cwd: PathBuf,
@@ -402,7 +402,7 @@ impl ChatView {
 
     fn save_draft(&mut self, cx: &mut Context<Self>) {
         let (text, images) = attached::message(&self.input.read(cx).content());
-        let draft = Draft { text, images, answering: self.answering(), ..Draft::default() };
+        let draft = Draft { text, images, answering: self.answering(cx), ..Draft::default() };
         let started = self.thread(cx).meta(cx).is_some();
         if let Err(err) = self.thread(cx).save_draft(started, &draft) {
             tracing::error!("Could not keep the message being written: {err}");
@@ -435,7 +435,7 @@ impl ChatView {
         &self.thread(cx).transcript
     }
 
-    fn agent_kind(&self, cx: &App) -> Option<ar_agents::AgentKind> {
+    fn agent_kind(&self, cx: &App) -> Option<AgentKind> {
         self.thread(cx).agent_kind()
     }
 
@@ -618,11 +618,19 @@ impl ChatView {
     }
 
     /// The agent the picker shows: the one picked to go on with, or the thread's.
-    fn shown(&self, cx: &App) -> usize {
-        self.switch_to
+    fn shown_agent(&self, cx: &App) -> Option<AgentKind> {
+        self.switch_to.as_ref().map(|to| to.agent).or_else(|| self.agent_kind(cx))
+    }
+
+    /// An existing thread can switch to any agent currently enabled in the workspace.
+    fn picker_agents<'a>(&'a self, cx: &'a App) -> &'a [DetectedAgent] {
+        if self.transcript(cx).items.is_empty() {
+            return &self.agents;
+        }
+        self.workspace
             .as_ref()
-            .and_then(|to| self.agents.iter().position(|agent| agent.kind == to.agent))
-            .unwrap_or_else(|| self.active(cx))
+            .and_then(gpui::WeakEntity::upgrade)
+            .map_or(self.agents.as_slice(), |workspace| workspace.read(cx).enabled_agents())
     }
 
     fn current_model(&self, cx: &App) -> Option<ModelOption> {
@@ -661,9 +669,8 @@ impl ChatView {
 
     /// Whether the thread's agent is on; one the user turned off keeps its threads readable but takes no messages.
     pub(super) fn agent_enabled(&self, cx: &App) -> bool {
-        self.agents
-            .get(self.shown(cx))
-            .is_none_or(|agent| crate::ui::settings::store().read(|settings| settings.agent_enabled(agent.kind)))
+        self.shown_agent(cx)
+            .is_none_or(|kind| crate::ui::settings::store().read(|settings| settings.agent_enabled(kind)))
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -755,22 +762,26 @@ impl ChatView {
 
     /// Picks the agent in the model picker: the thread's own before it starts; after, the one
     /// the next message carries the thread over to (the thread's own again clears it).
-    fn select_agent(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn select_agent(&mut self, kind: AgentKind, window: &mut Window, cx: &mut Context<Self>) {
         if self.transcript(cx).items.is_empty() {
-            self.runner.update(cx, |runner, cx| runner.select_agent(index, cx));
+            if let Some(index) = self.agents.iter().position(|agent| agent.kind == kind) {
+                self.runner.update(cx, |runner, cx| runner.select_agent(index, cx));
+            }
             return;
         }
-        let Some(kind) = self.agents.get(index).map(|agent| agent.kind) else { return };
-        self.switch_to =
-            (index != self.active(cx)).then_some(ContinueWith { agent: kind, model: None, effort: None, reason: None });
+        self.switch_to = (Some(kind) != self.agent_kind(cx)).then_some(ContinueWith {
+            agent: kind,
+            model: None,
+            effort: None,
+            reason: None,
+        });
         self.refresh_placeholder(window, cx);
         cx.notify();
     }
 
     /// The message box names the agent the next message goes to: the one picked to go on with, or the thread's.
     fn refresh_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let kind = self.switch_to.as_ref().map(|to| to.agent).or_else(|| self.thread(cx).agent_kind());
-        let placeholder = kind.map_or_default(|kind| format!("Message {}", kind.name()));
+        let placeholder = self.shown_agent(cx).map_or_default(|kind| format!("Message {}", kind.name()));
         self.input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
     }
 

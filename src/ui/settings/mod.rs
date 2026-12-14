@@ -94,7 +94,11 @@ pub fn init(cx: &mut App) {
 impl Changes {
     fn changed(&mut self, live: &Entity<crate::data::Live<Settings>>, cx: &mut Context<Self>) {
         let latest = live.read(cx).get().clone();
-        let changes = store::changes(&self.snapshot, &latest);
+        let mut changes = store::changes(&self.snapshot, &latest);
+        // The agents turned on aren't a setting of the page's own, but the workspace follows them.
+        if latest.agents != self.snapshot.agents {
+            changes.push(Change::State);
+        }
         let prefs = Prefs::from(&latest);
         if prefs != Prefs::from(&self.snapshot)
             || latest.appearance.theme != self.snapshot.appearance.theme

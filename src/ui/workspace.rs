@@ -1558,6 +1558,10 @@ impl WorkspaceView {
         .detach();
     }
 
+    pub(super) fn enabled_agents(&self) -> &[DetectedAgent] {
+        &self.agents
+    }
+
     /// Follows the agents the user has on: those turned off leave the
     /// pickers, new threads and the usage reads; those turned on are asked
     /// what they offer.

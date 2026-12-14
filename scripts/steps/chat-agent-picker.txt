@@ -1,0 +1,37 @@
+# A started Claude Code chat offers Codex as soon as it is enabled in Settings.
+# Codex reports no models. Closing the picker leaves a trigger that can undo the pick.
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
+# env: FAKE_CODEX_EMPTY_MODELS=1
+click Message Claude Code
+type start the notes
+key Return
+item OK: start the notes
+entity thread "title=start the notes" agent=claude state=idle
+click Agent and model
+notext Codex
+key Escape
+click Demo · Settings
+click Agents settings
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'settings_tab' => agents
+scroll 800 500 10
+settled
+click 1108 391                 # Codex's Enabled switch has no accessible name.
+within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
+click Conversations
+click start the notes
+click Agent and model
+click Codex
+text Message Codex
+key Escape
+notext Claude Code
+text Agent and model
+shot codex-without-models
+click Agent and model
+click Claude Code
+text Message Claude Code
+key Escape
+click Message Claude Code
+type continue the notes
+key Return
+item OK: continue the notes
+entity thread "title=start the notes" agent=claude state=idle

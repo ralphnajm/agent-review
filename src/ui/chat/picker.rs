@@ -21,15 +21,16 @@ use ar_agents::{ContextKind, ContextUsage};
 impl ChatView {
     /// The model and effort, which open a picker of the agent, its models and their effort.
     pub(super) fn render_model_picker(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let agent = self.agents.get(self.shown(cx))?;
-        let model = self.current_model(cx)?;
+        let agent = self.shown_agent(cx)?;
+        let model = self.current_model(cx);
+        let label = model.map_or_else(|| SharedString::from(agent.name()), |model| SharedString::from(model.name));
         let effort = self.current_effort(cx);
         let theme = cx.theme();
         let trigger = Button::new("model").ghost().accessibility_label("Agent and model").child(
             h_flex()
                 .gap_1p5()
-                .child(agent_icon(agent.kind).size(IconSize::Md.px()))
-                .child(div().font_weight(FontWeight::MEDIUM).child(SharedString::from(model.name.clone())))
+                .child(agent_icon(agent).size(IconSize::Md.px()))
+                .child(div().font_weight(FontWeight::MEDIUM).child(label))
                 .when_some(effort, |this, effort| {
                     this.child(div().text_color(theme.muted_foreground).child(effort_label(&effort)))
                 })
@@ -47,25 +48,24 @@ impl ChatView {
                 let models = this.models(cx);
                 let heading =
                     |text: &'static str| div().text(Text::Sm, cx).text_color(theme.muted_foreground).child(text);
-                let active = this.shown(cx);
-                // The agents as tabs, when there's more than one to pick from.
-                let tabs = (this.agents.len() > 1).then(|| {
-                    h_flex().gap_1().children(this.agents.iter().enumerate().map(|(index, agent)| {
+                let active = this.shown_agent(cx);
+                let agents = this.picker_agents(cx);
+                // Show tabs if another agent can be picked.
+                let tabs = agents.iter().any(|agent| Some(agent.kind) != active).then(|| {
+                    h_flex().gap_1().children(agents.iter().map(|agent| {
                         let view = view.clone();
-                        Button::new(("agent-tab", index))
-                            .accessibility_label(agent.kind.name())
+                        let kind = agent.kind;
+                        Button::new((gpui::ElementId::from("agent-tab"), kind.name()))
+                            .accessibility_label(kind.name())
                             .ghost()
                             .small()
                             .rounded_full()
-                            .selected(index == active)
+                            .selected(Some(kind) == active)
                             .child(
-                                h_flex()
-                                    .gap_1p5()
-                                    .child(agent_icon(agent.kind).size(IconSize::Sm.px()))
-                                    .child(agent.kind.name()),
+                                h_flex().gap_1p5().child(agent_icon(kind).size(IconSize::Sm.px())).child(kind.name()),
                             )
                             .on_click(move |_, window, cx| {
-                                view.update(cx, |this, cx| this.select_agent(index, window, cx));
+                                view.update(cx, |this, cx| this.select_agent(kind, window, cx));
                             })
                     }))
                 });

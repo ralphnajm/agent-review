@@ -25,11 +25,28 @@ notext Not answered
 # Back on the second question, its answers kept: Send instead of Next.
 text Send
 shot restored
-# Escape puts them away to write a message, without declining them; the card offers them again.
+# Edit a held answer, then put the questions away to write a message.
+key 4 4
+key ctrl+a
+type OpenBSD
+# Move focus to the questionnaire, keeping Linux selected.
+click 566 677
+click 566 677
 key Escape
 text Message Claude Code
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status.held.tool') = 'AskUserQuestion' => 1
 text Answer
+# Saving an ordinary message draft while the questions are hidden keeps the new answer.
+click Message Claude Code
+type a follow-up draft
+sql SELECT json_extract(body, '$.draft.text') FROM entities WHERE kind = 'thread_draft' => a follow-up draft
+sql SELECT json_extract(body, '$.draft.answering.answers[1].typed') FROM entities WHERE kind = 'thread_draft' => OpenBSD
+restart
+text Your own answer
+key Escape
+text Answer
+click Message Claude Code
+key ctrl+a BackSpace
 click Answer
 text Send
 shot back-again
@@ -42,8 +59,8 @@ text Send
 shot kept
 # The second kept its answers: Enter sends them all.
 key Return
-item Answers: Which color should the theme use?=Red; Which platforms should it run on?=Linux, FreeBSD
-sql SELECT json_extract(body, '$.asked.answers[1].typed') FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status') = 'done' AND json_extract(body, '$.asked') IS NOT NULL => FreeBSD
+item Answers: Which color should the theme use?=Red; Which platforms should it run on?=Linux, OpenBSD
+sql SELECT json_extract(body, '$.asked.answers[1].typed') FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status') = 'done' AND json_extract(body, '$.asked') IS NOT NULL => OpenBSD
 notext Not answered
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status') = 'denied' => 0
 sql SELECT count(*) FROM entities WHERE kind = 'thread_draft' => 0

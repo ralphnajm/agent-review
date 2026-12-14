@@ -44,7 +44,8 @@ limit (`nothingToReset` without a limit, `noCredit` for one not listed,
 `alreadyRedeemed` for an idempotency key seen before).
 
 Usage: with `$XDG_STATE_HOME/fake-codex-used` (a number), both windows read as
-that share used, unless a limit holds.
+that share used, unless a limit holds. `FAKE_CODEX_EMPTY_MODELS=1` makes the
+model list empty.
 """
 
 import json
@@ -224,7 +225,7 @@ class Server:
         if "id" not in request:
             return False
         if method == "model/list":
-            result = recorded("reply", 2)
+            result = {"data": []} if os.environ.get("FAKE_CODEX_EMPTY_MODELS") == "1" else recorded("reply", 2)
         elif method in ("thread/start", "thread/resume"):
             result = self.open_thread(params)
         elif method == "skills/list":
