@@ -1,0 +1,9 @@
+# Copy chat ID in a conversation's right-click menu puts its thread id on the clipboard, to paste
+# into another chat or a bot's chat, whose agent reads it with thread_read.
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e0000000a-1-0 "Hand this over" "" idle
+entity thread "title=Hand this over"
+rclick Hand this over
+text Copy chat ID
+click Copy chat ID
+clipboard 19e0000000a-1-0
+shot copied

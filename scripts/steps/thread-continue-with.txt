@@ -53,7 +53,7 @@ item OK: and the index
 # the agents with what each can still take, the models and the effort.
 rclick 180 131
 text Mark done
-click 243 204
+click Continue with…
 text Continue with Claude Haiku
 shot picker
 click 475 222                 # Opus

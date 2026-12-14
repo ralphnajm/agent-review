@@ -8,7 +8,7 @@ entity thread state=idle
 text Mark done
 rclick 180 131
 text Continue with…
-click 227 175
+click 227 204
 entity thread state=done
 noentity thread state=idle
 shot done

@@ -11,7 +11,7 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px, size,
 };
@@ -198,6 +198,13 @@ impl Checkout {
 fn open_thread_item(workspace: Entity<WorkspaceView>, repo: PathBuf, id: String) -> PopupMenuItem {
     PopupMenuItem::new("Open").on_click(move |_, window, cx| {
         workspace.update(cx, |this, cx| this.open_thread(&repo, &id, window, cx));
+    })
+}
+
+fn copy_id_item(id: String) -> PopupMenuItem {
+    PopupMenuItem::new("Copy chat ID").icon(icon(IconName::Copy, IconSize::Sm)).on_click(move |_, window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
+        window.push_notification(Notification::success("Copied chat ID"), cx);
     })
 }
 
@@ -599,6 +606,7 @@ impl WorkspaceView {
             && self.open_bot_id.as_deref() == Some(bot.id.as_str())
             && (self.open_worker.is_none() || settings_open);
         let (bot_id, menu_id, view) = (bot.id.clone(), bot.id.clone(), cx.weak_entity());
+        let home = bot.thread.clone();
         let toggle = (!workers.is_empty()).then(|| {
             Button::new("bot-threads-toggle")
                 .icon(icon(chevron(open), IconSize::Sm))
@@ -659,14 +667,14 @@ impl WorkspaceView {
             .context_menu(move |menu, _, _| {
                 let (view, id) = (view.clone(), menu_id.clone());
                 let (delete_view, delete_id) = (view.clone(), id.clone());
-                menu.item(PopupMenuItem::new("Settings").icon(icon(IconName::Settings, IconSize::Sm)).on_click(
-                    move |_, window, cx| {
-                        let _ = view.update(cx, |this, cx| this.open_bot_settings(&id, window, cx));
-                    },
-                ))
-                .separator()
-                .item(
-                    PopupMenuItem::new("Delete").icon(icon(IconName::Trash, IconSize::Sm)).danger().on_click(
+                menu.item(copy_id_item(home.clone()))
+                    .item(PopupMenuItem::new("Settings").icon(icon(IconName::Settings, IconSize::Sm)).on_click(
+                        move |_, window, cx| {
+                            let _ = view.update(cx, |this, cx| this.open_bot_settings(&id, window, cx));
+                        },
+                    ))
+                    .separator()
+                    .item(PopupMenuItem::new("Delete").icon(icon(IconName::Trash, IconSize::Sm)).danger().on_click(
                         move |_, window, cx| {
                             // Let the menu dismiss and restore focus before opening the dialog.
                             let (view, id) = (delete_view.clone(), delete_id.clone());
@@ -674,8 +682,7 @@ impl WorkspaceView {
                                 let _ = view.update(cx, |this, cx| this.confirm_bot_delete(&id, window, cx));
                             });
                         },
-                    ),
-                )
+                    ))
             })
             .into_any_element()
     }
@@ -824,7 +831,9 @@ impl WorkspaceView {
             )
             .when(self.thread_unread_for_user(&repo, &id, cx), |row| row.child(super::notifications::unread_dot(cx)))
             .context_menu(move |menu, window, cx| {
-                let mut menu = menu.item(open_thread_item(workspace.clone(), repo.clone(), id.clone()));
+                let mut menu = menu
+                    .item(open_thread_item(workspace.clone(), repo.clone(), id.clone()))
+                    .item(copy_id_item(id.clone()));
                 if matches!(state, ThreadState::Done) {
                     if let Some(folder) = worktree.clone() {
                         add_worktree_action(workspace.clone(), thread_ref.clone(), folder, can_delete, window, cx);
