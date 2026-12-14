@@ -12,7 +12,6 @@
 #   make check-cross                   compile-check installed Windows and macOS targets
 #   make install PREFIX=~/.local       install for the current user (shows up in app search)
 #   sudo make install                  install system-wide into /usr/local
-#   make rpm / make deb                build a Fedora / Ubuntu package
 #   make appimage                      build a Linux x86-64 AppImage on the host
 #   make install-appimage / uninstall-appimage   install or remove the AppImage for the current user
 
@@ -41,7 +40,7 @@ define owner_only
 	fi
 endef
 
-.PHONY: all build release run dev hot screenshot check-ui test fmt fmt-check lint validate check-conflict-markers check-version install-cargo-about licenses check-licenses check check-cross install uninstall rpm deb appimage install-appimage uninstall-appimage clean
+.PHONY: all build release run dev hot screenshot check-ui test fmt fmt-check lint validate check-conflict-markers check-version install-cargo-about licenses check-licenses check check-cross install uninstall appimage install-appimage uninstall-appimage clean
 
 all: release
 
@@ -157,16 +156,6 @@ uninstall:
 	rm -f $(DATADIR)/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg
 	rm -f $(DATADIR)/doc/$(PROGRAM)/LICENSE $(DATADIR)/doc/$(PROGRAM)/THIRD-PARTY-NOTICES.md
 	rmdir $(DATADIR)/doc/$(PROGRAM) 2>/dev/null || true
-
-# Requires `cargo install cargo-generate-rpm`.
-# RPM versions can't contain '-': a pre-release (1.0.0-alpha.1) becomes 1.0.0~alpha.1,
-# which RPM sorts before 1.0.0.
-rpm: release
-	$(CARGO) generate-rpm --set-metadata 'version = "$(shell scripts/version.sh | tr - '~')"'
-
-# Requires `cargo install cargo-deb`.
-deb: release
-	$(CARGO) deb --no-build
 
 appimage:
 	$(NO_DISPLAY) scripts/build-appimage.sh "$(CARGO)" "$(APPIMAGE)"

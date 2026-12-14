@@ -1,0 +1,7 @@
+# No icon when the background checks find nothing newer. The configured
+# Claude stable channel is current, though latest would have an update.
+# setup: bash "$ROOT/scripts/seed-updates.sh" current
+within 20 sql SELECT count(*) FROM connectors WHERE name = 'updates' AND json_extract(state, '$.last_synced_at') IS NOT NULL => 1
+text Agent usage
+notext Software updates
+sql SELECT count(*) FROM entities WHERE kind = 'software_update' => 0

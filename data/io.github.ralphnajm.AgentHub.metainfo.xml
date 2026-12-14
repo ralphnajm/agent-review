@@ -24,7 +24,7 @@
   <replaces>
     <id>io.github.ralphnajm.AgentReview</id>
   </replaces>
-  <url type="homepage">https://github.com/ralphnajm/agent-review</url>
+  <url type="homepage">https://github.com/ralphnajm/agent-hub</url>
   <developer id="io.github.ralphnajm">
     <name>Ralph Najem</name>
   </developer>

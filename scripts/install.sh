@@ -1,73 +1,68 @@
-#!/bin/sh
-# Installs (or updates to) the latest Agent Hub release: downloads the
-# .deb or .rpm for this distribution from GitHub, installs it with apt or dnf,
-# then deletes the download.
-#
-#   curl -fsSL https://raw.githubusercontent.com/ralphnajm/agent-review/main/scripts/install.sh | sh
-set -eu
-
-REPO=ralphnajm/agent-review
+#!/bin/bash
+# Install the published AppImage and its desktop launcher for the current user.
+set -euo pipefail
 
 fail() {
     echo "agent-hub: $*" >&2
     exit 1
 }
 
-# Everything runs from here, so a download cut short runs nothing.
 main() {
-    command -v curl > /dev/null || fail "curl is needed to download the package"
-    [ "$(uname -m)" = x86_64 ] ||
-        fail "packages are only built for x86_64; see https://github.com/$REPO#from-source to build it"
-
-    # The package format, from the distribution or else the package manager it has.
-    like=""
-    if [ -r /etc/os-release ]; then
-        like=$(. /etc/os-release && echo " ${ID:-} ${ID_LIKE:-} ")
+    local endpoint=releases/latest
+    if [[ ${1:-} == --prerelease ]]; then
+        endpoint='releases?per_page=30'
+        shift
     fi
-    case $like in
-        *" debian "* | *" ubuntu "*) format=deb ;;
-        *" fedora "* | *" rhel "*) format=rpm ;;
-        *)
-            if command -v apt-get > /dev/null; then
-                format=deb
-            elif command -v dnf > /dev/null; then
-                format=rpm
-            else
-                fail "no package for this distribution; see https://github.com/$REPO#from-source to build it"
-            fi
-            ;;
-    esac
-
-    if [ "$(id -u)" -eq 0 ]; then
-        sudo=""
-    elif command -v sudo > /dev/null; then
-        sudo=sudo
+    local repo=${1:-}
+    if [[ $# == 0 && -f ${BASH_SOURCE[0]:-} ]]; then
+        repo=$(sed -n 's/^repository = "\(.*\)"$/\1/p' "$(dirname "${BASH_SOURCE[0]}")/../Cargo.toml")
+    fi
+    local api
+    if [[ $repo =~ ^https://github\.com/[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$ ]]; then
+        api="https://api.github.com/repos/${repo#https://github.com/}"
+    elif [[ $repo =~ ^https://api\.github\.com/repositories/[0-9]+$ ]]; then
+        api=$repo
     else
-        fail "installing needs root: run this as root or install sudo"
+        fail "Usage: install.sh [--prerelease] [GITHUB_REPOSITORY_URL]"
     fi
+    [[ $# -le 1 ]] || fail "Usage: install.sh [--prerelease] [GITHUB_REPOSITORY_URL]"
+    [[ $(uname -sm) == 'Linux x86_64' ]] || fail "The AppImage is built for x86-64 Linux"
+    for tool in curl python3 sha256sum; do
+        command -v "$tool" >/dev/null || fail "Installation needs $tool"
+    done
 
-    echo "Finding the latest release of Agent Hub…"
-    url=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" |
-        sed -n "s/.*\"browser_download_url\": *\"\([^\"]*\.$format\)\".*/\1/p" | head -n 1)
-    [ -n "$url" ] || fail "the latest release has no .$format package"
-
-    dir=$(mktemp -d)
-    trap 'rm -rf "$dir"' EXIT
+    local asset url digest image
+    stage=$(mktemp -d)
+    trap 'rm -rf -- "$stage"' EXIT
     trap 'exit 1' INT TERM
-    # Readable by apt's unprivileged downloader.
-    chmod 755 "$dir"
-    package="$dir/${url##*/}"
-    echo "Downloading ${url##*/}…"
-    curl -fL --progress-bar -o "$package" "$url"
-    chmod 644 "$package"
+    asset=$(curl -fsSL --connect-timeout 10 --max-time 30 "$api/$endpoint" |
+        python3 -c '
+import json, sys
 
-    # Non-interactive: when piped into sh, standard input is this script.
-    echo "Installing…"
-    case $format in
-        deb) $sudo apt-get install -y "$package" ;;
-        rpm) $sudo dnf install -y "$package" ;;
-    esac
-    echo "Agent Hub is installed: open it from your apps, or run agent-hub in a repository."
+data = json.load(sys.stdin)
+for release in data if isinstance(data, list) else [data]:
+    if release.get("draft"):
+        continue
+    for asset in release.get("assets", []):
+        if asset["name"].endswith("-x86_64.AppImage") and asset.get("digest"):
+            print(asset["browser_download_url"], asset["digest"].removeprefix("sha256:"))
+            sys.exit(0)
+sys.exit(1)
+') || fail "Could not find a release with a verified AppImage"
+    read -r url digest <<<"$asset"
+    [[ $url == https://github.com/*/releases/download/*/*.AppImage && $digest =~ ^[0-9a-f]{64}$ ]] ||
+        fail "Invalid AppImage asset"
+    image="$stage/AgentHub.AppImage"
+    curl -fL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 300 -o "$image" "$url"
+    checksum=$(sha256sum <"$image")
+    [[ ${checksum%% *} == "$digest" ]] || fail "The AppImage checksum did not match"
+    chmod 755 "$image"
+
+    # The desktop entry, icons and local installer travel with the AppImage.
+    (cd "$stage" && "$image" --appimage-extract >/dev/null)
+    local resources="$stage/squashfs-root/usr/share"
+    "$resources/agent-hub/install-appimage.sh" install "$image" "$resources"
+    printf 'Agent Hub is installed in %s/Applications. Open it from your apps.\n' "$HOME"
 }
 
 main "$@"

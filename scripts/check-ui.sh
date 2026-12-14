@@ -62,7 +62,7 @@ if [ "${1:-}" = --run-held ]; then
         export XDG_CONFIG_HOME="$dir/xdg/config" XDG_DATA_HOME="$dir/xdg/data"
         export XDG_STATE_HOME="$dir/xdg/state" XDG_CACHE_HOME="$dir/xdg/cache"
         # Ignore overrides that can point Git and the agents back at the operator's files.
-        unset GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS CODEX_HOME CLAUDE_CONFIG_DIR XDG_RUNTIME_DIR
+        unset GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS CODEX_HOME CLAUDE_CONFIG_DIR XDG_RUNTIME_DIR APPIMAGE APPDIR OWD
         cat > "$GIT_CONFIG_GLOBAL" <<'GITCONFIG'
 [user]
     name = Demo
@@ -101,7 +101,7 @@ JSON
         # Software rendering and screenshot encoding can otherwise each use
         # every CPU in every worker.
         export LP_NUM_THREADS=${LP_NUM_THREADS:-2} MAGICK_THREAD_LIMIT=${MAGICK_THREAD_LIMIT:-1}
-        env HEADLESS_PORTALS=0 "${env[@]}" \
+        env HEADLESS_PORTALS=0 AR_TEST_UPDATES_CURL="$root/scripts/fake-curl.sh" "${env[@]}" \
             HOME="$HOME" GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" GIT_CONFIG_NOSYSTEM="$GIT_CONFIG_NOSYSTEM" \
             OUT="$dir" HEADLESS_XDG="$dir/xdg" INPUT="$steps" AR_UI_REPO="$repo" \
             WAIT="${WAIT:-0}" "$root/scripts/screenshot.sh" "$name" "${args[@]}"

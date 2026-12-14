@@ -57,6 +57,7 @@ pub(crate) mod settings;
 mod setup;
 mod sidebar;
 mod sizes;
+mod software_updates;
 mod status_bar;
 mod syntax;
 mod task_detail;

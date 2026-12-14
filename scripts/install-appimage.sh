@@ -6,7 +6,7 @@ app_id=io.github.ralphnajm.AgentHub
 applications="${HOME:?}/Applications"
 image="$applications/AgentHub.AppImage"
 previous="$applications/AgentHub.previous.AppImage"
-data="$HOME/.local/share"
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
 desktop="$data/applications/$app_id.desktop"
 icons="$data/icons/hicolor"
 icon="scalable/apps/$app_id.svg"
@@ -39,9 +39,13 @@ case "$action" in
         # A running image keeps its open file and mount. New launches open the new inode.
         mv -fT -- "$stage/AgentHub.AppImage" "$image"
 
-        root=$(cd "$(dirname "$0")/.." && pwd)
-        install -Dm644 -- "$root/data/icons/hicolor/$icon" "$icons/$icon"
-        install -Dm644 -- "$root/data/icons/hicolor/$symbolic" "$icons/$symbolic"
+        resources=${3:-$(cd "$(dirname "$0")/../data" && pwd)}
+        desktop_source="$resources/$app_id.desktop"
+        if [[ -d $resources/applications ]]; then
+            desktop_source="$resources/applications/$app_id.desktop"
+        fi
+        install -Dm644 -- "$resources/icons/hicolor/$icon" "$icons/$icon"
+        install -Dm644 -- "$resources/icons/hicolor/$symbolic" "$icons/$symbolic"
         mkdir -p -- "$data/applications"
 
         # % is a desktop field code. Quote paths containing spaces or shell characters,
@@ -62,7 +66,7 @@ case "$action" in
                 Icon=*) printf 'Icon=%s\n' "$icon_path" ;;
                 *) printf '%s\n' "$line" ;;
             esac
-        done <"$root/data/$app_id.desktop" >"$stage/$app_id.desktop"
+        done <"$desktop_source" >"$stage/$app_id.desktop"
         install -m644 -- "$stage/$app_id.desktop" "$desktop"
         ;;
     uninstall)

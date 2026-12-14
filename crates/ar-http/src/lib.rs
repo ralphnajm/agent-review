@@ -32,6 +32,7 @@ pub struct Request {
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
     pub timeout: u32,
+    follow_redirects: bool,
 }
 
 impl fmt::Debug for Request {
@@ -42,7 +43,15 @@ impl fmt::Debug for Request {
 
 impl Request {
     pub fn get(url: impl Into<String>) -> Self {
-        Self { method: "GET", url: url.into(), authorization: None, headers: Vec::new(), body: None, timeout: TIMEOUT }
+        Self {
+            method: "GET",
+            url: url.into(),
+            authorization: None,
+            headers: Vec::new(),
+            body: None,
+            timeout: TIMEOUT,
+            follow_redirects: false,
+        }
     }
 
     /// A POST of the JSON `body`.
@@ -67,6 +76,14 @@ impl Request {
         self
     }
 
+    /// Follow HTTPS redirects for a public GET. Requests carrying credentials
+    /// or other headers stay on the original host.
+    #[must_use]
+    pub fn follow_https_redirects(mut self) -> Self {
+        self.follow_redirects = true;
+        self
+    }
+
     /// The configuration `curl` reads on its standard input.
     fn config(&self) -> String {
         let mut config = String::new();
@@ -83,6 +100,9 @@ impl Request {
         }
         if let Some(body) = &self.body {
             line("data", body);
+        }
+        if self.follow_redirects && self.method == "GET" && self.authorization.is_none() && self.headers.is_empty() {
+            config.push_str("location\nproto = \"=https\"\nproto-redir = \"=https\"\nmax-redirs = 3\n");
         }
         config
     }
@@ -324,6 +344,16 @@ mod tests {
         // The body's quotes are escaped for curl's configuration.
         assert!(input.contains(r#"data = "{\"query\":\"{ a \\\"b\\\" }\"}""#), "{input}");
         assert!(!format!("{request:?}").contains("SECRET"));
+    }
+
+    #[test]
+    fn redirects_are_opt_in_and_only_for_public_gets() {
+        let request = Request::get("https://example.test");
+        assert!(!request.config().contains("location"));
+        let redirected = request.follow_https_redirects();
+        assert!(redirected.config().contains("proto-redir = \"=https\""));
+        assert!(!redirected.clone().authorization("Bearer tok").config().contains("location"));
+        assert!(!redirected.header("Authorization", "Bearer tok").config().contains("location"));
     }
 
     #[test]

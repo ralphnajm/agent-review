@@ -20,9 +20,7 @@ mod reviews;
 mod runner;
 mod signals;
 mod tasks;
-// Check for Updates comes back with the new app's menu.
 mod ui;
-#[allow(dead_code)]
 mod update;
 mod usage;
 mod voice;

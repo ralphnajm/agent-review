@@ -56,6 +56,7 @@ ln -s "$app_id.svg" "$appdir/.DirIcon"
 install -Dm644 LICENSE "$appdir/usr/share/doc/agent-hub/LICENSE"
 install -Dm644 THIRD-PARTY-NOTICES.md "$appdir/usr/share/doc/agent-hub/THIRD-PARTY-NOTICES.md"
 install -Dm755 scripts/appimage-run.sh "$appdir/AppRun"
+install -Dm755 scripts/install-appimage.sh "$appdir/usr/share/agent-hub/install-appimage.sh"
 
 # ldd locates the source of each dependency, including indirect ones. Those outside
 # the host's system library directory need to travel with the app.

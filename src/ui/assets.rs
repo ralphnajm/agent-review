@@ -48,6 +48,7 @@ gpui_kit_assets::icon_assets!(
         Columns2,
         CornerDownRight,
         Crown,
+        Download,
         Expand,
         FastForward,
         ExternalLink,

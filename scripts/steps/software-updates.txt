@@ -1,0 +1,43 @@
+# The status-bar button opens all three cached offers, without making network
+# calls from the dialog. The development build has a manual-upgrade row.
+# setup: bash "$ROOT/scripts/seed-updates.sh"
+within 20 sql SELECT count(*) FROM entities WHERE kind = 'software_update' => 3
+text Agent usage
+click Software updates
+text Updates
+text Agent Hub
+textmatch .+ → 9\.0\.0-alpha\.1
+text Update it the way you installed it
+notext Update Agent Hub
+text Claude Code
+text 2.1.88 → 2.1.90
+text Codex
+text 0.110.0 → 0.111.0
+text Running agent sessions use the old version until they restart.
+enabled Update Claude Code
+enabled Update Codex
+shot dialog
+click Update Claude Code
+file $XDG/state/updates/claude-started
+text Updating Claude Code
+disabled Update Codex
+sh touch "$XDG/state/updates/allow-claude"
+text Claude Code updated
+sql SELECT count(*) FROM entities WHERE kind = 'software_update' AND id = 'claude' => 0
+disabled Update Claude Code
+text 2.1.88 → 2.1.90
+click Update Codex
+text Could not update Codex. The fake npm registry is unavailable
+enabled Update Codex
+sh touch "$XDG/state/updates/allow-npm"
+click Update Codex
+text Codex updated
+sql SELECT count(*) FROM entities WHERE kind = 'software_update' AND id = 'codex' => 0
+disabled Update Codex
+text 0.110.0 → 0.111.0
+key Escape
+notext Updates
+click Software updates
+text Update it the way you installed it
+notext Update Claude Code
+notext Update Codex

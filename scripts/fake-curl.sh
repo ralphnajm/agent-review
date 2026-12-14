@@ -1,6 +1,6 @@
 #!/bin/bash
-# A stand-in for curl in the UI checks (AR_TEST_CURL, debug builds): answers
-# Linear's and GitHub's APIs from the recorded responses under crates/*/tests/fixtures,
+# A stand-in for curl in the UI checks (AR_TEST_CURL or AR_TEST_UPDATES_CURL
+# in debug builds). Answers Linear, GitHub and release checks from fixtures,
 # and never reaches the network. It reads the request from standard input, as the app
 # gives it to curl, and fails if a token is in the arguments instead.
 #
@@ -17,6 +17,26 @@ esac
 
 config=$(cat)
 url=$(sed -n 's/^url = "\(.*\)"$/\1/p' <<< "$config" | head -1)
+# Updates use independent fixtures and stay out of the integration request log.
+case "$url" in
+    https://api.github.com/repos/*/releases* | https://downloads.claude.ai/claude-code-releases/* | https://registry.npmjs.org/@openai%2Fcodex/latest)
+        key=${url##*/}
+        case "$url" in
+            https://api.github.com/*) key=hub ;;
+            https://registry.npmjs.org/*) key=codex ;;
+            *) key="claude-$key" ;;
+        esac
+        fixture="${XDG_STATE_HOME:-}/updates/$key"
+        if [ -n "${XDG_STATE_HOME:-}" ] && [ -f "$fixture" ]; then
+            cat "$fixture"
+            printf '\n200'
+        else
+            # Expected offline for cases that aren't exercising updates.
+            exit 6
+        fi
+        exit
+        ;;
+esac
 auth=$(sed -n 's/^header = "Authorization: \(.*\)"$/\1/p' <<< "$config" | head -1)
 # Which requests were made, never with what they were made with.
 [ -z "${XDG_STATE_HOME:-}" ] || printf '%s\n' "$url" >> "$XDG_STATE_HOME/fake-curl.log"

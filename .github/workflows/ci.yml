@@ -1,7 +1,7 @@
 name: CI
 
 # Every push to main is checked and packaged. When the version in Cargo.toml
-# has no GitHub release yet, a release is created with the packages attached
+# has no GitHub release yet, a release is created with the AppImage attached
 # and the version's CHANGELOG.md section as its notes.
 
 on:
@@ -30,47 +30,26 @@ jobs:
       - run: make install-cargo-about
       - run: make check
 
-  deb:
-    name: Debian package (Ubuntu 24.04)
+  appimage:
+    name: AppImage (Ubuntu 24.04, x86-64)
     needs: check
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - run: |
           sudo apt-get update
-          sudo apt-get install -y $GPUI_DEPS
+          sudo apt-get install -y $GPUI_DEPS desktop-file-utils appstream squashfs-tools
       - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deb
-      - run: make deb
+      - run: make appimage
       - uses: actions/upload-artifact@v7
         with:
-          name: agent-hub-deb
-          path: target/debian/*.deb
-
-  rpm:
-    name: RPM package (Fedora)
-    needs: check
-    runs-on: ubuntu-24.04
-    container: fedora:44
-    steps:
-      - run: dnf install -y git make gcc rustup rpm-build libxkbcommon-devel libxkbcommon-x11-devel wayland-devel vulkan-loader-devel fontconfig-devel freetype-devel libxcb-devel libX11-devel
-      - run: rustup-init -y --profile minimal --default-toolchain none
-      - uses: actions/checkout@v7
-      - run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-generate-rpm
-      - run: make rpm
-      - uses: actions/upload-artifact@v7
-        with:
-          name: agent-hub-rpm
-          path: target/generate-rpm/*.rpm
+          name: agent-hub-appimage
+          path: target/AgentHub-*-x86_64.AppImage
+          if-no-files-found: error
 
   release:
     name: GitHub release
-    needs: [deb, rpm]
+    needs: appimage
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
@@ -94,17 +73,17 @@ jobs:
         if: steps.version.outputs.exists == 'false'
         with:
           path: dist
-          merge-multiple: true
+          name: agent-hub-appimage
       - name: Create the release
         if: steps.version.outputs.exists == 'false'
         run: |
           version="${{ steps.version.outputs.version }}"
           scripts/release-notes.sh "$version" > notes.md
           # A pre-release (1.0.0-alpha.1) stays out of "latest", which the
-          # install script and Check for Updates use.
+          # installer and in-app updates use on the stable channel.
           prerelease=""
           case "$version" in *-*) prerelease="--prerelease" ;; esac
-          gh release create "v$version" dist/*.deb dist/*.rpm \
+          gh release create "v$version" dist/*.AppImage \
             --title "Agent Hub $version" \
             --notes-file notes.md \
             --target "$GITHUB_SHA" $prerelease

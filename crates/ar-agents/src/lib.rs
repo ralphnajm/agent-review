@@ -186,17 +186,13 @@ pub struct DetectedAgent {
 
 /// The agents installed on the machine, in the order of [`AgentKind::ALL`].
 pub fn detect() -> Vec<DetectedAgent> {
-    let path_var = std::env::var_os("PATH");
-    let home = std::env::home_dir();
-    AgentKind::ALL
-        .into_iter()
-        .filter_map(|kind| {
-            let extra = home.as_deref().map_or_default(|home| kind.usual_locations(home));
-            let path = find_program(kind.program(), path_var.as_ref(), &extra)?;
-            let version = version(&path);
-            Some(DetectedAgent { kind, path, version })
-        })
-        .collect()
+    AgentKind::ALL.into_iter().filter_map(|kind| detect_at(kind, &program_path(kind)?)).collect()
+}
+
+/// Where the CLI would be launched from, without running it.
+pub fn program_path(kind: AgentKind) -> Option<PathBuf> {
+    let extra = std::env::home_dir().as_deref().map_or_default(|home| kind.usual_locations(home));
+    find_program(kind.program(), std::env::var_os("PATH").as_ref(), &extra)
 }
 
 /// The first executable named `name` in `path_var`'s directories, then in `extra`.

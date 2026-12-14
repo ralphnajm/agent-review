@@ -6,12 +6,14 @@
 //! running agents are also recorded on disk, so the next start can stop
 //! those an app crash left behind.
 
+use std::io::{Read as _, Seek as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 
 /// A running agent, as the supervisor follows it.
@@ -98,6 +100,49 @@ pub(crate) fn follow(pid: u32, program: &Path, exited: Arc<AtomicBool>, close_in
 pub(crate) fn forget(pid: u32) {
     LIVE.lock().unwrap().retain(|live| live.pid != pid);
     save();
+}
+
+/// Runs a one-off CLI command in its own supervised process group. Files
+/// collect its output so a child holding stdout open cannot block shutdown.
+pub fn run_command(command: &mut Command, timeout: Duration, stopping: impl Fn() -> bool) -> Result<Output> {
+    let mut stdout = tempfile::tempfile()?;
+    let mut stderr = tempfile::tempfile()?;
+    command.stdin(Stdio::null()).stdout(stdout.try_clone()?).stderr(stderr.try_clone()?);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+
+    let program = PathBuf::from(command.get_program());
+    let mut child = command.spawn().with_context(|| format!("Could not start {}", program.display()))?;
+    let pid = child.id();
+    let exited = Arc::new(AtomicBool::new(false));
+    follow(pid, &program, exited.clone(), Box::new(|| {}));
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if !stopping() && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            result => {
+                kill_group(pid);
+                let _ = child.wait();
+                break result.and_then(|_| Err(std::io::Error::other("The command timed out or was stopped")));
+            }
+        }
+    };
+    exited.store(true, Ordering::Release);
+    forget(pid);
+    let status = status?;
+    let read = |file: &mut std::fs::File| -> std::io::Result<Vec<u8>> {
+        // Keep the tail, where a failed command usually prints its reason.
+        file.seek(std::io::SeekFrom::Start(file.metadata()?.len().saturating_sub(64 * 1024)))?;
+        let mut bytes = Vec::new();
+        file.take(64 * 1024).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    if stopping() {
+        bail!("The command was stopped");
+    }
+    Ok(Output { status, stdout: read(&mut stdout)?, stderr: read(&mut stderr)? })
 }
 
 /// Ends every agent: asks each to finish, waits up to `grace` for them all,

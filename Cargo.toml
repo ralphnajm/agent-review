@@ -14,6 +14,7 @@ publish = false
 [dependencies]
 jiff.workspace = true
 anyhow.workspace = true
+semver = { version = "1.0.28", features = ["serde"] }
 ar-agents = { path = "crates/ar-agents" }
 ar-claude = { path = "crates/ar-claude" }
 ar-codex = { path = "crates/ar-codex" }
@@ -89,51 +90,6 @@ strip = true
 
 [lints]
 workspace = true
-
-# Packaging: `cargo deb` (Debian/Ubuntu) and `cargo generate-rpm` (Fedora).
-# Both expect `cargo build --release` to have run first.
-[package.metadata.deb]
-name = "agent-hub"
-maintainer = "Ralph Najem <me@ralphnajem.com>"
-section = "devel"
-priority = "optional"
-depends = "$auto, git"
-# The app was called Agent Review (package agent-review) before: installing this replaces it.
-conflicts = "agent-review"
-replaces = "agent-review"
-extended-description = "A native app that sits on top of the coding agents installed on your machine: chat with them, and review the code and the product they build."
-assets = [
-    ["target/release/agent-hub", "usr/bin/", "755"],
-    ["data/io.github.ralphnajm.AgentHub.desktop", "usr/share/applications/", "644"],
-    ["data/io.github.ralphnajm.AgentHub.metainfo.xml", "usr/share/metainfo/", "644"],
-    ["data/icons/hicolor/scalable/apps/io.github.ralphnajm.AgentHub.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
-    ["data/icons/hicolor/symbolic/apps/io.github.ralphnajm.AgentHub-symbolic.svg", "usr/share/icons/hicolor/symbolic/apps/", "644"],
-    # MIT asks for the notices to go with every copy.
-    ["LICENSE", "usr/share/doc/agent-hub/", "644"],
-    ["THIRD-PARTY-NOTICES.md", "usr/share/doc/agent-hub/", "644"],
-]
-
-[package.metadata.generate-rpm]
-summary = "Orchestrate your coding agents and review their work"
-assets = [
-    { source = "target/release/agent-hub", dest = "/usr/bin/agent-hub", mode = "755" },
-    { source = "data/io.github.ralphnajm.AgentHub.desktop", dest = "/usr/share/applications/io.github.ralphnajm.AgentHub.desktop", mode = "644" },
-    { source = "data/io.github.ralphnajm.AgentHub.metainfo.xml", dest = "/usr/share/metainfo/io.github.ralphnajm.AgentHub.metainfo.xml", mode = "644" },
-    { source = "data/icons/hicolor/scalable/apps/io.github.ralphnajm.AgentHub.svg", dest = "/usr/share/icons/hicolor/scalable/apps/io.github.ralphnajm.AgentHub.svg", mode = "644" },
-    { source = "data/icons/hicolor/symbolic/apps/io.github.ralphnajm.AgentHub-symbolic.svg", dest = "/usr/share/icons/hicolor/symbolic/apps/io.github.ralphnajm.AgentHub-symbolic.svg", mode = "644" },
-    # MIT asks for the notices to go with every copy.
-    { source = "LICENSE", dest = "/usr/share/licenses/agent-hub/LICENSE", mode = "644", doc = true },
-    { source = "THIRD-PARTY-NOTICES.md", dest = "/usr/share/licenses/agent-hub/THIRD-PARTY-NOTICES.md", mode = "644", doc = true },
-]
-# Use rpm-build's find-requires: the built-in scanner emits glibc requirements dnf cannot resolve.
-auto-req = "find-requires"
-
-[package.metadata.generate-rpm.requires]
-git = "*"
-
-# The app was called Agent Review (package agent-review) before: installing this replaces it.
-[package.metadata.generate-rpm.obsoletes]
-agent-review = "*"
 
 [workspace]
 members = ["crates/*"]

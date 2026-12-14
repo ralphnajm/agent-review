@@ -126,6 +126,23 @@ list and decide on (refs, commit and blob IDs, file stats, commits, merge state)
 holds content addressed by its IDs (diffs, blobs), which never changes and is fetched again
 when it's gone.
 
+### Software updates
+
+The updates connector checks on startup and every four hours. It reads CLI versions and install
+methods from the executables Agent Hub would launch, including settings overrides. Agent Hub checks
+GitHub releases on its configured channel and offers releases that carry a verified AppImage.
+Claude Code uses Anthropic's version marker on its configured update channel, and Codex uses the npm
+registry's `latest` version. The connector writes offers as `software_update` entities in the
+existing Hub store. A failed network check keeps the last offer for the same channel if the installed
+version still needs it. The status bar and Updates dialog observe the local offers.
+
+An Update click rechecks the installation before running its local updater. Native Claude Code
+runs `claude update`, and npm Codex uses the Node and npm beside its launcher. Agent sessions are
+left running. The AppImage updater stages the new image and its checksum beside the current one,
+keeps the previous file and atomically replaces the launch path. The app quits through its normal
+shutdown so the new image can launch with the same arguments. Installable GitHub releases contain
+only the Linux x86-64 AppImage.
+
 ## Workspace crates
 
 The dependencies column lists direct dependencies within this workspace.

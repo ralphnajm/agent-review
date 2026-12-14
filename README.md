@@ -6,22 +6,21 @@
 
 **Work with the coding agents installed on your machine, track their tasks, and inspect their changes.**
 
-[![CI](https://github.com/ralphnajm/agent-review/actions/workflows/ci.yml/badge.svg)](https://github.com/ralphnajm/agent-review/actions/workflows/ci.yml)
-[![Latest release](https://img.shields.io/github/v/release/ralphnajm/agent-review)](https://github.com/ralphnajm/agent-review/releases/latest)
+[![CI](https://github.com/ralphnajm/agent-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/ralphnajm/agent-hub/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/ralphnajm/agent-hub)](https://github.com/ralphnajm/agent-hub/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 </div>
 
 Agent Hub runs your installed Claude Code CLI with your own login, settings, skills and
-plugins. It detects Codex too. Claude Code is the adapter that can run sessions today.
+plugins, and runs Codex with your existing login and configuration.
 
 It's built with Rust and [GPUI](https://www.gpui.rs), the GPU-accelerated UI framework of the
 Zed editor, and [gpui-component](https://github.com/longbridge/gpui-component). The app
-targets Linux, macOS and Windows. The packaging targets below build Linux packages.
+targets Linux, macOS and Windows. Published builds are x86-64 Linux AppImages.
 
 > **Formerly Agent Review.** The GPUI rewrite renamed the command and package to
-> `agent-hub` and the desktop app ID to `io.github.ralphnajm.AgentHub`. The GitHub
-> repository is still `ralphnajm/agent-review`. On startup, Agent Hub moves each old
+> `agent-hub` and the desktop app ID to `io.github.ralphnajm.AgentHub`. On startup, Agent Hub moves each old
 > XDG config, data, state or cache folder from `agent-review` to `agent-hub` if the new
 > folder is absent. `AGENT_REVIEW_LOG` and `AGENT_REVIEW_TRACE` are fallbacks for
 > `AGENT_HUB_LOG` and `AGENT_HUB_TRACE`.
@@ -111,31 +110,32 @@ name in Settings › Appearance › Theme file; it's used while the app is in th
 
 ## Installation
 
-### Linux packages
-
-The [releases page](https://github.com/ralphnajm/agent-review/releases) contains the
-published builds. The [install script](scripts/install.sh) uses the latest stable release
-and installs its x86-64 `.deb` with APT or `.rpm` with DNF. Build from source to use
-the GPUI rewrite from this branch.
-
 ### AppImage on x86-64 Linux
 
-With the [build dependencies](#building) installed, run `make appimage`. It builds the
-release on the host and writes `target/AgentHub-<version>-x86_64.AppImage`. The build bundles
-the app libraries missing from the host and uses the host's glibc and graphics
-stack. It caches the pinned AppImage packager and runtime under `target/`.
+Install the current pre-alpha from GitHub. The command uses the repository's permanent
+GitHub ID, so it also works across a repository rename.
 
-Run `make install-appimage` to install or replace `~/Applications/AgentHub.AppImage`
-and add **Agent Hub** to the app launcher. On replacement the running instance
-keeps its build until it exits, and the previous image is saved as
-`~/Applications/AgentHub.previous.AppImage` for rollback. Launch that file
-directly to use the previous build. `make uninstall-appimage` removes both
-images and their launcher and icons. Installation and removal need no sudo.
+```sh
+repo=https://api.github.com/repositories/1415350920; curl -fsSL -H 'Accept: application/vnd.github.raw+json' "$repo/contents/scripts/install.sh" | bash -s -- --prerelease "$repo"
+```
 
-If you still have the old system-wide RPM, remove it with
-`sudo dnf remove agent-review`. The AppImage uses the host's `PATH` for
-`gh`, `claude`, and `codex`. The version and Git commit are shown in
-**Settings > About** and when you hover over **Agent Hub** in the title bar.
+The installer verifies the download, saves it as `~/Applications/AgentHub.AppImage`, and
+adds **Agent Hub** to the app launcher. Use `--prerelease` until a stable AppImage is published.
+You can also download the AppImage from the [releases page](https://github.com/ralphnajm/agent-hub/releases),
+make it executable, and launch it directly. Installation needs no sudo.
+
+When the download icon appears beside agent usage, open **Updates** to see available versions.
+Agent Hub replaces its AppImage, saves the previous one beside it as `*.previous.AppImage`,
+and restarts. Launch that previous file directly to roll back. Native Claude Code and npm
+Codex installations can update from the same dialog. Running agent sessions keep their version
+until they restart.
+
+To build your own AppImage, install the [build dependencies](#building) and run
+`make appimage`. It builds on the host and writes `target/AgentHub-<version>-x86_64.AppImage`.
+The build bundles the app libraries missing from the host and uses the host's glibc and
+graphics stack. It caches the pinned AppImage packager and runtime under `target/`.
+`make install-appimage` installs the local build and launcher. `make uninstall-appimage`
+removes the launcher, icons and both AppImage versions.
 
 ### From source
 
@@ -144,14 +144,6 @@ With the [build dependencies](#building) installed:
 ```sh
 make install PREFIX=~/.local    # just for you; "Agent Hub" then shows up in app search
 sudo make install               # system-wide, into /usr/local
-```
-
-To build a package yourself, use the corresponding Cargo tool. RPM packaging also
-requires Fedora's `rpm-build`.
-
-```sh
-cargo install cargo-generate-rpm && make rpm   # target/generate-rpm/*.rpm
-cargo install cargo-deb && make deb            # target/debian/*.deb
 ```
 
 ## Development
@@ -248,8 +240,9 @@ app output. The default timeout is five seconds. Prefix a condition with
 observed, such as before checking that something doesn't happen. See
 [the step reference](scripts/interact.py).
 
-[CI](.github/workflows/ci.yml) runs `make check` on Ubuntu 24.04 and builds the
-`.deb` and `.rpm` on pushes to `main` and on pull requests.
+[CI](.github/workflows/ci.yml) runs `make check` on Ubuntu 24.04 and builds
+the AppImage on pushes to `main` and on pull requests. A new version pushed to `main`
+publishes a GitHub release with the AppImage attached.
 
 ### Source layout
 
@@ -269,9 +262,9 @@ To release:
    `<releases>` in `data/io.github.ralphnajm.AgentHub.metainfo.xml`.
 4. Run `make check` (it fails if the changelog or metadata entry is missing), commit and push.
 
-When the build succeeds, CI creates the `vx.y.z` tag and a GitHub release with the packages
-attached and the changelog section as its notes. Pushing without a version bump only runs
-the checks, because that version already has a release.
+When the build succeeds, CI creates the `vx.y.z` tag and a GitHub release with the AppImage
+attached and the changelog section as its notes. A push without a version bump runs the
+checks and builds the AppImage without publishing another release.
 
 ## Contributing
 

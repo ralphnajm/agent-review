@@ -13,7 +13,7 @@ use ar_agents::{AgentKind, PermissionMode};
 use crate::sections::{self, Snapshot};
 use crate::{Error, Hub, Reader};
 
-/// Which releases Check for Updates offers.
+/// Which releases Agent Hub offers in Updates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Channel {
@@ -170,7 +170,7 @@ pub struct Settings {
     /// first changes, when the window opens maximized.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub main_window: Option<WindowGeometry>,
-    /// The releases Check for Updates offers; `None` until the user picks.
+    /// The release channel override, when one was saved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub channel: Option<Channel>,
     pub general: General,

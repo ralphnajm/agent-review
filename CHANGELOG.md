@@ -14,6 +14,7 @@ same on Linux, macOS and Windows.
 ### Added
 
 - A bot's automation can run a script from its home: `automation_create` and `automation_update` take a `script` (a file in the bot's `scripts/`, with its arguments and a timeout of 1 to 60 minutes, 10 by default) in place of a message or a task, with any trigger. The script runs in the bot's home with the bot's key (so it can `agent-hub call` and `agent-hub notify`), as a process of the bot: its side panel shows it with its log and Stop, and `process_list` lists it. Upcoming says "Runs scripts/<name>", and the popover's recent runs show the exit code and the last lines it wrote. A script that exits with an error or runs out of time tells the bot once ("scripts/<name> failed: …"); one that succeeds says nothing unless it calls `agent-hub notify`.
+- A download icon beside agent usage opens Updates when Agent Hub, Claude Code or Codex has a newer version. Install updates for the Agent Hub AppImage, native Claude Code and npm Codex from the dialog. Agent Hub restarts after its update. Running agent sessions pick up the new version the next time they start.
 - Type `#` in a ticket's comment or description to reference a ticket or a review: the menu finds them by id or title (`#login` finds "AH-12 Login screen", `#cr-3` finds CR-3), open and recently updated ones first, and picking one writes its id, which shows as a link.
 - A bot's scripts have guards and a place in its instructions: at most 60 calls a minute per bot and 5 runs of the same script at once (over it, the call or run gets an error naming the limit, and the bot hears of it once a minute at most); while a bot is paused, by a usage limit or by someone, its running scripts stop, its calls are refused and its script automations wait (Upcoming says "Held while its bot is paused", and they aren't counted as missed) until it resumes; deleting a bot ends its key and stops its scripts. Bots are now told about `scripts/`, `agent-hub call` and `agent-hub notify`.
 - Bots can call Agent Hub from their own shell and scripts, without a turn: `agent-hub call <tool> '<json>'` runs one of the bot's tools as that bot (`--json` for the raw result, `--list` for the tools and their schemas, a non-zero exit when the tool fails) and `agent-hub notify '<text>'` leaves a note, marked as from the script, in the bot's next batch of notices. Each bot's session gets its own key for this in its environment, held in memory only and ended when the bot is deleted or the app quits, and an `agent-hub` that always finds the running app on its `PATH`; worker threads never get one.
@@ -34,6 +35,7 @@ same on Linux, macOS and Windows.
 
 ### Changed
 
+- Linux releases ship as an x86-64 AppImage. The installer adds Agent Hub to your app launcher without sudo and keeps the previous AppImage for rollback.
 - A row of the Reviews list gives its title the whole first line, with no icon: the review's key and when it last moved lead the line under it, before its repo, ticket, who asked and its state.
 - The Tickets screen has no sidebar: its views are tabs above the board, as in Linear. Kanban opens first, a board of the open tickets you're assigned or watching, then To review, Waiting on me, Backlog and All tickets, each keeping its own filters and layout. The filter, board and list buttons and a More options menu are on the right of the tab row, with Recently deleted in that menu; the filter button gets a dot while a view's filters are changed, and Save as new view in its menu adds them as a tab of your own, renamed or deleted from its right-click menu. The view you left on is the one that opens next time, and views you had saved in the sidebar become tabs. The ticket filters get an Involving me field (assigned to me, watching, created by me).
 - Clicking a bot's Upcoming row opens a popover with the automation's details: what it sends or the task it makes, its schedule, its next run, its runs so far and its latest ones. Its right-click menu still runs, pauses and deletes it.
@@ -637,8 +639,8 @@ release to try it.
   agent with the code comments. Logins to your product are remembered, Open in Browser opens the current page in
   your browser, and right-click **Inspect Element** opens the web inspector.
 - An agent skill that teaches your coding agent the review workflow: when to request a review, how to address your
-  comments on the code and the product, and how to hand over the next version. Install it with
-  `npx skills add ralphnajm/agent-review`.
+  comments on the code and the product, and how to hand over the next version. Install it from the
+  project repository with `npx skills add`.
 
 ### Changed
 
@@ -727,8 +729,7 @@ release to try it.
 
 ### Added
 
-- A one-line installer: `curl -fsSL https://raw.githubusercontent.com/ralphnajm/agent-review/main/scripts/install.sh | sh`
-  installs or updates to the latest release on Ubuntu, Debian, Fedora and their derivatives.
+- A one-line installer installs or updates to the latest release on Ubuntu, Debian, Fedora and their derivatives.
 
 ### Changed
 

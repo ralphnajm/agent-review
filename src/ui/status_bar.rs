@@ -1,9 +1,9 @@
-//! The bottom bar's usage button and its preview of each agent's limits.
+//! The bottom bar shows software updates and the agents' usage.
 
 use gpui::{
-    Anchor, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Window, accesskit::Role, div, prelude::FluentBuilder as _, px,
-    relative, rems,
+    Anchor, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, accesskit::Role, div,
+    prelude::FluentBuilder as _, px, relative, rems,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::popover::Popover;
@@ -19,14 +19,18 @@ use ar_agents::usage::{UsageStatus, UsageWindow};
 /// The bar's height.
 pub const HEIGHT: f32 = 28.;
 
-pub struct StatusBar;
+pub struct StatusBar {
+    updates: Entity<super::software_updates::SoftwareUpdates>,
+}
 
 impl StatusBar {
     pub fn new(cx: &mut Context<Self>) -> Self {
         if let Some(book) = UsageBook::global(cx) {
             cx.observe(&book, |_, _, cx| cx.notify()).detach();
         }
-        Self
+        let updates = cx.new(super::software_updates::SoftwareUpdates::new);
+        cx.observe(&updates, |_, _, cx| cx.notify()).detach();
+        Self { updates }
     }
 }
 
@@ -44,6 +48,7 @@ impl Render for StatusBar {
             .border_t_1()
             .border_color(theme.border)
             .bg(theme.title_bar)
+            .children(super::software_updates::SoftwareUpdates::trigger(&self.updates, cx))
             .when_some(
                 book.as_ref().map(|book| book.read(cx)).filter(|book| book.agents().next().is_some()),
                 |bar, book| {
