@@ -87,6 +87,21 @@ pub fn handoff_prompt(handoff: &str) -> String {
     )
 }
 
+/// The hidden message a chat gets when it becomes the bot `name`, whose home
+/// is `home`: `instructions` are what the user started it with, if any.
+pub fn became_bot_prompt(name: &str, home: &Path, instructions: &str) -> String {
+    let mut text = format!(
+        "Agent Hub: you are now the bot {name}. Your home is {home}, with memory/ and instructions.md, which are \
+         yours. Write instructions.md from this conversation: who you are and what you look after. The user \
+         doesn't see this message and isn't waiting for an answer to it.",
+        home = home.display()
+    );
+    if !instructions.trim().is_empty() {
+        let _ = write!(text, "\n\n# Starting instructions\n\n{}", instructions.trim());
+    }
+    text
+}
+
 /// Whether a bot's session should give way to a fresh one: its context is
 /// `used` tokens, and it started at `started` (Unix seconds).
 pub fn needs_rollover(used: u64, started: Option<i64>, now: i64) -> bool {
@@ -130,7 +145,6 @@ impl Bot {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NewBot {
     pub name: String,
-    pub purpose: String,
     pub instructions: String,
     pub agent: Option<AgentKind>,
 }
@@ -343,7 +357,7 @@ impl BotStore {
             version: VERSION,
             id,
             name: new.name.trim().to_owned(),
-            purpose: new.purpose.trim().to_owned(),
+            purpose: String::new(),
             agent,
             model: None,
             effort: None,
@@ -612,8 +626,10 @@ pub fn bot_prompt(
     checkpoint: Option<&str>,
     home: &Path,
 ) -> String {
-    let mut text =
-        format!("You are {name}, a bot in Agent Hub: a standing agent with a role and a memory.", name = bot.name);
+    let mut text = format!(
+        "You are {name}, a bot in Agent Hub: a standing agent with its own memory and instructions.",
+        name = bot.name
+    );
     if !bot.purpose.is_empty() {
         let _ = write!(text, "\nYour purpose: {}", bot.purpose);
     }
@@ -674,8 +690,15 @@ pub fn bot_prompt(
          sessions start fresh from time to time. To look up something from earlier in your conversation, also \
          from before a fresh session, use thread_read without a thread: it pages back and finds words.",
     );
-    if !instructions.trim().is_empty() {
-        text.push_str("\n\n# Your instructions\n\n");
+    text.push_str(
+        "\n\n# Your instructions\n\ninstructions.md in your home is your own. It started as the instructions you \
+         were given. Keep it up to date as your role becomes clear, the way you keep your memory: every fresh \
+         session starts from it.",
+    );
+    if instructions.trim().is_empty() {
+        text.push_str(" It's empty: write it once you know what you're for.");
+    } else {
+        text.push_str("\n\n");
         text.push_str(instructions.trim());
     }
     text.push_str("\n\n# Your memory (MEMORY.md)\n\n");
@@ -695,12 +718,7 @@ mod tests {
     use super::*;
 
     fn new(name: &str) -> NewBot {
-        NewBot {
-            name: name.into(),
-            purpose: "Keeps the docs right".into(),
-            instructions: "Check the README weekly.".into(),
-            agent: None,
-        }
+        NewBot { name: name.into(), instructions: "Check the README weekly.".into(), agent: None }
     }
 
     #[test]
@@ -780,6 +798,36 @@ mod tests {
         // A session that gets the handoff as its first message doesn't get it twice.
         let prompt = bot_prompt(&bot, &store.instructions(&bot.id), &memory, cut, None, &store.home(&bot.id));
         assert!(!prompt.contains("Waiting on t3.") && !prompt.contains("left off"));
+    }
+
+    #[test]
+    fn a_bot_without_a_purpose_or_instructions_is_told_to_write_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            BotStore::new(Arc::new(Hub::in_memory().unwrap()), dir.path().to_path_buf(), dir.path().join(".trash"));
+        let new = NewBot { name: "Blank".into(), ..NewBot::default() };
+        let bot = store.create(&new, AgentKind::Claude, "t".into(), 0).unwrap();
+        assert!(bot.purpose.is_empty() && store.instructions(&bot.id).is_empty());
+        let prompt = bot_prompt(&bot, "", "", false, None, &store.home(&bot.id));
+        assert!(!prompt.contains("Your purpose"));
+        assert!(prompt.contains("instructions.md in your home is your own"));
+        assert!(prompt.contains("write it once you know what you're for"));
+        let prompt = bot_prompt(&bot, "Watch CI.", "", false, None, &store.home(&bot.id));
+        assert!(prompt.contains("Watch CI.") && !prompt.contains("write it once"));
+    }
+
+    #[test]
+    fn a_bot_made_from_a_chat_keeps_its_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            BotStore::new(Arc::new(Hub::in_memory().unwrap()), dir.path().to_path_buf(), dir.path().join(".trash"));
+        let bot = store.create(&new("Chatty"), AgentKind::Claude, "chat-7".into(), 1).unwrap();
+        assert_eq!(bot.thread, "chat-7");
+        assert_eq!(store.get(&bot.id).unwrap().thread, "chat-7");
+        let hidden = became_bot_prompt("Chatty", &store.home(&bot.id), "Check the README weekly.");
+        assert!(hidden.contains("you are now the bot Chatty") && hidden.contains("Write instructions.md"));
+        assert!(hidden.contains(&store.home(&bot.id).display().to_string()) && hidden.contains("Check the README"));
+        assert!(!became_bot_prompt("C", Path::new("/h"), " ").contains("Starting instructions"));
     }
 
     #[test]

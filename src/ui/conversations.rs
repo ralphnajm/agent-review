@@ -834,6 +834,19 @@ impl WorkspaceView {
                 let mut menu = menu
                     .item(open_thread_item(workspace.clone(), repo.clone(), id.clone()))
                     .item(copy_id_item(id.clone()));
+                // Not a bot's chat or a ticket's thread: those are can_delete's exclusions too.
+                if can_delete {
+                    let (view, chat) = (workspace.clone(), thread_ref.clone());
+                    menu =
+                        menu.item(PopupMenuItem::new("Make a bot…").icon(icon(IconName::Bot, IconSize::Sm)).on_click(
+                            move |_, window, cx| {
+                                let (view, chat) = (view.clone(), chat.clone());
+                                window.defer(cx, move |window, cx| {
+                                    view.update(cx, |this, cx| this.open_bot_form_from(Some(chat), window, cx));
+                                });
+                            },
+                        ));
+                }
                 if matches!(state, ThreadState::Done) {
                     if let Some(folder) = worktree.clone() {
                         add_worktree_action(workspace.clone(), thread_ref.clone(), folder, can_delete, window, cx);

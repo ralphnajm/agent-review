@@ -215,7 +215,6 @@ impl WorkspaceView {
         let agent = self.agents.first().map_or(ar_agents::AgentKind::Claude, |agent| agent.kind);
         let new = ar_store::bots::NewBot {
             name: "Docs keeper".into(),
-            purpose: "Keeps the docs right".into(),
             instructions: "Check the README weekly.".into(),
             ..Default::default()
         };

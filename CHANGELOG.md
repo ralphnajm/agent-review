@@ -21,8 +21,11 @@ same on Linux, macOS and Windows.
 - Projects, as in Linear: a Projects screen in the rail, under Tasks, lists them, and a project's page shows its name, description, lead, status and start and target dates, all edited in place, with its tickets and a New ticket button. A ticket is in one project at most, set on its page or in New ticket, and the board filters on Project. Archived projects sit in their own group and come back with Restore. Agents and bots get `project_list`, `project_get`, `project_create` and `project_update`, and a `project` (a project's name or id) on `task_create`, `task_update` and `task_list`.
 - A Reviews screen in the rail lists every review, those waiting on you on top, then those waiting on others, then the ones done, with a repo filter and a search; the review opens beside the list, J/K and Enter move through it, and Ctrl+Shift+R jumps to the next one waiting on you.
 
+- A conversation can become a bot: right-click it in Conversations and choose Make a bot…. The conversation continues as the bot's own thread, with the same agent session, and the agent is told, out of your sight, to write its instructions from the conversation.
+
 ### Changed
 
+- A bot needs only a name and, if you like, starting instructions: the "what it's for" line is gone. A bot keeps its instructions.md up to date itself, and every fresh session starts from it. Bots that already have a purpose keep it.
 - A done ticket's plan is archived, and the Documents explorer lists only documents that aren't archived. Archived documents still open from links, are found by Ctrl+P and are edited as any other; the document shows a quiet "Archived" mark and a Restore button.
 - A banked limit reset is offered only once a usage limit is reached; before that, applying it would waste it. The document header has no Saved icon or Archive button any more: archive from the document's row in the sidebar.
 - The repo chip's menu in a new chat lists your repos first (and No repo, Add repo…); picking one opens its branch and New worktree in the same menu, and Escape or Backspace in an empty search goes back.

@@ -1,0 +1,18 @@
+# A chat becomes a bot: its right-click menu has Make a bot…, which opens the bot form with
+# the name empty; making it leaves the flat chat list and shows the chat as the bot, its
+# thread the bot's own.
+click 835 444
+type plan the docs
+key Return
+item OK: plan the docs
+entity thread "title=plan the docs" state=idle
+rclick plan the docs
+text Make a bot…
+click Make a bot…
+text Starting instructions (optional)
+notext What it's for
+type Docs keeper
+click Make bot
+entity bot name="Docs keeper"
+sql SELECT count(*) FROM entities AS bot JOIN entities AS thread ON thread.id = json_extract(bot.body, '$.thread') WHERE bot.kind = 'bot' AND thread.kind = 'thread' AND json_extract(thread.body, '$.title') = 'plan the docs' => 1
+shot chat-as-bot

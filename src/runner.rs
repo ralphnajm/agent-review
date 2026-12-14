@@ -2663,6 +2663,23 @@ impl ThreadRunner {
         self.run(steps, cx);
     }
 
+    /// Tells the agent, before its next turn and out of the transcript's
+    /// sight, what `text` says: as when a chat becomes a bot, it's the bot's
+    /// handover. The same hidden first message a fresh session starts from.
+    pub fn hand_over(&mut self, text: String, cx: &mut Context<Self>) {
+        self.delivery.wait_first(Queued {
+            id: message_id(),
+            text,
+            attachments: Vec::new(),
+            images: Vec::new(),
+            origin: Origin::Handoff,
+            cards: Vec::new(),
+            pauses: Vec::new(),
+        });
+        let steps = self.delivery.unreserve();
+        self.run(steps, cx);
+    }
+
     /// The model of `kind` named `choice` (its id, the model it runs, or its
     /// name), or without one the model `kind` starts with; `None` when the
     /// agent's models aren't known. Refused when `kind` has no such model.

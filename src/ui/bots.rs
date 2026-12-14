@@ -20,7 +20,7 @@ use crate::runner::{BotLink, ThreadInit, ThreadRunner};
 use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_store::bots::{Bot, NewBot};
+use ar_store::bots::{Bot, NewBot, became_bot_prompt};
 use ar_store::threads::{Participant, new_thread_id};
 use ar_store::ui_state::SidebarGroup;
 use ar_tasks::{Assignee, Status, Task, ThreadRef};
@@ -28,10 +28,11 @@ use ar_tasks::{Assignee, Status, Task, ThreadRef};
 /// A bot being made.
 pub struct BotForm {
     name: Entity<InputState>,
-    purpose: Entity<InputState>,
     instructions: Entity<TextareaState>,
     /// The agent the bot runs as.
     agent: Option<ar_agents::AgentKind>,
+    /// The chat the bot is made from: it becomes the bot's thread.
+    from_chat: Option<ThreadRef>,
     error: Option<String>,
 }
 
@@ -117,7 +118,15 @@ impl WorkspaceView {
             return runner.clone();
         }
         let home = self.bot_store.home(&bot.id);
-        let runner = self.load_runner(&home, &bot.thread, cx).unwrap_or_else(|| {
+        // A bot made from a chat keeps the chat's record, which stays under the chat's repo.
+        let chat_repo = self
+            .workspace
+            .repos()
+            .iter()
+            .cloned()
+            .chain([self.workspace.no_repo().to_path_buf()])
+            .find(|repo| self.workspace.thread(repo, &bot.thread).is_some());
+        let runner = self.load_runner(chat_repo.as_deref().unwrap_or(&home), &bot.thread, cx).unwrap_or_else(|| {
             let runner = self.add_runner(&home, ThreadInit::new(bot.thread.clone()), cx);
             runner.update(cx, |runner, _| {
                 runner.choose(bot.agent, bot.model.clone(), bot.effort.clone());
@@ -136,14 +145,24 @@ impl WorkspaceView {
     }
 
     pub(super) fn open_bot_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_bot_form_from(None, window, cx);
+    }
+
+    /// The bot form, made from the chat `from_chat` when there is one.
+    pub(super) fn open_bot_form_from(
+        &mut self,
+        from_chat: Option<ThreadRef>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
-        let purpose = cx.new(|cx| InputState::new(window, cx).placeholder("What it's for, in a line"));
-        let instructions = cx.new(|cx| {
-            TextareaState::new(window, cx).auto_grow(6, 20).placeholder("Its instructions: what to look after, and how")
-        });
+        let instructions = cx
+            .new(|cx| TextareaState::new(window, cx).auto_grow(6, 20).placeholder("Starting instructions (optional)"));
         name.update(cx, |name, cx| name.focus(window, cx));
-        let agent = self.agents.first().map(|agent| agent.kind);
-        self.bot_form = Some(BotForm { name, purpose, instructions, agent, error: None });
+        let chat_agent =
+            from_chat.as_ref().and_then(|chat| self.workspace.thread(&chat.repo, &chat.id)).map(|meta| meta.agent);
+        let agent = chat_agent.or_else(|| self.agents.first().map(|agent| agent.kind));
+        self.bot_form = Some(BotForm { name, instructions, agent, from_chat, error: None });
         self.bot_settings = None;
         self.open_bot_id = None;
         self.open_worker = None;
@@ -153,11 +172,23 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// The chat `chat` just became the bot `bot`: its runner works as the bot, and its agent
+    /// gets, before its next turn and out of the transcript's sight, the handover.
+    fn chat_became_bot(&mut self, bot: &Bot, chat: &ThreadRef, instructions: &str, cx: &mut Context<Self>) {
+        let Some(runner) = self.load_runner(&chat.repo, &chat.id, cx) else { return };
+        let link = BotLink { store: self.bot_store.clone(), id: bot.id.clone() };
+        let text = became_bot_prompt(&bot.name, &self.bot_store.home(&bot.id), instructions);
+        runner.update(cx, |runner, cx| {
+            runner.bot = Some(link);
+            runner.join(Participant::Operator, cx);
+            runner.hand_over(text, cx);
+        });
+    }
+
     fn create_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &mut self.bot_form else { return };
         let new = NewBot {
             name: form.name.read(cx).value().trim().to_owned(),
-            purpose: form.purpose.read(cx).value().trim().to_owned(),
             instructions: form.instructions.read(cx).value().to_string(),
             agent: None,
         };
@@ -171,10 +202,15 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
-        match self.bot_store.create(&new, agent, new_thread_id(now_millis()), now()) {
+        let from_chat = form.from_chat.clone();
+        let thread = from_chat.as_ref().map_or_else(|| new_thread_id(now_millis()), |chat| chat.id.clone());
+        match self.bot_store.create(&new, agent, thread, now()) {
             Ok(bot) => {
                 let id = bot.id.clone();
                 self.bots = self.bot_store.list();
+                if let Some(chat) = from_chat {
+                    self.chat_became_bot(&bot, &chat, &new.instructions, cx);
+                }
                 self.open_bot(&id, window, cx);
             }
             Err(err) => {
@@ -363,7 +399,6 @@ impl WorkspaceView {
                     .text(Text::Sm, cx)
                     .child(div().text(Text::Xl, cx).font_weight(FontWeight::SEMIBOLD).child("New bot"))
                     .child(Input::new(&form.name))
-                    .child(Input::new(&form.purpose))
                     .child(Textarea::new(&form.instructions))
                     .when(self.agents.len() > 1, |this| {
                         this.child(div().text_color(theme.muted_foreground).child("Agent"))
