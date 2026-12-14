@@ -33,7 +33,11 @@ const CLAUDE_USAGE_SETTINGS: &str = "https://claude.ai/settings/usage";
 pub(super) fn section(agent: AgentKind, status: Option<&UsageStatus>, now: i64, cx: &App) -> Option<AnyElement> {
     let book = UsageBook::global(cx)?;
     let state = book.read(cx);
-    let summary = status.and_then(|status| status.limit_resets.as_ref());
+    // Offered only once a limit is reached: before that, applying one wastes it.
+    let at_limit = status.is_some_and(|status| {
+        status.limited.is_some() || status.windows.iter().any(|window| window.used_at(now) >= 100.0)
+    });
+    let summary = status.filter(|_| at_limit).and_then(|status| status.limit_resets.as_ref());
     let pending = state.reset_attempt(agent).is_some_and(|attempt| attempt.result.is_none());
     let count = summary.map_or(0, |summary| summary.remaining(now));
     let theme = cx.theme();

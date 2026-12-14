@@ -29,12 +29,16 @@ within 30 textmatch broken-tracker · Failed · Claude Code: Connection refused
 shot failed
 # The reason is stored with what the agent said.
 within 30 sql SELECT json_extract(s.value, '$.error') FROM entities, json_each(body, '$.capabilities.mcp_servers') AS s WHERE kind = 'repo_offer' AND json_extract(s.value, '$.name') = 'broken-tracker' => Connection refused
+# A failed remote server offers Sign in too (an expired token fails it): off for now, so one Sign in shows.
+click Use broken-tracker
+text broken-tracker · Off
 click Sign in
 within 30 entity mcp_sign_in agent=claude status=done
 # Connected without reopening the screen.
 within 30 textmatch oauth-docs · Connected
 notext Sign in
 shot signed-in
+click Use broken-tracker
 # Turned off, a server says so, and on again, it's asked about anew.
 click Use oauth-docs
 text oauth-docs · Off

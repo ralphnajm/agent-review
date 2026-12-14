@@ -30,11 +30,10 @@ shot toast
 sql SELECT json_extract(body, '$.status.limit_resets.available_count') FROM entities WHERE kind = 'usage' AND id = 'codex' => 1
 # Apply spent the reset that expires soonest.
 sql SELECT json_extract(body, '$.status.limit_resets.resets[0].id') FROM entities WHERE kind = 'usage' AND id = 'codex' => credit-later
-# The popover closed with the dialog; opened again, the card offers the one
-# reset left, with nothing more to see.
+# The popover closed with the dialog; opened again, the limit is gone, so the
+# card offers nothing: a reset is only offered at a limit.
 click 1255 884
 notext Limited until
-text Limit reset available
-notext See more resets
+notext Limit reset available
 scroll 1120 700 10
 shot applied

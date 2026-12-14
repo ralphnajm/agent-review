@@ -197,9 +197,15 @@ impl McpServersView {
             status: order.into_iter().find(|status| has(*status)),
             checking: said.is_empty() && agents.iter().any(waiting),
             tools: said.iter().map(|(_, _, tools, _)| *tools).max().unwrap_or(0),
+            // A remote server that failed may only need a new sign-in (an expired token answers 401).
             sign_in: said
                 .iter()
                 .find(|(_, status, _, _)| *status == McpStatus::NeedsSignIn)
+                .or_else(|| {
+                    said.iter().find(|(_, status, _, _)| {
+                        *status == McpStatus::Failed && matches!(server.transport, Transport::Remote { .. })
+                    })
+                })
                 .map(|(agent, _, _, _)| *agent),
             said: said.into_iter().map(|(agent, status, _, error)| (agent, status, error)).collect(),
         }
