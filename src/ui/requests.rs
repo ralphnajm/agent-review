@@ -32,6 +32,9 @@ impl WorkspaceView {
     ) -> Option<String> {
         let participants = runner.read(cx).participants().clone();
         let AskedOf::Bot(id) = participants::asked_of(&participants, |id| self.bot_can_take(id)) else {
+            if let Some(bot) = participants.bot().filter(|_| !participants.has_operator()) {
+                tracing::warn!(thread = %thread.id, request = %request.id, bot, "No bot can take what its thread asks: it asks the operator");
+            }
             return None;
         };
         let bot = self.bots.iter().find(|bot| bot.id == id)?.clone();

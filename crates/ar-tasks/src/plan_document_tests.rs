@@ -116,6 +116,7 @@ fn editing_the_document_makes_one_version_per_save_decided_by_the_tickets_rules(
     let tasks = hub.read(data::load).unwrap();
     assert_eq!(tasks.plan(id).unwrap().approved().map(|version| version.n), Some(3));
     // The assignee's own save is approved as written.
+    crate::participants::store_bot(&hub, "planner", "Planner");
     let mine = task_op(
         &hub,
         &Role::Operator,

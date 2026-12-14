@@ -347,6 +347,12 @@ fn applied_as(
     } else {
         ar_agents::AgentKind::Claude
     };
+    // A bot named by its name is kept by its id.
+    let mut op = op.clone();
+    if let Err(refused) = crate::participants::resolve_bots(&mut op, &ar_store::bots::all(&tx.read()).map_err(invalid)?)
+    {
+        return Ok(Err(refused));
+    }
     let applied = tasks.apply_with_threads(role, op.clone(), tx.now(), default_agent, |thread| {
         Ok(tx
             .read()
@@ -363,7 +369,7 @@ fn applied_as(
     write(tx, role, &before, &mut tasks, &applied)?;
     // What the review shows is the git connector's to pin, once it's recorded.
     if let (Op::RequestReview { review: crate::NewReview { pin: Some(pin), .. }, .. }, Some(review)) =
-        (op, applied.review.and_then(|id| tasks.review(id)))
+        (&op, applied.review.and_then(|id| tasks.review(id)))
     {
         crate::review_git::ask_pin(tx, review, pin);
     }

@@ -11,12 +11,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ar_data::{Action, Error, Refused, Tx};
+use ar_store::bots::Bot;
 use ar_store::thread_data::{self, StoredThread};
 use ar_store::threads::{Participant, Participants};
 
 use crate::history::{Change, Entry};
-use crate::model::{Actor, Assignee, Status, ThreadRef};
+use crate::model::{Actor, Assignee, Party, Status, Task, ThreadRef};
 use crate::permissions::Role;
+use crate::tasks::{Op, Refused as TaskRefused};
+
+/// Stores a bot with `id` and `name` in `hub`, as tests' bots that tickets name.
+#[cfg(test)]
+pub(crate) fn store_bot(hub: &ar_data::Hub, id: &str, name: &str) {
+    let bot: Bot = serde_json::from_value(serde_json::json!({
+        "version": 3, "id": id, "name": name, "agent": "claude", "thread": format!("{id}-home"), "created": 1
+    }))
+    .unwrap();
+    hub.apply(&ar_data::Actor::App, &ar_store::bots::BotAction::Create(bot)).unwrap();
+}
 
 /// The participant a task's agent works for. An unowned task's existing thread
 /// can still be operated by the operator.
@@ -47,6 +59,55 @@ pub fn mover(history: &[Entry]) -> Option<&Actor> {
         .rev()
         .find(|entry| matches!(entry.change, Change::Status { to: Status::InDevelopment, .. }))
         .map(|entry| &entry.actor)
+}
+
+/// The id of the bot `text` names: its id, else its name (in any case). Refused
+/// when no bot is so named, or several are: a name two bots share isn't guessed.
+pub fn resolve_bot(bots: &[Bot], text: &str) -> Result<String, TaskRefused> {
+    let text = text.trim();
+    if bots.iter().any(|bot| bot.id == text) {
+        return Ok(text.to_owned());
+    }
+    let named: Vec<&str> =
+        bots.iter().filter(|bot| bot.name.eq_ignore_ascii_case(text)).map(|bot| bot.id.as_str()).collect();
+    match named.as_slice() {
+        [id] => Ok((*id).to_owned()),
+        [] => {
+            let all: Vec<String> = bots.iter().map(|bot| format!("{} ({})", bot.name, bot.id)).collect();
+            Err(TaskRefused::Invalid(format!("No bot {text}: give a bot's id or name, one of {}", all.join(", "))))
+        }
+        ids => Err(TaskRefused::Invalid(format!(
+            "More than one bot is named {text}: give its id, one of {}",
+            ids.join(", ")
+        ))),
+    }
+}
+
+/// Writes the bots `op` names by their ids: a bot may be given by its name
+/// (`bot:Genie`), but a ticket's assignee, watchers and reviewers are kept by
+/// id, which is what its threads' participants and the acting role match.
+pub(crate) fn resolve_bots(op: &mut Op, bots: &[Bot]) -> Result<(), TaskRefused> {
+    let party = |party: &mut Party| -> Result<(), TaskRefused> {
+        if let Party::Bot { id } = party {
+            *id = resolve_bot(bots, id)?;
+        }
+        Ok(())
+    };
+    let assignee = |assignee: &mut Assignee| -> Result<(), TaskRefused> {
+        if let Assignee::Bot { id } = assignee {
+            *id = resolve_bot(bots, id)?;
+        }
+        Ok(())
+    };
+    match op {
+        Op::Create(new) => {
+            assignee(&mut new.assignee)?;
+            new.watchers.iter_mut().try_for_each(party)
+        }
+        Op::Assign { assignee: Some(named), .. } => assignee(named),
+        Op::SetWatcher { party: named, .. } | Op::AddReviewer { party: named, .. } => party(named),
+        _ => Ok(()),
+    }
 }
 
 /// Whom a thread's agent asks what it needs decided.
@@ -98,6 +159,44 @@ pub fn may_continue(role: &Role, participants: &Participants, history: &[Entry])
     }
 }
 
+/// The open and closed tickets assigned to a bot by a name that isn't an id
+/// (`bot:Genie` before the data layer resolved names), each with the id of
+/// the one bot of that name. A name no bot or several bots bear stays.
+pub fn named_assignees(read: &ar_data::Reader<'_>) -> Result<Vec<(Task, String)>, Error> {
+    let bots = ar_store::bots::all(read)?;
+    Ok(read
+        .all::<Task>()?
+        .into_iter()
+        .filter_map(|task| {
+            let Assignee::Bot { id } = &task.assignee else { return None };
+            if bots.iter().any(|bot| bot.id == *id) {
+                return None;
+            }
+            let resolved = resolve_bot(&bots, id).ok()?;
+            Some((task, resolved))
+        })
+        .collect())
+}
+
+/// Keeps the tickets [`named_assignees`] finds by their bots' ids; a ticket's
+/// worker thread then follows its assignee ([`MigrateParticipants`]).
+#[derive(Debug)]
+pub struct ResolveBotAssignees;
+
+impl Action for ResolveBotAssignees {
+    fn name(&self) -> &'static str {
+        "task.resolve_bot_assignees"
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        for (mut task, id) in named_assignees(&tx.read()).map_err(crate::data::invalid)? {
+            task.assignee = Assignee::Bot { id };
+            tx.put(&task);
+        }
+        Ok(())
+    }
+}
+
 /// Gives the threads from before participants were kept theirs, and brings
 /// ticket threads in step with their tasks' assignees ([`pending`]); the
 /// app's data migrations run it.
@@ -123,11 +222,11 @@ pub fn pending(read: &ar_data::Reader<'_>) -> Result<Vec<(StoredThread, Particip
     let homes: BTreeSet<_> = ar_store::bots::all(read)?.into_iter().map(|bot| bot.thread).collect();
     let tasks = crate::data::load(read)?;
     // An open task takes precedence if the same thread was used by an earlier ticket.
-    let mut tickets = BTreeMap::<_, &crate::Task>::new();
+    let mut tickets = BTreeMap::<_, &Task>::new();
     for task in tasks.all() {
         let Some(executing) = &task.threads.executing else { continue };
         let key = (executing.id.as_str(), thread_data::repo_key(&executing.repo));
-        let rank = |task: &crate::Task| (task.is_open(), task.updated, task.id);
+        let rank = |task: &Task| (task.is_open(), task.updated, task.id);
         let owner = tickets.entry(key).or_insert(task);
         if rank(task) > rank(owner) {
             *owner = task;
@@ -223,6 +322,7 @@ mod tests {
         let reassigned =
             |assignee| Op::Assign { id: crate::TaskId(1), assignee: Some(assignee), agent: AgentChange::Keep };
         hub.apply(&DataActor::App, &ThreadAction::Create { repo: repo(), meta: meta("worker") }).unwrap();
+        store_bot(&hub, "manager", "Manager");
         task_in(&hub, &hubie, "Owned by Hubie", "worker");
         let participants = || hub.read(|read| read.get::<StoredThread>("worker")).unwrap().unwrap().meta.participants;
         assert_eq!(asked_of(&participants(), |_| true), AskedOf::Bot("hubie".into()));
@@ -233,6 +333,82 @@ mod tests {
         hub.apply(&DataActor::Operator, &TaskAction::new(Role::Operator, reassigned(Assignee::operator()))).unwrap();
         assert_eq!(participants(), Participants::started_by(Participant::Operator));
         assert_eq!(asked_of(&participants(), |_| true), AskedOf::Operator);
+    }
+
+    #[test]
+    fn a_bot_named_by_its_name_is_found_by_its_id_and_never_guessed() {
+        let named = |id: &str, name: &str| Bot { name: name.into(), ..bot(id, "h") };
+        let bots = [named("flagship-producer", "Genie"), named("hubie", "Hubie"), named("copy", "hubie")];
+        assert_eq!(resolve_bot(&bots, "flagship-producer").unwrap(), "flagship-producer");
+        assert_eq!(resolve_bot(&bots, "genie").unwrap(), "flagship-producer");
+        assert_eq!(resolve_bot(&bots, " Genie ").unwrap(), "flagship-producer");
+        // An id is an id even when it's another bot's name.
+        assert_eq!(resolve_bot(&bots, "hubie").unwrap().as_str(), "hubie");
+        // A name two bots bear is refused, with their ids, on one line.
+        let twice = [named("a", "Twin"), named("b", "twin")];
+        let refused = resolve_bot(&twice, "TWIN").unwrap_err().to_string();
+        assert_eq!(refused, "More than one bot is named TWIN: give its id, one of a, b");
+        let unknown = resolve_bot(&bots, "Nobody").unwrap_err().to_string();
+        assert!(unknown.starts_with("No bot Nobody: give a bot's id or name"), "{unknown}");
+        assert!(!unknown.contains('\n'));
+    }
+
+    /// AH-280: Genie (id `flagship-producer`) made a ticket for itself as `bot:Genie`, with its plan.
+    #[test]
+    fn a_bots_own_ticket_by_its_name_is_assigned_to_its_id_so_its_plan_is_approved_and_its_worker_asks_it() {
+        let hub = Hub::in_memory().unwrap();
+        store_bot(&hub, "flagship-producer", "Genie");
+        hub.apply(&DataActor::App, &ThreadAction::Create { repo: repo(), meta: meta("worker") }).unwrap();
+        let genie = Role::Bot { id: "flagship-producer".into() };
+        let by_name = Assignee::Bot { id: "Genie".into() };
+        let new = NewTask { assignee: by_name.clone(), plan: Some("1. Cherry-pick".into()), ..agent_task("Review") };
+        let create = TaskAction::new(genie.clone(), Op::Create(new));
+        hub.apply(&crate::data::actor(&genie), &create).unwrap();
+        let id = create.take().and_then(|(applied, _)| applied.created).unwrap();
+        let develop = Op::SetStatus { id, status: Status::InDevelopment, comment: None };
+        hub.apply(&crate::data::actor(&genie), &TaskAction::new(genie.clone(), develop)).unwrap();
+        let start = Op::Start { id, thread: thread("worker") };
+        hub.apply(&DataActor::App, &TaskAction::new(Role::App, start)).unwrap();
+
+        let tasks = hub.read(crate::data::load).unwrap();
+        let task = tasks.get(id).unwrap();
+        assert_eq!(task.assignee, Assignee::Bot { id: "flagship-producer".into() });
+        // Its plan v1 is approved as written, by its assignee: nothing waits on approval.
+        let plan = tasks.plan(id).unwrap();
+        assert_eq!(plan.approved().map(|version| version.n), Some(1));
+        assert!(plan.proposed().is_none());
+        // Its worker's requests go to the bot, which is there to take them.
+        let worker = hub.read(|read| read.get::<StoredThread>("worker")).unwrap().unwrap().meta.participants;
+        assert_eq!(worker, Participants::started_by(Participant::Bot("flagship-producer".into())));
+        assert_eq!(asked_of(&worker, |id| id == "flagship-producer"), AskedOf::Bot("flagship-producer".into()));
+        assert!(may_decide(&genie, &worker, &[]));
+    }
+
+    #[test]
+    fn a_plan_written_later_by_the_bot_on_its_own_ticket_is_approved_too() {
+        let hub = Hub::in_memory().unwrap();
+        store_bot(&hub, "flagship-producer", "Genie");
+        let genie = Role::Bot { id: "flagship-producer".into() };
+        let new = NewTask { assignee: Assignee::Bot { id: "Genie".into() }, ..agent_task("Later") };
+        let create = TaskAction::new(genie.clone(), Op::Create(new));
+        hub.apply(&crate::data::actor(&genie), &create).unwrap();
+        let id = create.take().and_then(|(applied, _)| applied.created).unwrap();
+        let write = Op::WritePlan { id, text: "1. Do it".into(), request: None, note: None };
+        hub.apply(&crate::data::actor(&genie), &TaskAction::new(genie.clone(), write)).unwrap();
+        let plan = hub.read(crate::data::load).unwrap().plan(id).cloned().unwrap();
+        assert_eq!(plan.approved().map(|version| version.n), Some(1));
+        // Reassigned by name later, it resolves the same way; a name no bot bears is refused.
+        let assign = |named: &str| Op::Assign {
+            id,
+            assignee: Some(Assignee::Bot { id: named.into() }),
+            agent: AgentChange::Keep,
+        };
+        store_bot(&hub, "hubie", "Hubie");
+        hub.apply(&DataActor::Operator, &TaskAction::new(Role::Operator, assign("HUBIE"))).unwrap();
+        let tasks = hub.read(crate::data::load).unwrap();
+        assert_eq!(tasks.get(id).unwrap().assignee, Assignee::Bot { id: "hubie".into() });
+        let refused = hub.apply(&DataActor::Operator, &TaskAction::new(Role::Operator, assign("Nobody")));
+        assert!(refused.unwrap_err().to_string().contains("No bot Nobody"));
     }
 
     #[test]

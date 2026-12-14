@@ -144,6 +144,7 @@ same on Linux, macOS and Windows.
 - Ticket and review links in a conversation, such as AH-12 or Review CR-3, are links a screen reader can find and follow by their name.
 
 ### Fixed
+- A ticket a bot made for itself by its name (`bot:Genie`) is now the bot's: its worker's plan, questions and permission requests go to the bot, not to you, and the bot's own plan on it is approved as written. Agents may name a bot by its id or its name (a name two bots share is refused, with their ids); a name no bot has is refused. Tickets already assigned by name are fixed when the app starts.
 - A remote MCP server that failed (an expired sign-in answers 401) offers Sign in in Settings → MCP servers, as one that needs a sign-in does.
 - Claude's sessions keep Claude in Chrome: when Claude Code's own setting turns it on (`claudeInChromeDefaultEnabled` in `~/.claude.json`, or in `CLAUDE_CONFIG_DIR`'s), the browser tools are there in Agent Hub's sessions too. They were lost before.
 - Questions an agent asked before Agent Hub quit are still questions after it starts again: they wait for you with the answers you had picked, and the agent gets your answers instead of asking again. Before, they became a dead "Not answered" card and the agent asked a duplicate that, once skipped to reach the message box, it took as declined. Escape puts such questions away to write a message first; Skip declines them.

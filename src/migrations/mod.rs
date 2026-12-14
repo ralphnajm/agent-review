@@ -14,6 +14,8 @@
 use ar_data::Hub;
 use ar_data::data_migrations::{self, Script};
 
+#[path = "2026_12_14_bot_assignees_by_id.rs"]
+mod bot_assignees_by_id;
 #[path = "2026_12_08_bots_without_access.rs"]
 mod bots_without_access;
 #[path = "2026_12_14_done_ticket_plans_archived.rs"]
@@ -135,6 +137,8 @@ pub const SCRIPTS: &[Script] = &[
     settings_tab_without_repos::SCRIPT,
     // Raw UI state too.
     reviews_without_filters::SCRIPT,
+    // Tickets assigned to a bot by its name: after the scripts that give tickets their assignees and threads their participants.
+    bot_assignees_by_id::SCRIPT,
     // Last: the agents' sign-ins and MCP status mean nothing to the app's own (`crate::mcp_probe`).
     mcp_sign_in_by_the_app::SCRIPT,
 ];

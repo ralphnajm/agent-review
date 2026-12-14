@@ -1396,7 +1396,7 @@ pub(crate) fn agent_kind(name: &str) -> Result<AgentKind> {
         .with_context(|| format!("{name} isn't an agent: use claude or codex"))
 }
 
-/// An assignee as tools write it: operator, unassigned, bot:<name> or person:<id>.
+/// An assignee as tools write it: operator, unassigned, bot:<id> or bot:<name> (resolved to its id when stored) or person:<id>.
 fn party(text: &str) -> Option<Assignee> {
     let named = |prefix: &str| text.strip_prefix(prefix).filter(|id| !id.is_empty()).map(str::to_owned);
     match text {
@@ -1852,7 +1852,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     let id = |what: &str| json!({ "type": "string", "description": what });
     let side_property = |what: &str| json!({ "type": "string", "enum": ["LEFT", "RIGHT"], "description": what });
     let own = "The task's id, such as AH-42; your own task (the one this conversation works on) when left out.";
-    let assignee = "Who owns the task, and whom its finished work waits on in review: operator (the person using Agent Hub), bot:<name> or unassigned.";
+    let assignee = "Who owns the task, and whom its finished work waits on in review: operator (the person using Agent Hub), bot:<id> (a bot's name works too) or unassigned.";
     let agent = json!({
         "type": ["string", "null"],
         "description": "Agent working for the assignee: claude or codex. Omit on create, or set to null, to use the default agent at start."
@@ -2180,7 +2180,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
             "type": "object",
             "properties": {
                 "review": id("The review's id, such as CR-12."),
-                "reviewer": id("Whom to add: operator, bot:<id> or person:<id>."),
+                "reviewer": id("Whom to add: operator, bot:<id> (or its name) or person:<id>."),
                 "note": id("What to tell them: why they should look, and at what."),
             },
             "required": ["review", "reviewer"],
@@ -2267,6 +2267,15 @@ fn automation_definitions() -> Vec<Value> {
 mod tests {
     use super::*;
     use ar_tasks::ReviewId;
+
+    /// Stores bot `id`, which tickets then may be assigned to.
+    fn store_bot(hub: &ar_data::Hub, id: &str) {
+        let bot: ar_store::bots::Bot = serde_json::from_value(json!({
+            "version": 3, "id": id, "name": id, "agent": "claude", "thread": id, "created": 1
+        }))
+        .unwrap();
+        hub.apply(&ar_data::Actor::App, &ar_store::bots::BotAction::Create(bot)).unwrap();
+    }
 
     /// A data layer with a ticket's review asked for by the agent in `caller`, which works on it.
     fn base_with_review() -> (tempfile::TempDir, HubTasks, ThreadRef, ReviewId) {
@@ -2597,6 +2606,7 @@ mod tests {
     #[test]
     fn a_bots_worker_cant_ask_for_review_and_its_bot_opens_it_for_the_operator() {
         let (_dir, mut base, caller, _) = base_with_review();
+        store_bot(base.hub(), "hubie");
         let work = NewTask {
             title: "Search".into(),
             repo: Some(caller.repo.clone()),
@@ -2642,6 +2652,7 @@ mod tests {
         let list = call(&mut base, &agent, &worker, "review_list", pending).unwrap();
         assert!(list.contains(&review.to_string()), "{list}");
         // The worker can't add reviewers to it either.
+        store_bot(base.hub(), "other");
         let add = json!({"review": review, "reviewer": "bot:other"});
         let refused =
             carry_out(&mut base, &agent, &worker, &worker.repo, parse("review_add_reviewer", &add).unwrap()).unwrap();
@@ -2994,6 +3005,7 @@ mod tests {
     #[test]
     fn the_old_review_param_adds_a_watcher() {
         let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
+        store_bot(&hub, "planner");
         let mut base = HubTasks::new(hub).unwrap();
         let home = ThreadRef { repo: "/bots/hubie".into(), id: "hubie".into() };
         let bot = Role::Bot { id: "hubie".into() };

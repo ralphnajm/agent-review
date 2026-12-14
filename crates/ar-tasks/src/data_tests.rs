@@ -82,6 +82,7 @@ fn pickup_checks_the_caller_and_running_worker_before_changing_the_ticket() {
         .unwrap();
         hub.apply(&DataActor::App, &ThreadAction::Create { repo: thread.repo.clone(), meta }).unwrap();
     }
+    crate::participants::store_bot(&hub, "planner", "Planner");
     let party = Assignee::Bot { id: "planner".into() };
     let old_agent = crate::AgentSpec { kind: ar_agents::AgentKind::Claude, model: None, effort: None };
     let task = NewTask { assignee: party.clone(), agent: Some(old_agent), ..work("Pick up") };
