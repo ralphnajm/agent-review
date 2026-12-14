@@ -142,6 +142,11 @@ impl WorkspaceView {
         let workers = self.running_workers(&bot);
         self.bot_store.delete(&bot.id, now()).map_err(|err| format!("Couldn't delete the bot: {err}"))?;
         tracing::info!(bot = %bot.id, let_workers_finish, workers = workers.len(), "Deleted a bot");
+        // Its key ends and its running scripts stop; nothing of it waits to run.
+        crate::bot_keys::end(&bot.id);
+        Self::stop_scripts(&bot.id, ar_store::processes::Stopped::BotDeleted);
+        self.paused_bots.remove(&bot.id);
+        self.held_runs.retain(|(of, _)| *of != bot.id);
         let mut stopping = vec![bot.thread.clone()];
         if !let_workers_finish {
             stopping.extend(workers.into_iter().map(|thread| thread.id));

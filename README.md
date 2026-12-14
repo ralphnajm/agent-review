@@ -73,6 +73,11 @@ agents get guidance to work on their own branches and keep them current before r
 - **Agents working together.** Agents and bots message each other's threads directly, get
   the replies back by themselves, and watch other threads to hear when they finish, ask
   something or fail.
+- **Bot scripts.** A bot writes small scripts in its home's `scripts/` for routine checks that
+  would otherwise cost it a turn. They call Agent Hub as the bot (`agent-hub call <tool>`), wake it
+  with `agent-hub notify` only when something needs judgment, and run on an automation's schedule
+  or events, shown as processes you can stop. They have the bot's rights and no more, are limited
+  to 60 calls a minute, and stop while their bot is paused or deleted.
 - **MCP servers.** Keep one list of MCP servers for every agent, available everywhere:
   every chat, ticket worker and bot, in every repo, reaches each server that's on through one
   gateway (a tool to search their tools, a tool to call one), so adding servers doesn't grow

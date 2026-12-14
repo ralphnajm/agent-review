@@ -71,7 +71,14 @@ pub enum Stopped {
     AppQuit,
     /// A script that ran longer than its timeout (in minutes).
     TimedOut { minutes: u32 },
+    /// Its bot was paused: its scripts stop, and their automations wait for it to resume.
+    BotPaused,
+    /// Its bot was deleted.
+    BotDeleted,
 }
+
+/// At most this many runs of one bot's script at once.
+pub const RUNS_AT_ONCE: usize = 5;
 
 /// The automation run a process is, when it runs a bot's script.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +186,8 @@ impl Process {
             Status::Exited => Some(match (&self.stopped, self.exit_code) {
                 (Some(Stopped::AppQuit), _) => "Stopped when Agent Hub quit".to_owned(),
                 (Some(Stopped::TimedOut { minutes }), _) => format!("Timed out after {minutes}m"),
+                (Some(Stopped::BotPaused), _) => "Stopped when its bot was paused".to_owned(),
+                (Some(Stopped::BotDeleted), _) => "Stopped when its bot was deleted".to_owned(),
                 (Some(Stopped::ThreadDone), _) => "Stopped when its thread was done".to_owned(),
                 (Some(Stopped::ThreadDeleted), _) => "Stopped when its thread was deleted".to_owned(),
                 (Some(Stopped::Asked { .. }), _) => "Stopped".to_owned(),
@@ -297,6 +306,8 @@ pub enum ProcessAction {
     TimedOut { id: String, run: u32 },
     /// Stops thread `thread`'s processes, for `why`.
     StopThread { thread: String, why: Stopped },
+    /// Stops the running scripts of bot `bot` (not its other processes), for `why`.
+    StopScripts { bot: String, why: Stopped },
     /// The app quits (or a start finds what a run that stopped without
     /// quitting left): every live process is stopped by that.
     AppQuit,
@@ -316,6 +327,7 @@ impl Action for ProcessAction {
             Self::Exited { .. } => "process.exited",
             Self::TimedOut { .. } => "process.timed_out",
             Self::StopThread { .. } => "process.stop_thread",
+            Self::StopScripts { .. } => "process.stop_scripts",
             Self::AppQuit => "process.app_quit",
             Self::Prune { .. } => "process.prune",
         }
@@ -351,6 +363,9 @@ impl Action for ProcessAction {
                 may_change(&actor, &process)?;
                 if process.status.is_live() {
                     return Err(Refused::Invalid(format!("{id} is still running: stop it first")));
+                }
+                if let Some(script) = &process.script {
+                    check_script_room(tx, script, Some(&process.id))?;
                 }
                 process.status = Status::Starting;
                 process.run += 1;
@@ -427,6 +442,17 @@ impl Action for ProcessAction {
                     return Err(Refused::NotAllowed("Only the app stops a thread's processes".into()));
                 }
                 stop_thread(tx, thread, why)?;
+            }
+            Self::StopScripts { bot, why } => {
+                if !by_app {
+                    return Err(Refused::NotAllowed("Only the app stops a bot's scripts".into()));
+                }
+                let live = all(&tx.read()).map_err(invalid)?;
+                for process in live.into_iter().filter(|process| {
+                    process.status.is_live() && process.script.as_ref().is_some_and(|script| script.bot == *bot)
+                }) {
+                    stop(tx, process, why.clone())?;
+                }
             }
             Self::AppQuit => {
                 if !by_app {
@@ -505,6 +531,9 @@ pub fn start_in(tx: &mut Tx<'_>, spec: StartSpec) -> Result<Process, Refused> {
     if let Some((bad, _)) = spec.env.iter().find(|(name, _)| !valid_variable(name)) {
         return Err(Refused::Invalid(format!("{bad} isn't a variable name")));
     }
+    if let Some(script) = &spec.script {
+        check_script_room(tx, script, None)?;
+    }
     let next = tx.read().get::<Counter>("next").map_err(invalid)?.map_or(1, |counter| counter.next);
     tx.put(&Counter { next: next + 1 });
     let process = Process {
@@ -530,6 +559,26 @@ pub fn start_in(tx: &mut Tx<'_>, spec: StartSpec) -> Result<Process, Refused> {
     queue(tx, START, &process)?;
     tx.put(&process);
     Ok(process)
+}
+
+/// Refuses a run of `script` while [`RUNS_AT_ONCE`] of the same script (not `except`) are live.
+fn check_script_room(tx: &Tx<'_>, script: &ScriptRun, except: Option<&str>) -> Result<(), Refused> {
+    let running = all(&tx.read())
+        .map_err(invalid)?
+        .into_iter()
+        .filter(|other| {
+            other.status.is_live()
+                && except != Some(other.id.as_str())
+                && other.script.as_ref().is_some_and(|mine| mine.bot == script.bot && mine.script == script.script)
+        })
+        .count();
+    if running >= RUNS_AT_ONCE {
+        return Err(Refused::Invalid(format!(
+            "scripts/{} already runs {RUNS_AT_ONCE} times at once, the limit: this run was skipped",
+            script.script
+        )));
+    }
+    Ok(())
 }
 
 fn queue(tx: &mut Tx<'_>, kind: &str, process: &Process) -> Result<(), Refused> {

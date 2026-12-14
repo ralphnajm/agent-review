@@ -685,6 +685,13 @@ pub fn bot_prompt(
          answer comes to you, and you move it on.",
     );
     text.push_str(
+        "\n\nscripts/ in your home holds your own scripts: write them there and keep them like memory, for \
+         routine checks that would otherwise cost you a turn. A script calls the app as you with \
+         `agent-hub call <tool> '<json>'` (`agent-hub call --list` shows the tools) and wakes you with \
+         `agent-hub notify '<text>'` only when something needs you. To run one on a schedule, give an automation \
+         the RunScript action. They stop while you're paused.",
+    );
+    text.push_str(
         "\n\nA code review of a worker on your task waits on you, not on the user. Read it, and answer it \
          yourself when you can. Collect all findings into one review_answer call with comments, including when you relay \
          the user's feedback from chat. When the user should look too, add them with review_add_reviewer and a note \
@@ -796,6 +803,8 @@ mod tests {
         );
         assert!(prompt.contains("wait on you, not on the user") && prompt.contains("only real decisions"));
         assert!(prompt.contains("use thread_read without a thread"));
+        assert!(prompt.contains("scripts/ in your home") && prompt.contains("agent-hub call --list"));
+        assert!(prompt.contains("agent-hub notify") && prompt.contains("RunScript"));
         assert!(prompt.contains("Watch other tasks only when you need to act"));
         assert!(prompt.contains("name claude or codex, or leave the agent out to use the default"));
         assert!(prompt.contains("stop or pause work, do it with the tools, not messages"));

@@ -1,0 +1,37 @@
+# Pausing a bot (here by its agent's usage limit) while its script runs stops the script's process: its run is
+# "Stopped when its bot was paused", no failure notice. Its script automations are held, not missed: Upcoming says
+# so, and Run now while paused starts nothing.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" "$XDG/data/agent-hub/bots/watcher/scripts" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: printf '#!/bin/sh\necho started\nsleep 600\n' > "$XDG/data/agent-hub/bots/watcher/scripts/slow.sh" && chmod +x "$XDG/data/agent-hub/bots/watcher/scripts/slow.sh"
+# setup: now=$(date +%s); now=$((now - now % 60)); printf '{"version":1,"next":1,"items":[{"id":"a1","name":"Slow check","trigger":{"type":"every","minutes":1440},"action":{"type":"run_script","script":"slow.sh"},"created":%s}]}' $((now - 600)) > "$XDG/data/agent-hub/bots/watcher/automations.json"
+click 25 65
+text Start a chat
+click Watcher
+text Message Claude Code
+click 835 444
+type hello watcher
+key Return
+item OK: hello watcher
+text Runs scripts/slow.sh
+# The script runs.
+rclick Slow check
+click Run now
+within 20 entity process name=scripts/slow.sh thread=19d0000000a-1-0 status=running by=bot:watcher
+# The bot's agent hits its usage limit: the bot is paused, and its script's process stops.
+click 835 795
+type limit
+key Return
+within 15 sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0' => paused
+within 20 entity process name=scripts/slow.sh status=exited
+sql SELECT json_extract(body, '$.stopped.by') FROM entities WHERE kind = 'process' AND json_extract(body, '$.name') = 'scripts/slow.sh' => bot_paused
+sql SELECT json_extract(body, '$.outcome') FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' AND json_extract(body, '$.automation') = 'a1' => Stopped when its bot was paused
+# It isn't a failure: the bot hears nothing of it.
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%scripts/slow.sh failed%' => 0
+# Its script automation is held, and a Run now while paused starts nothing.
+textmatch Held while its bot is paused.*
+shot held
+rclick Slow check
+click Run now
+wait 2000
+sql SELECT count(*) FROM entities WHERE kind = 'process' AND json_extract(body, '$.name') = 'scripts/slow.sh' => 1
+entity automation name="Slow check" runs=1

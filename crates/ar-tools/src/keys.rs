@@ -7,8 +7,9 @@
 //! runs as that bot, in the bot's own thread, with the bot's tools, whatever
 //! else the request says. A key is never logged, printed or written to disk.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use ar_agents::mcp::Secret;
 use serde::{Deserialize, Serialize};
@@ -70,6 +71,8 @@ impl std::fmt::Debug for Key {
 #[derive(Debug, Default)]
 pub struct Keys {
     by_bot: HashMap<String, Key>,
+    /// Bots that are paused: their keys stay, but calls with them are refused until they resume.
+    suspended: HashSet<String>,
 }
 
 impl Keys {
@@ -91,11 +94,27 @@ impl Keys {
     /// Ends the key of every bot `keep` doesn't name.
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
         self.by_bot.retain(|bot, _| keep(bot));
+        self.suspended.retain(|bot| keep(bot));
     }
 
     /// Ends `bot`'s key: its scripts can't call the app any more.
     pub fn end(&mut self, bot: &str) {
         self.by_bot.remove(bot);
+        self.suspended.remove(bot);
+    }
+
+    /// Holds `bot`'s key while it's paused: the key stays (its own session still has it), but
+    /// calls with it are refused until [`Self::resume`].
+    pub fn suspend(&mut self, bot: &str) {
+        self.suspended.insert(bot.to_owned());
+    }
+
+    pub fn resume(&mut self, bot: &str) {
+        self.suspended.remove(bot);
+    }
+
+    pub fn is_suspended(&self, bot: &str) -> bool {
+        self.suspended.contains(bot)
     }
 
     pub fn key_of(&self, bot: &str) -> Option<Key> {
@@ -105,6 +124,61 @@ impl Keys {
     /// The bot `key` is the key of, if it's still one.
     pub fn bot_of(&self, key: &Key) -> Option<&str> {
         self.by_bot.iter().find(|(_, mine)| mine.matches(key)).map(|(bot, _)| bot.as_str())
+    }
+}
+
+/// At most this many calls a minute for one bot's key.
+pub const CALLS_PER_MINUTE: usize = 60;
+/// A bot hears of a limit it hit this often at most.
+pub const NOTICE_EVERY: Duration = Duration::from_secs(60);
+
+/// Over the limit: the error the call gets, and whether the bot is told now (once a minute at most).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Over {
+    pub message: String,
+    pub tell_bot: bool,
+}
+
+/// The rate limit of each bot's key: a sliding minute of calls, and when each bot was last told.
+#[derive(Debug, Default)]
+pub struct Guard {
+    calls: HashMap<String, VecDeque<Instant>>,
+    told: HashMap<String, Instant>,
+}
+
+impl Guard {
+    /// Counts a call of `bot` at `now`.
+    ///
+    /// # Errors
+    /// When it's the 61st within a minute: the error says the limit.
+    pub fn call(&mut self, bot: &str, now: Instant) -> Result<(), Over> {
+        let window = self.calls.entry(bot.to_owned()).or_default();
+        while window.front().is_some_and(|at| now.duration_since(*at) >= NOTICE_EVERY) {
+            window.pop_front();
+        }
+        if window.len() < CALLS_PER_MINUTE {
+            window.push_back(now);
+            return Ok(());
+        }
+        let wait = window.front().map_or(1, |at| NOTICE_EVERY.saturating_sub(now.duration_since(*at)).as_secs() + 1);
+        let message = format!(
+            "Over the limit of {CALLS_PER_MINUTE} calls a minute for this bot's scripts and shell: try again in {wait}s"
+        );
+        Err(Over { message, tell_bot: self.notice_due(bot, now) })
+    }
+
+    /// Whether `bot` is to be told of a limit now: once a minute at most.
+    pub fn notice_due(&mut self, bot: &str, now: Instant) -> bool {
+        if self.told.get(bot).is_some_and(|at| now.duration_since(*at) < NOTICE_EVERY) {
+            return false;
+        }
+        self.told.insert(bot.to_owned(), now);
+        true
+    }
+
+    pub fn forget(&mut self, bot: &str) {
+        self.calls.remove(bot);
+        self.told.remove(bot);
     }
 }
 
@@ -139,6 +213,9 @@ pub fn resolve(
     let Some(bot) = keys.bot_of(&key) else {
         return Err("This key isn't valid (any more): the bot may be deleted, or Agent Hub restarted".into());
     };
+    if keys.is_suspended(bot) {
+        return Err("Your bot is paused: its scripts can't call Agent Hub until it resumes".into());
+    }
     let thread = thread_of_bot(bot).ok_or_else(|| "The bot has no thread".to_owned())?;
     match envelope.request {
         Request::McpToken { .. } | Request::Activate { .. } => Err("A bot's key can't ask for that".into()),
@@ -240,6 +317,54 @@ mod tests {
         assert_eq!(resolve(&keys, envelope, thread_of).unwrap().bot.as_deref(), Some("alice"));
         let old = Envelope { key: Some(alice), request: task("x") };
         assert!(resolve(&keys, old, thread_of).is_err());
+    }
+
+    #[test]
+    fn the_sixty_first_call_in_a_minute_is_refused_and_the_window_slides() {
+        let (mut guard, start) = (Guard::default(), Instant::now());
+        for n in 0..CALLS_PER_MINUTE {
+            assert!(guard.call("alice", start + Duration::from_millis(n as u64)).is_ok());
+        }
+        let over = guard.call("alice", start + Duration::from_secs(30)).unwrap_err();
+        assert!(over.message.contains("60 calls a minute"));
+        // Another bot has its own count.
+        assert!(guard.call("bob", start).is_ok());
+        // A minute after the first calls, there's room again.
+        assert!(guard.call("alice", start + Duration::from_secs(61)).is_ok());
+    }
+
+    #[test]
+    fn a_bot_hears_of_the_limit_once_a_minute() {
+        let (mut guard, start) = (Guard::default(), Instant::now());
+        for _ in 0..CALLS_PER_MINUTE {
+            guard.call("alice", start).unwrap();
+        }
+        let told: Vec<bool> =
+            (1..=5).map(|s| guard.call("alice", start + Duration::from_secs(s)).unwrap_err().tell_bot).collect();
+        assert_eq!(told, [true, false, false, false, false]);
+        // A minute on the window is clear; fill it again and the next refusal is told again.
+        let later = start + Duration::from_secs(70);
+        for _ in 0..CALLS_PER_MINUTE {
+            guard.call("alice", later).unwrap();
+        }
+        assert!(guard.call("alice", later).unwrap_err().tell_bot);
+        assert!(guard.notice_due("bob", later));
+        assert!(!guard.notice_due("bob", later));
+        guard.forget("bob");
+        assert!(guard.notice_due("bob", later));
+    }
+
+    #[test]
+    fn a_paused_bots_key_is_refused_until_it_resumes_and_ending_it_clears_that() {
+        let (mut keys, alice, _) = keys();
+        keys.suspend("alice");
+        let err = resolve(&keys, Envelope { key: Some(alice.clone()), request: task("x") }, thread_of).unwrap_err();
+        assert!(err.contains("paused"));
+        keys.resume("alice");
+        assert!(resolve(&keys, Envelope { key: Some(alice.clone()), request: task("x") }, thread_of).is_ok());
+        keys.suspend("alice");
+        keys.end("alice");
+        assert!(!keys.is_suspended("alice"));
     }
 
     #[test]

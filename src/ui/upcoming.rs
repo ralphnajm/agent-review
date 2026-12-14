@@ -29,7 +29,7 @@ use crate::clock::now;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::resize_handle::{Split, workspace_width};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_store::automations::{Action, Automation, Run, Trigger, Upcoming, event_words, schedule_words, upcoming};
+use ar_store::automations::{Action, Automation, Run, Trigger, Upcoming, event_words, schedule_words, upcoming_held};
 use ar_store::bots::Bot;
 use ar_store::threads::relative_time;
 use ar_store::ui_state::Pane;
@@ -42,7 +42,8 @@ impl WorkspaceView {
     fn upcoming_of(&self, bot: &str, cx: &App) -> Vec<Upcoming> {
         let all = self.automations.read(cx).get();
         let mine = all.iter().filter(|stored| stored.bot == bot).map(|stored| stored.automation.clone());
-        upcoming(mine, now(), &TimeZone::system())
+        let held = self.paused_bots.contains(bot);
+        upcoming_held(mine, now(), &TimeZone::system(), held)
     }
 
     /// The bot's own thread, with its Upcoming beside it when it has

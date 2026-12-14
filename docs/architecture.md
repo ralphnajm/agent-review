@@ -874,7 +874,7 @@ A bot can call the app from its own shell and scripts, with no turn and no tool 
 
 - **Keys.** The app makes a random key (32 bytes, hex) for each bot, in memory only
   (`ar_tools::keys`, held by `src/bot_keys.rs`, kept in step with the bot list). A key ends
-  when its bot is deleted or the app quits; a pause will end it too. Nothing writes a key to
+  when its bot is deleted or the app quits; a pause suspends it (see Guards). Nothing writes a key to
   disk, a log or a message, and its `Debug` output hides it.
 - **Identity.** Every socket request is an `ipc::Envelope`: the request, plus an optional `key`
   (without one it's the same JSON as before, for the tool servers the app starts itself).
@@ -930,8 +930,35 @@ bot's `scripts/` for any trigger (design: DOC-64 §2–4). Nothing runs on rende
   once, and one that was due as the app quit still comes at the next start. A success says nothing
   unless the script calls `agent-hub notify`.
 - **Stored shape.** Only additions with defaults (`Run`'s `process`, `running`, `output`, `notice`;
-  `Process.script`; the new action and `Stopped::TimedOut`), so no migration; stored rows read
+  `Process.script`; the new action and `Stopped::TimedOut`, `BotPaused`, `BotDeleted`), so no migration; stored rows read
   as before.
+
+#### Guards and the trust model
+
+Design: DOC-64 §5. Scripts are code the bot wrote, running unattended with the user's account, so
+the app bounds them.
+
+- **Same rights as the bot.** A call with a key is the bot's own tool call, in its own thread, with
+  its own role: a script can do what the bot's tools can, nothing more. Everything it does shows as
+  the bot's actions in ticket history and thread logs, so it can always be traced.
+- **Rate limit per key.** At most 60 calls a minute per bot (`ar_tools::keys::Guard`, a sliding
+  minute, checked in `settle_caller` after the key resolves), and at most 5 live runs of the same
+  script (`processes::RUNS_AT_ONCE`, checked in the transaction that starts or restarts the run).
+  Over a limit the call, or the run, gets an error that names it. The bot is told of it once a
+  minute at most (`Guard::notice_due`), as one notice ("Your scripts hit a limit"), not once per
+  call.
+- **Pause.** A bot is paused while its thread has a pause: its agent's usage limit, or someone's.
+  `WorkspaceView::sync_bot_pauses` follows that (a set comparison on each tick and each thread
+  save, no store write unless a bot's pause changed). On pausing it suspends the bot's key (calls
+  are refused with "Your bot is paused"; the key itself stays, so the bot's own long-lived session
+  doesn't hold a dead one) and applies `ProcessAction::StopScripts`, which stops the bot's running
+  scripts (only those, not its other processes) as `Stopped::BotPaused`. Script automations of a
+  paused bot don't run: one that comes due stays due, and a run asked for meanwhile (an event, Run
+  now) is kept in `held_runs`. Upcoming says "Held while its bot is paused" and doesn't call them
+  missed. On resume the key is reinstated, held runs start, and due ones start at the next tick. A
+  stop for a pause is no failure, so it sends no failure notice.
+- **Delete.** Deleting a bot ends its key (`bot_keys::end`) and stops its scripts as
+  `Stopped::BotDeleted`, and drops what was held for it.
 
 ### Plans
 

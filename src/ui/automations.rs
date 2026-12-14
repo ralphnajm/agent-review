@@ -2,7 +2,7 @@
 //! while the app is open, the app events that set them off, and what a run
 //! does (a message to the bot, or a task it makes).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -20,6 +20,15 @@ use ar_store::automations::{
 use ar_store::bots::Bot;
 use ar_tasks::history::Change;
 use ar_tasks::{Actor, Applied, NewTask, Op, Role, ThreadRef};
+
+/// Which bots just got paused and which resumed, going from `before` to `now`.
+fn pause_changes(before: &HashSet<String>, now: &HashSet<String>) -> (Vec<String>, Vec<String>) {
+    let mut newly: Vec<String> = now.difference(before).cloned().collect();
+    let mut resumed: Vec<String> = before.difference(now).cloned().collect();
+    newly.sort();
+    resumed.sort();
+    (newly, resumed)
+}
 
 /// How often the scheduler looks for automations to run.
 const TICK: Duration = Duration::from_secs(20);
@@ -45,8 +54,16 @@ impl WorkspaceView {
 
     fn tick_automations(&mut self, cx: &mut Context<Self>) {
         let (zone, at) = (TimeZone::system(), now());
+        self.sync_bot_pauses(cx);
         for bot in self.bots.clone() {
             for automation in self.automations_of(&bot).list() {
+                // A paused bot's scripts wait: they stay due, and run once it resumes (not missed).
+                if matches!(automation.action, Action::RunScript { .. })
+                    && automation.due(at, &zone)
+                    && self.bot_paused(&bot, cx)
+                {
+                    continue;
+                }
                 // A time that came while the app was closed runs now, saying it's late.
                 if automation.due(at, &zone) {
                     self.run_automation(&bot, &automation, automation.late(at, &zone), cx);
@@ -194,6 +211,16 @@ impl WorkspaceView {
     /// queues the start; the processes connector starts it (off this thread) and its end records how
     /// it went as the run, and for a failure tells the bot (`tell_script_failures`).
     fn run_script(&mut self, bot: &Bot, automation: &Automation, at: i64, cx: &mut Context<Self>) {
+        // A paused bot's scripts don't run: this one waits for it to resume, and isn't counted.
+        if self.bot_paused(bot, cx) {
+            let held = (bot.id.clone(), automation.id.clone());
+            if !self.held_runs.contains(&held) {
+                tracing::info!(bot = %bot.id, automation = %automation.id, "Held a script run: its bot is paused");
+                self.held_runs.push(held);
+            }
+            cx.notify();
+            return;
+        }
         let action = AutomationAction::RunScript {
             bot: bot.id.clone(),
             id: automation.id.clone(),
@@ -206,12 +233,81 @@ impl WorkspaceView {
             Err(err) => {
                 tracing::error!(bot = %bot.id, automation = %automation.id, "Could not start a script: {err}");
                 let outcome = format!("Couldn't start: {err}");
+                // Over the limit of runs at once: the bot hears of it once a minute, not each time.
+                if err.to_string().contains("at once") && crate::bot_keys::limit_notice_due(&bot.id) {
+                    self.tell_limit(&bot.id, &err.to_string(), cx);
+                }
                 if let Err(err) = self.automations_of(bot).record_run(&automation.id, at, &outcome) {
                     tracing::error!("Could not note the run of {}: {err}", automation.id);
                 }
             }
         }
         cx.notify();
+    }
+
+    /// Whether `bot`'s thread is paused (by its agent's usage limit or by someone).
+    fn bot_paused(&mut self, bot: &Bot, cx: &mut Context<Self>) -> bool {
+        self.bot_runner(bot, cx).read(cx).pause().is_some()
+    }
+
+    /// Follows which bots are paused. Pausing stops the bot's running scripts and holds its key (calls
+    /// with it are refused); resuming gives the key back and starts the script runs that waited.
+    /// Compares sets of ids, and touches the store only when a bot's pause changed.
+    pub(super) fn sync_bot_pauses(&mut self, cx: &mut Context<Self>) {
+        let paused: HashSet<String> = self
+            .bots
+            .iter()
+            .filter(|bot| self.runners.get(&bot.thread).is_some_and(|runner| runner.read(cx).pause().is_some()))
+            .map(|bot| bot.id.clone())
+            .collect();
+        let (newly, resumed) = pause_changes(&self.paused_bots, &paused);
+        if newly.is_empty() && resumed.is_empty() {
+            return;
+        }
+        self.paused_bots = paused;
+        for bot in newly {
+            tracing::info!(bot, "A bot is paused: stopping its scripts");
+            crate::bot_keys::suspend(&bot);
+            Self::stop_scripts(&bot, ar_store::processes::Stopped::BotPaused);
+        }
+        for bot in resumed {
+            tracing::info!(bot, "A bot resumed: its held scripts start");
+            crate::bot_keys::resume(&bot);
+            let (mine, rest): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut self.held_runs).into_iter().partition(|(of, _)| *of == bot);
+            self.held_runs = rest;
+            let Some(found) = self.bots.iter().find(|found| found.id == bot).cloned() else { continue };
+            let at = now();
+            for (_, id) in mine {
+                if let Some(automation) = self.automations_of(&found).list().into_iter().find(|a| a.id == id) {
+                    self.run_script(&found, &automation, at, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Stops the running scripts of `bot`, for `why`.
+    pub(super) fn stop_scripts(bot: &str, why: ar_store::processes::Stopped) {
+        let action = ar_store::processes::ProcessAction::StopScripts { bot: bot.to_owned(), why };
+        if let Err(err) = crate::data::database().apply(&ar_data::Actor::App, &action) {
+            tracing::error!("Could not stop the scripts of {bot}: {err}");
+        }
+    }
+
+    /// Tells `bot` it hit a limit of its scripts (the caller keeps this to once a minute).
+    pub(super) fn tell_limit(&mut self, bot: &str, text: &str, cx: &mut Context<Self>) {
+        let notice = ar_agents::delivery::BotNotice {
+            group: "script limits".into(),
+            origin: Origin::App,
+            card: ar_agents::delivery::MessageCard {
+                title: "Your scripts hit a limit".into(),
+                text: text.to_owned(),
+                source: None,
+            },
+            kind: ar_agents::delivery::NoticeKind::Message(format!("Your scripts hit a limit: {text}")),
+        };
+        self.queue_bot_notice(bot, notice, cx);
     }
 
     /// Tells each bot of the scripts that failed (a non-zero exit, a timeout, a start that failed),
@@ -382,3 +478,20 @@ fn line(automation: &Automation, zone: &TimeZone) -> String {
 
 /// What changed in each repo last time the bots' file watchers looked.
 pub type SeenChanges = HashMap<PathBuf, Vec<String>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(ids: &[&str]) -> HashSet<String> {
+        ids.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn only_the_bots_whose_pause_changed_are_stopped_or_resumed() {
+        assert_eq!(pause_changes(&set(&[]), &set(&[])), (vec![], vec![]));
+        assert_eq!(pause_changes(&set(&["a"]), &set(&["a"])), (vec![], vec![]));
+        let (newly, resumed) = pause_changes(&set(&["a", "b"]), &set(&["b", "c"]));
+        assert_eq!((newly, resumed), (vec!["c".to_owned()], vec!["a".to_owned()]));
+    }
+}

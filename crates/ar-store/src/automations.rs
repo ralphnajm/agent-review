@@ -578,6 +578,8 @@ fn script_outcome(process: &Process) -> (String, bool) {
     match (&process.stopped, process.exit_code, &process.signal) {
         (Some(processes::Stopped::TimedOut { minutes }), ..) => (format!("Failed: timed out after {minutes}m"), true),
         (Some(processes::Stopped::AppQuit), ..) => ("Stopped when Agent Hub quit".into(), false),
+        (Some(processes::Stopped::BotPaused), ..) => ("Stopped when its bot was paused".into(), false),
+        (Some(processes::Stopped::BotDeleted), ..) => ("Stopped when its bot was deleted".into(), false),
         (Some(_), ..) => ("Stopped".into(), false),
         (None, Some(0), _) => ("Exit 0".into(), false),
         (None, Some(code), _) => (format!("Failed: exit {code}"), true),
@@ -1029,11 +1031,23 @@ pub struct Upcoming {
 /// ones on first, timed ones by their next run and then those waiting for
 /// an event, and the paused ones last.
 pub fn upcoming(automations: impl IntoIterator<Item = Automation>, now: i64, zone: &TimeZone) -> Vec<Upcoming> {
+    upcoming_held(automations, now, zone, false)
+}
+
+/// [`upcoming`] for a bot that's `held` (paused): its script automations wait for it to resume,
+/// which the list says, and aren't missed.
+pub fn upcoming_held(
+    automations: impl IntoIterator<Item = Automation>,
+    now: i64,
+    zone: &TimeZone,
+    held: bool,
+) -> Vec<Upcoming> {
     let mut list: Vec<Upcoming> = automations
         .into_iter()
         .filter(|automation| !automation.finished())
         .map(|automation| {
-            let missed = automation.late(now, zone).is_some();
+            let waiting = held && automation.enabled && matches!(automation.action, Action::RunScript { .. });
+            let missed = !waiting && automation.late(now, zone).is_some();
             let next = automation.next_run(now, zone);
             let schedule = match &automation.trigger {
                 Trigger::Once { at } if automation.enabled => {
@@ -1049,7 +1063,9 @@ pub fn upcoming(automations: impl IntoIterator<Item = Automation>, now: i64, zon
                     }
                 }
             };
-            let when = if missed {
+            let when = if waiting {
+                format!("Held while its bot is paused · {schedule}")
+            } else if missed {
                 "Missed, runs now".to_owned()
             } else if automation.enabled {
                 schedule
@@ -1761,5 +1777,99 @@ mod tests {
             home: PathBuf::from("/h"),
         };
         assert!(hub.apply(&ActorKind::Bot { id: "bob".into() }, &by_bot).is_err());
+    }
+    #[test]
+    fn five_runs_of_a_script_at_once_is_the_limit_and_a_refused_run_isnt_counted() {
+        let hub = hub_with(script("check.sh", &[]));
+        let ids: Vec<String> = (0..processes::RUNS_AT_ONCE).map(|_| run_script(&hub)).collect();
+        let again = AutomationAction::RunScript {
+            bot: "bob".into(),
+            id: "a1".into(),
+            at: 200,
+            thread: "bob-thread".into(),
+            home: PathBuf::from("/home/bob"),
+        };
+        let err = hub.apply(&ActorKind::App, &again).unwrap_err().to_string();
+        assert!(err.contains("5 times at once"), "{err}");
+        assert_eq!(hub.read(|read| of(read, "bob")).unwrap()[0].runs, 5);
+        // One that ends makes room; a restart of an ended one counts too.
+        started(&hub, &ids[0], 1);
+        exited(&hub, &ids[0], 1, Some(0), &[]);
+        hub.apply(&ActorKind::App, &again).unwrap();
+        let restart = ProcessAction::Restart { id: ids[0].clone() };
+        assert!(hub.apply(&ActorKind::Operator, &restart).is_err());
+    }
+
+    #[test]
+    fn pausing_or_deleting_a_bot_stops_its_scripts_and_only_those() {
+        let hub = hub_with(script("check.sh", &[]));
+        let add = AutomationAction::add("amy", "Other", Trigger::Every { minutes: 30 }, script("o.sh", &[]), None, 1);
+        hub.apply(&ActorKind::App, &add).unwrap();
+        let mine = run_script(&hub);
+        started(&hub, &mine, 1);
+        let plain = ProcessAction::Start {
+            thread: "bob-thread".into(),
+            command: "sleep 9".into(),
+            folder: PathBuf::from("/home/bob"),
+            name: None,
+            env: Vec::new(),
+        };
+        hub.apply(&ActorKind::App, &plain).unwrap();
+        let other = AutomationAction::RunScript {
+            bot: "amy".into(),
+            id: "a1".into(),
+            at: 100,
+            thread: "amy-thread".into(),
+            home: PathBuf::from("/home/amy"),
+        };
+        hub.apply(&ActorKind::App, &other).unwrap();
+        let stop = |why| ProcessAction::StopScripts { bot: "bob".into(), why };
+        // Only the app may.
+        assert!(hub.apply(&ActorKind::Bot { id: "bob".into() }, &stop(processes::Stopped::BotPaused)).is_err());
+        hub.apply(&ActorKind::App, &stop(processes::Stopped::BotPaused)).unwrap();
+        assert_eq!(process_of(&hub, &mine).status, processes::Status::Stopping);
+        // Its other processes, and another bot's script, are left alone.
+        let all = hub.read(processes::all).unwrap();
+        let status = |thread: &str| all.iter().find(|p| p.thread == thread && p.script.is_none()).map(|p| p.status);
+        assert_eq!(status("bob-thread"), Some(processes::Status::Starting));
+        let amy = all.iter().find(|p| p.thread == "amy-thread").unwrap();
+        assert_eq!(amy.status, processes::Status::Starting);
+        // It ended: a stop for a pause is no failure, so the bot is told nothing.
+        exited(&hub, &mine, 1, None, &["half done"]);
+        let run = runs(&hub).remove(0);
+        assert_eq!((run.outcome.as_str(), run.notice), ("Stopped when its bot was paused", None));
+        assert_eq!(hub.read(pending_notices).unwrap(), Vec::new());
+        // Deleting says so.
+        let again = run_script(&hub);
+        started(&hub, &again, 1);
+        hub.apply(&ActorKind::App, &stop(processes::Stopped::BotDeleted)).unwrap();
+        exited(&hub, &again, 1, None, &[]);
+        assert_eq!(runs(&hub).remove(0).outcome, "Stopped when its bot was deleted");
+        // One that hadn't started ends at once.
+        let waiting = run_script(&hub);
+        hub.apply(&ActorKind::App, &stop(processes::Stopped::BotPaused)).unwrap();
+        assert_eq!(process_of(&hub, &waiting).status, processes::Status::Exited);
+    }
+    #[test]
+    fn a_paused_bots_script_is_held_not_missed() {
+        let mut due = Automation {
+            id: "a1".into(),
+            name: "Check".into(),
+            trigger: Trigger::Every { minutes: 30 },
+            action: script("x.sh", &[]),
+            enabled: true,
+            max_runs: None,
+            runs: 0,
+            last_run: Some(0),
+            created: 0,
+        };
+        let now = 3 * 3600;
+        assert_eq!(upcoming_held([due.clone()], now, &utc(), false)[0].when, "Missed, runs now");
+        let held = &upcoming_held([due.clone()], now, &utc(), true)[0];
+        assert!(held.when.starts_with("Held while its bot is paused · Every 30 minutes"), "{}", held.when);
+        assert!(!held.missed);
+        // Only scripts wait: a message still shows as missed.
+        due.action = Action::Message { text: "hi".into() };
+        assert!(upcoming_held([due], now, &utc(), true)[0].missed);
     }
 }

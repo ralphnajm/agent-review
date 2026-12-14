@@ -223,6 +223,10 @@ pub struct WorkspaceView {
     pub(super) no_page: super::board::TaskPage,
     /// Where the agents' tool server reaches the app, while it listens.
     app_socket: Option<(PathBuf, ipc::Listener)>,
+    /// The bots whose thread is paused now: their scripts stopped, and script automations wait.
+    pub(super) paused_bots: HashSet<String>,
+    /// Script runs that came while their bot was paused, as (bot, automation): they start on resume.
+    pub(super) held_runs: Vec<(String, String)>,
     /// What each thread and chat is listened to with, by thread id.
     pub(super) subscriptions: HashMap<String, Vec<Subscription>>,
     /// A repo's settings, shown instead of its thread while open.
@@ -515,6 +519,8 @@ impl WorkspaceView {
             side_pages: HashMap::new(),
             no_page: super::board::TaskPage::default(),
             app_socket: None,
+            paused_bots: HashSet::new(),
+            held_runs: Vec::new(),
             subscriptions: HashMap::new(),
             repo_settings: None,
             app_settings: None,
@@ -685,6 +691,13 @@ impl WorkspaceView {
             self.bots.iter().find(|bot| bot.id == id).map(|bot| bot.thread.clone())
         })?;
         if let Some(bot) = resolved.bot.and_then(|id| self.bots.iter().find(|bot| bot.id == id).cloned()) {
+            // The rate limit of the bot's key: over it the call is refused, and the bot told once a minute.
+            if let Err(over) = crate::bot_keys::check_call(&bot.id) {
+                if over.tell_bot {
+                    self.tell_limit(&bot.id, &over.message, cx);
+                }
+                return Err(over.message);
+            }
             self.bot_runner(&bot, cx);
         }
         Ok(resolved.request)
@@ -1352,6 +1365,8 @@ impl WorkspaceView {
             ThreadAction::Create { repo: repo.clone(), meta: meta.clone() }
         });
         self.workspace.save_thread(&repo, meta.clone());
+        // A pause starts or ends with a save of its thread.
+        self.sync_bot_pauses(cx);
         // The conversation as its agent's connector writes it.
         if !changed.is_empty() {
             let connector = Actor::Connector { name: ar_data::usage::key(meta.agent) };
