@@ -151,6 +151,7 @@ same on Linux, macOS and Windows.
 - Ticket and review links in a conversation, such as AH-12 or Review CR-3, are links a screen reader can find and follow by their name.
 
 ### Fixed
+- A review an agent opens is in its ticket's repo, not the folder the agent works from, and asking again with `repo` and `branch` moves it to that repo, so a bot working outside any repository can have the merge it reports with `review_answer` checked there.
 - Connecting Linear no longer fails with "query too complex". Linear is read gradually, in many small requests a fraction of its size limit, spaced at least 0.4 s apart and one at a time, with an issue's comments and a team's workflow states asked for on their own. Agent Hub slows down when Linear's rate-limit headers say little is left, and when Linear says its limit is reached it waits (a little longer each time) and picks up where it left off.
 - An issue with more than 30 comments gets all of them from Linear, not only the first 30.
 - A reply from Linear with an error in it is no longer stored, so a ticket's description isn't cleared by a read that failed.

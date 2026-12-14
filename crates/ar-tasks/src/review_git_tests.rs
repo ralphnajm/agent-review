@@ -715,3 +715,86 @@ fn a_branch_that_isnt_there_fails_its_pin_in_plain_words() {
     let error = review.request.pin_error().unwrap();
     assert!(error.contains("There's no branch nope"), "{error}");
 }
+
+impl Fixture {
+    /// A bot's home, which isn't a repository, and a new branch `branch` of the work in main.
+    fn bot_home_with_branch(&self, branch: &str) -> ThreadRef {
+        git(&self.main, &["branch", branch, "work"]);
+        ThreadRef { repo: self.main.parent().unwrap().join("home"), id: "hubie-home".into() }
+    }
+
+    /// Squash-merges `branch` into main: the commit.
+    fn squash(&self, branch: &str) -> String {
+        git(&self.main, &["merge", "--squash", "-q", branch]);
+        git(&self.main, &["commit", "-qm", "Merge the work"]);
+        git(&self.main, &["rev-parse", "HEAD"])
+    }
+
+    /// The bot says, from its home, that it merged review `id` as `commit`.
+    fn bot_claims(&self, home: &ThreadRef, id: ReviewId, commit: &str) {
+        let mut claim = claim(self, "bot-merge", Claimed::Review { review: id }, commit);
+        claim.folder = home.repo.clone();
+        claim.thread = home.clone();
+        claim.by = Actor::Bot { id: "hubie".into() };
+        self.hub.apply(&DataActor::Bot { id: "hubie".into() }, &ReviewGitAction::Claim(claim)).unwrap();
+    }
+}
+
+#[test]
+fn a_bot_outside_git_lands_a_named_branch_and_its_review_merges() {
+    let fixture = Fixture::new();
+    let home = fixture.bot_home_with_branch("landing");
+    let bot = Role::Bot { id: "hubie".into() };
+    let id = fixture.ask_branch(&bot, Some(fixture.ticket), "landing").unwrap();
+    assert_eq!(fixture.review(id).repo.as_deref(), Some(fixture.main.as_path()));
+    fixture.connector_pins();
+    approve(&fixture, id).unwrap();
+    let squash = fixture.squash("landing");
+    fixture.bot_claims(&home, id, &squash);
+    assert!(
+        matches!(check_claim(&fixture, "bot-merge"), Some(ClaimOutcome::Verified { commit, .. }) if commit == squash)
+    );
+    assert!(settle(&fixture, "bot-merge").result.is_ok());
+    assert_eq!(fixture.review(id).request.merged.unwrap().commit, squash);
+    assert_eq!(fixture.tasks().get(fixture.ticket).unwrap().status, crate::Status::Done);
+    assert_eq!(found_merges(&fixture.tasks(), &fixture.hub.read(book).unwrap()).len(), 0);
+}
+
+#[test]
+fn asking_again_with_a_repo_and_branch_moves_the_review_to_that_repo() {
+    let fixture = Fixture::new();
+    let home = fixture.bot_home_with_branch("landing");
+    // Opened with the folder the bot works from, which isn't the repository.
+    let request = ReviewRequest { summary: "Polish".into(), ..ReviewRequest::default() };
+    let new = NewReview {
+        title: "Polish".into(),
+        repo: Some(home.repo.clone()),
+        ticket: Some(fixture.ticket),
+        request,
+        ..NewReview::default()
+    };
+    let op = Op::RequestReview { review: new, texts: Texts::new() };
+    let id = apply(&fixture.hub, &Role::Operator, op).review.unwrap();
+    assert_eq!(fixture.review(id).repo.as_deref(), Some(home.repo.as_path()));
+    let again = fixture.ask_branch(&Role::Bot { id: "hubie".into() }, Some(fixture.ticket), "landing").unwrap();
+    assert_eq!(again, id);
+    assert_eq!(fixture.review(id).repo.as_deref(), Some(fixture.main.as_path()));
+    fixture.connector_pins();
+    approve(&fixture, id).unwrap();
+    let squash = fixture.squash("landing");
+    fixture.bot_claims(&home, id, &squash);
+    assert!(matches!(check_claim(&fixture, "bot-merge"), Some(ClaimOutcome::Verified { .. })));
+}
+
+#[test]
+fn an_agents_review_is_in_its_tickets_repo_not_the_folder_it_works_from() {
+    let fixture = Fixture::new();
+    let elsewhere = ThreadRef { repo: fixture.main.parent().unwrap().join("home"), id: "elsewhere".into() };
+    let attach = Op::Attach { id: fixture.ticket, thread: elsewhere.clone(), executing: true };
+    apply(&fixture.hub, &Role::Operator, attach);
+    let request = ReviewRequest { summary: "Done".into(), ..ReviewRequest::default() };
+    let new = NewReview { title: "Fix it".into(), request, ..NewReview::default() };
+    let role = Role::Agent { thread: elsewhere };
+    let id = apply(&fixture.hub, &role, Op::RequestReview { review: new, texts: Texts::new() }).review.unwrap();
+    assert_eq!(fixture.review(id).repo.as_deref(), Some(fixture.main.as_path()));
+}

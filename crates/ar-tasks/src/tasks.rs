@@ -1315,6 +1315,12 @@ impl Run<'_> {
         if let Some(current) = self.tasks.review_for_request(&on) {
             let id = current.id;
             let request = std::mem::take(&mut new.request);
+            // A request naming its head branch says where: the review's git is read there from now on.
+            if pin.as_ref().is_some_and(|pin| pin.branch.is_some())
+                && let Some(repo) = new.repo.take()
+            {
+                self.tasks.reviews.get_mut(&id).expect("the review was found").repo = Some(repo);
+            }
             self.update_review(id, request, new.version, pin.as_ref(), thread, texts);
             return Ok(());
         }

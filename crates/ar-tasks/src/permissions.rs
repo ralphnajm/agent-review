@@ -175,8 +175,13 @@ fn agents_task(tasks: &Tasks, thread: &ThreadRef, mut new: NewTask) -> NewTask {
     new
 }
 
-/// An agent's review: asked by its own thread, in its repo unless it names another.
-fn agents_review(thread: &ThreadRef, mut new: NewReview) -> NewReview {
+/// An agent's review: asked by its own thread, in the repo it names, else its ticket's (the one
+/// it names or works on), else its own.
+fn agents_review(tasks: &Tasks, thread: &ThreadRef, mut new: NewReview) -> NewReview {
+    if new.repo.is_none() {
+        let ticket = new.ticket.or_else(|| tasks.executed_by(thread).map(|task| task.id));
+        new.repo = ticket.and_then(|ticket| tasks.get(ticket)?.repo.clone());
+    }
     new.repo.get_or_insert_with(|| thread.repo.clone());
     new.thread = Some(thread.clone());
     new
@@ -188,7 +193,9 @@ fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused>
             unreachable!("admit checked it")
         }
         Op::Create(new) => Ok(Op::Create(agents_task(tasks, thread, new))),
-        Op::RequestReview { review, texts } => Ok(Op::RequestReview { review: agents_review(thread, review), texts }),
+        Op::RequestReview { review, texts } => {
+            Ok(Op::RequestReview { review: agents_review(tasks, thread, review), texts })
+        }
         Op::PinReview { .. } | Op::ReviewPinned { .. } | Op::ReviewPinFailed { .. } | Op::ReviewRequester { .. } => {
             Err(only_the_app())
         }
