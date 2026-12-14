@@ -42,7 +42,13 @@ impl ChatView {
     /// operator chose to answer (or began to).
     fn pending_questions(&self, cx: &App) -> Option<(String, Vec<Question>)> {
         let runner = self.runner.read(cx);
-        runner.transcript.requests().find_map(|request| {
+        // Questions held from before a restart come after any live ones; Escape puts them away.
+        let held = runner
+            .transcript
+            .held_questions()
+            .map(|(_, request)| request)
+            .filter(|request| !self.put_away.contains(&request.id));
+        runner.transcript.requests().chain(held).find_map(|request| {
             let Some(Prompt::Questions { questions }) = &request.prompt else { return None };
             if questions.is_empty() {
                 return None;
@@ -61,6 +67,7 @@ impl ChatView {
 
     /// Answers request `id` here, though it went to a bot.
     pub(super) fn answer_directly(&mut self, id: String, cx: &mut Context<Self>) {
+        self.put_away.remove(&id);
         self.answer_directly.insert(id);
         // The questionnaire, once shown, takes the keys.
         self.refocus_input = true;
@@ -229,7 +236,8 @@ impl ChatView {
     /// The tool call that asks the questions on screen, while it waits.
     fn questionnaire_item(&self, cx: &App) -> Option<usize> {
         let shown = self.questionnaire.as_ref()?;
-        self.runner.read(cx).transcript.asking(&shown.request).map(|(index, _)| index)
+        let transcript = &self.runner.read(cx).transcript;
+        transcript.asking(&shown.request).or_else(|| transcript.held_at(&shown.request)).map(|(index, _)| index)
     }
 
     /// Sends the answers to the agent, once every question has one.
@@ -246,6 +254,22 @@ impl ChatView {
     fn skip_questions(&mut self, cx: &mut Context<Self>) {
         let Some(index) = self.questionnaire_item(cx) else { return };
         self.runner.update(cx, |runner, cx| runner.answer(index, false, cx));
+    }
+
+    /// Escape: puts held questions (from before a restart) away to write a
+    /// message first, their card offering to answer them; any other it skips.
+    fn escape_questions(&mut self, cx: &mut Context<Self>) {
+        let held = self
+            .questionnaire
+            .as_ref()
+            .map(|shown| shown.request.clone())
+            .filter(|id| self.runner.read(cx).transcript.held_at(id).is_some());
+        let Some(id) = held else { return self.skip_questions(cx) };
+        // What's picked so far is there again when they come back.
+        self.saved_answering = self.answering();
+        self.put_away.insert(id);
+        self.refocus_input = true;
+        cx.notify();
     }
 
     /// The keys, while the questionnaire has them and not the field for
@@ -397,7 +421,7 @@ impl ChatView {
                 .border_color(theme.warning.opacity(0.55))
                 .bg(theme.muted)
                 .on_key_down(cx.listener(Self::questionnaire_key))
-                .on_action(cx.listener(|this, _: &crate::ui::SkipQuestions, _, cx| this.skip_questions(cx)))
+                .on_action(cx.listener(|this, _: &crate::ui::SkipQuestions, _, cx| this.escape_questions(cx)))
                 // In the field for one's own answer, Up goes back to the options
                 // and Escape leaves the field; Escape again skips.
                 .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {

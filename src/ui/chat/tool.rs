@@ -111,7 +111,7 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
         ToolStatus::Done => (IconName::Check, "Ran".into(), theme.muted_foreground),
         ToolStatus::Failed => (IconName::CircleX, "Failed".into(), theme.danger),
         ToolStatus::Denied => (IconName::Ban, "Denied".into(), theme.muted_foreground),
-        ToolStatus::Interrupted => (IconName::CircleX, "Stopped".into(), theme.muted_foreground),
+        ToolStatus::Interrupted | ToolStatus::Held(_) => (IconName::CircleX, "Stopped".into(), theme.muted_foreground),
     };
     let mark = if tool.status == ToolStatus::Running {
         orb(("tool-orb", index), activity_orb(Activity::Tool(tool.kind)).0, OrbSize::Small)
@@ -238,7 +238,7 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
 /// The questions the tool call asks or asked, and the answers they got, if any.
 fn asked(tool: &Tool) -> Option<(&[Question], Option<&[Answer]>)> {
     match (&tool.status, &tool.asked) {
-        (ToolStatus::Asking(request), _) => match &request.prompt {
+        (ToolStatus::Asking(request) | ToolStatus::Held(request), None) => match &request.prompt {
             Some(Prompt::Questions { questions }) => Some((questions.as_slice(), None)),
             _ => None,
         },
@@ -259,8 +259,11 @@ fn render_asked(
 ) -> AnyElement {
     let theme = cx.theme();
     let chat = view.read(cx);
+    // Held questions, from before a restart, wait on the user until decided.
+    let held = matches!(tool.status, ToolStatus::Held(_)) && tool.asked.is_none();
     let waiting = match &tool.status {
         ToolStatus::Asking(request) => Some(request.id.clone()),
+        ToolStatus::Held(request) if held => Some(request.id.clone()),
         _ => None,
     };
     let bot = waiting.as_deref().and_then(|id| chat.runner().read(cx).waiting_on(id));
@@ -268,12 +271,14 @@ fn render_asked(
         (ToolStatus::Asking(_), _) => {
             (bot.map_or_else(|| "Asks you".into(), |bot| format!("Waiting on {bot}").into()), theme.warning)
         }
+        _ if held => ("Asks you".into(), theme.warning),
         (_, Some(_)) => ("Answered".into(), theme.muted_foreground),
-        (ToolStatus::Denied, None) => ("Skipped".into(), theme.muted_foreground),
+        (ToolStatus::Denied | ToolStatus::Held(_), None) => ("Skipped".into(), theme.muted_foreground),
         (_, None) => ("Not answered".into(), theme.muted_foreground),
     };
     // What went to the thread's bot, the operator may answer here instead.
-    let answer_instead = waiting.clone().filter(|id| bot.is_some() && !chat.answers_here(id)).map(|id| {
+    // Held questions too, when the questionnaire was put away to write a message.
+    let answer_instead = waiting.clone().filter(|id| (bot.is_some() || held) && !chat.answers_here(id)).map(|id| {
         let view = view.clone();
         Button::new(("answer-instead", index))
             .label("Answer")

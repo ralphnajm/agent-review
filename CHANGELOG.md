@@ -130,6 +130,7 @@ same on Linux, macOS and Windows.
 - Ticket and review links in a conversation, such as AH-12 or Review CR-3, are links a screen reader can find and follow by their name.
 
 ### Fixed
+- Questions an agent asked before Agent Hub quit are still questions after it starts again: they wait for you with the answers you had picked, and the agent gets your answers instead of asking again. Before, they became a dead "Not answered" card and the agent asked a duplicate that, once skipped to reach the message box, it took as declined. Escape puts such questions away to write a message first; Skip declines them.
 - What you type in a document is saved when you quit the app or close its window, even when the typing hadn't paused yet.
 - A resolved review thread whose lines aren't in the diff anymore no longer shows under its file; it stays in the Overview.
 - In a bot's chat, your message shows just what you typed; the updates sent along with it show apart, after it.

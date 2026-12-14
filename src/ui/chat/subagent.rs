@@ -60,7 +60,7 @@ fn render_call(call: &Tool, cx: &App) -> impl IntoElement {
     let (glyph, color) = match call.status {
         ToolStatus::Failed => (IconName::CircleX, theme.danger),
         ToolStatus::Running | ToolStatus::Asking(_) => (IconName::Loader, theme.muted_foreground),
-        ToolStatus::Interrupted | ToolStatus::Denied => (IconName::Ban, theme.muted_foreground),
+        ToolStatus::Interrupted | ToolStatus::Denied | ToolStatus::Held(_) => (IconName::Ban, theme.muted_foreground),
         ToolStatus::Done => (IconName::Check, theme.muted_foreground),
     };
     h_flex()

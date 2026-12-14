@@ -1210,8 +1210,10 @@ impl WorkspaceView {
                 None
             };
             if let Some(runner) = runner {
-                runner.update(cx, ThreadRunner::resume_after_restart);
-                started += 1;
+                // A thread whose questions wait on the user's answers goes on once they're answered.
+                if runner.update(cx, ThreadRunner::resume_after_restart) {
+                    started += 1;
+                }
                 if started == 2 {
                     break;
                 }

@@ -124,6 +124,8 @@ CONNECTOR = "claude.ai Demo"
 # The plan the `planfirst` turn asks to approve.
 PLAN = "1. Read the README\n2. Fix the typo in its first line"
 
+# What opens the restart message's account of questions the user answered after the restart.
+HELD_NOTE = "Don't ask them again:"
 # What the `questions` turn asks: one question that takes one answer, then one that takes any.
 QUESTIONS = [
     {"question": "Which color should the theme use?", "header": "Color", "multiSelect": False,
@@ -620,6 +622,19 @@ class Session:
                 return self.end()
         return None
 
+    def held_answers(self, text):
+        """What the restart message says the user decided on the questions held through the restart
+        (`- "<question>": {"picked": [...], "typed": "..."}`), as questions() reports it."""
+        given = []
+        for line in text.split(HELD_NOTE, 1)[1].splitlines():
+            if not line.startswith("- "):
+                continue
+            question, end = json.JSONDecoder().raw_decode(line[2:])
+            answer = json.loads(line[2 + end:].lstrip(": ")) or {}
+            parts = [part.strip() for part in [*answer.get("picked", []), answer.get("typed", "")] if part.strip()]
+            given.append(f"{question}={', '.join(parts)}")
+        return "Answers: " + "; ".join(given)
+
     def plan_first(self):
         """question.jsonl's turn asking to approve PLAN with ExitPlanMode instead of its question:
         approved, the reply "Going ahead with the plan.\""""
@@ -822,6 +837,8 @@ class Session:
         if "whoami" in lowered:
             return self.reply(f"I am {self.bot}.".split() if self.bot else ["I", "am", "nobody's", "bot."], 0.01)
         if text.startswith("Agent Hub restarted while you were working.") and self.resumed:
+            if HELD_NOTE in text:
+                return self.reply(self.held_answers(text).split(), 0.01)
             if "Reissue these unanswered requests" in text:
                 if "AskUserQuestion:" in text and QUESTIONS[1]["question"] in text:
                     return self.questions()

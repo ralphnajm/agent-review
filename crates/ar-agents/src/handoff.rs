@@ -98,7 +98,9 @@ impl Entry<'_> {
                 let outcome = match tool.status {
                     ToolStatus::Failed => " (failed)",
                     ToolStatus::Denied => " (denied)",
-                    ToolStatus::Interrupted | ToolStatus::Running | ToolStatus::Asking(_) => " (cut short)",
+                    ToolStatus::Interrupted | ToolStatus::Running | ToolStatus::Asking(_) | ToolStatus::Held(_) => {
+                        " (cut short)"
+                    }
                     ToolStatus::Done => "",
                 };
                 let what = if tool.summary.trim().is_empty() { tool.input.trim() } else { tool.summary.trim() };

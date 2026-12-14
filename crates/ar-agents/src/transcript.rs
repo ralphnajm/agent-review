@@ -244,6 +244,10 @@ pub enum ToolStatus {
     Denied,
     /// The agent stopped, or the app quit, before it finished.
     Interrupted,
+    /// Questions asked before the app quit, which the user still answers (or
+    /// skips): `asked` is `None` while they wait, and holds the decision once
+    /// made. The agent gets it with its resume message, not as a live request.
+    Held(PermissionRequest),
 }
 
 /// What the agent is doing during a turn.
@@ -303,8 +307,14 @@ impl Transcript {
 
     /// [`Self::restore`] with only the conversation's items from place `offset` on.
     pub fn restore_from(offset: usize, items: Vec<Item>) -> Self {
+        Self::restore_holding(offset, items, false)
+    }
+
+    /// [`Self::restore_from`], where the questions that waited stay for the
+    /// user to answer (when `hold_questions`), to go to the agent as it resumes.
+    pub fn restore_holding(offset: usize, items: Vec<Item>, hold_questions: bool) -> Self {
         let mut transcript = Self { items, offset, ..Self::default() };
-        transcript.interrupt();
+        transcript.interrupt(hold_questions);
         transcript
     }
 
@@ -326,13 +336,13 @@ impl Transcript {
 
     /// Marks the tool calls still running or waiting as interrupted, a
     /// subagent's too.
-    fn interrupt(&mut self) {
+    fn interrupt(&mut self, hold_questions: bool) {
         fn stop(tool: &mut Tool) {
-            if let ToolStatus::Asking(request) = &tool.status {
+            if let ToolStatus::Asking(request) | ToolStatus::Held(request) = &tool.status {
                 // Its questions stay on record, unanswered.
                 tool.asked = Asked::unanswered(request);
             }
-            if matches!(tool.status, ToolStatus::Running | ToolStatus::Asking(_)) {
+            if matches!(tool.status, ToolStatus::Running | ToolStatus::Asking(_) | ToolStatus::Held(_)) {
                 tool.status = ToolStatus::Interrupted;
             }
             if let Some(run) = &mut tool.subagent {
@@ -341,7 +351,14 @@ impl Transcript {
         }
         for item in &mut self.items {
             if let Item::Tool(tool) = item {
-                stop(tool);
+                match &tool.status {
+                    ToolStatus::Held(_) if hold_questions => {}
+                    ToolStatus::Asking(request) if hold_questions && Asked::unanswered(request).is_some() => {
+                        tool.status = ToolStatus::Held(request.clone());
+                        tool.asked = None;
+                    }
+                    _ => stop(tool),
+                }
             }
         }
     }
@@ -613,7 +630,7 @@ impl Transcript {
             }
             Event::Exited { error } => {
                 self.busy = false;
-                self.interrupt();
+                self.interrupt(false);
                 let error = error.unwrap_or_else(|| "The agent has stopped.".to_owned());
                 Some(self.push(Item::Error { text: error, hint: None }))
             }
@@ -683,7 +700,7 @@ impl Transcript {
     /// The conversation and the plan stay.
     pub fn forget_session(&mut self) {
         self.busy = false;
-        self.interrupt();
+        self.interrupt(false);
         self.session_id = None;
         self.checkpoint = None;
         self.model = None;
@@ -705,7 +722,7 @@ impl Transcript {
     /// who stopped it, such as "Stopped by Hubie: pausing all work".
     pub fn stopped_with(&mut self, notice: String) -> usize {
         self.busy = false;
-        self.interrupt();
+        self.interrupt(false);
         self.push(Item::Notice { text: notice })
     }
 
@@ -718,6 +735,69 @@ impl Transcript {
             },
             _ => None,
         })
+    }
+
+    /// Where the questions that wait for the user's answer, from before the
+    /// app restarted, are; and their requests.
+    pub fn held_questions(&self) -> impl Iterator<Item = (usize, &PermissionRequest)> {
+        self.items.iter().enumerate().filter_map(|(index, item)| match item {
+            Item::Tool(tool) => match (&tool.status, &tool.asked) {
+                (ToolStatus::Held(request), None) => Some((index, request)),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// Whether questions from before the restart still wait for the user.
+    pub fn holds_questions(&self) -> bool {
+        self.held_questions().next().is_some()
+    }
+
+    /// Where held request `id` is, while it waits.
+    pub fn held_at(&self, id: &str) -> Option<(usize, &PermissionRequest)> {
+        self.held_questions().find(|(_, request)| request.id == id)
+    }
+
+    /// Records the user's `reply` to the held questions at `index`; the
+    /// request, when they were waiting.
+    pub fn decide_held(&mut self, index: usize, reply: &Reply) -> Option<PermissionRequest> {
+        let Some(Item::Tool(tool)) = self.items.get_mut(index) else { return None };
+        let ToolStatus::Held(request) = &tool.status else { return None };
+        if tool.asked.is_some() {
+            return None;
+        }
+        let request = request.clone();
+        let answers = match reply {
+            Reply::Prompt(PromptAnswer::Answers(answers)) => Some(answers.clone()),
+            _ => None,
+        };
+        tool.asked = Asked::unanswered(&request).map(|asked| Asked { answers, ..asked });
+        Some(request)
+    }
+
+    /// Takes the decisions made on held questions, to send them to the
+    /// agent: those answered are done, those skipped denied.
+    pub fn take_held_decisions(&mut self) -> Vec<Asked> {
+        let mut taken = Vec::new();
+        for item in &mut self.items {
+            let Item::Tool(tool) = item else { continue };
+            let (ToolStatus::Held(_), Some(asked)) = (&tool.status, &tool.asked) else { continue };
+            tool.status = if asked.answers.is_some() { ToolStatus::Done } else { ToolStatus::Denied };
+            taken.push(asked.clone());
+        }
+        taken
+    }
+
+    /// Gives up on the held questions, answered or not: they're cut short.
+    pub fn drop_held(&mut self) {
+        for item in &mut self.items {
+            let Item::Tool(tool) = item else { continue };
+            if let ToolStatus::Held(request) = &tool.status {
+                tool.asked = Asked::unanswered(request);
+                tool.status = ToolStatus::Interrupted;
+            }
+        }
     }
 
     /// The requests the agent waits on, oldest first.
@@ -1247,8 +1327,68 @@ mod tests {
         let mut chat = Transcript::default();
         chat.apply(tool_call());
         chat.apply(Event::PermissionRequest(asking));
-        chat.interrupt();
+        chat.interrupt(false);
         let Item::Tool(tool) = &chat.items[0] else { panic!() };
+        assert_eq!(tool.asked, Some(Asked { questions: vec![question], answers: None }));
+    }
+
+    #[test]
+    fn questions_held_through_a_restart_wait_for_the_user_and_are_decided_for_the_resume() {
+        let question = Question {
+            question: "Which color?".into(),
+            header: "Color".into(),
+            options: vec![crate::Choice { label: "Red".into(), description: String::new() }],
+            multiple: false,
+        };
+        let asking = PermissionRequest {
+            id: "ask".into(),
+            tool: "AskUserQuestion".into(),
+            prompt: Some(Prompt::Questions { questions: vec![question.clone()] }),
+            ..request(Some("t1"))
+        };
+        let mut chat = Transcript::default();
+        chat.apply(tool_call());
+        chat.apply(Event::PermissionRequest(asking));
+        chat.apply(Event::PermissionRequest(request(Some("t2"))));
+        let saved = chat.items.clone();
+        let statuses = |items: &[Item]| {
+            items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Tool(tool) => Some(tool.status.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        // Not held: both are cut short.
+        let plain = Transcript::restore_holding(0, saved.clone(), false);
+        assert_eq!(statuses(&plain.items), [ToolStatus::Interrupted, ToolStatus::Interrupted]);
+        // Held: the question waits, and no live request does; the approval is cut short.
+        let mut held = Transcript::restore_holding(0, saved, true);
+        assert!(matches!(statuses(&held.items)[0], ToolStatus::Held(_)));
+        assert_eq!(statuses(&held.items)[1], ToolStatus::Interrupted);
+        assert_eq!((held.requests().count(), held.asking("ask").is_none()), (0, true));
+        assert!(held.holds_questions() && held.held_at("ask").is_some());
+        // It stays held through another restart.
+        let again = Transcript::restore_holding(0, held.items.clone(), true);
+        assert!(again.holds_questions());
+        // The live path can't answer it; decided, nothing waits, and the decision is taken once.
+        assert_eq!(held.answer(0, &Reply::Permission(true)), None);
+        let teal = vec![Answer::typed("Teal")];
+        assert!(held.decide_held(0, &Reply::Prompt(PromptAnswer::Answers(teal.clone()))).is_some());
+        assert!(!held.holds_questions());
+        assert!(held.decide_held(0, &Reply::Permission(false)).is_none());
+        assert_eq!(held.take_held_decisions(), [Asked { questions: vec![question.clone()], answers: Some(teal) }]);
+        assert_eq!(statuses(&held.items)[0], ToolStatus::Done);
+        // Skipped: denied. Given up: cut short, unanswered.
+        let mut skipped = Transcript::restore_holding(0, again.items.clone(), true);
+        skipped.decide_held(0, &Reply::Permission(false));
+        skipped.take_held_decisions();
+        assert_eq!(statuses(&skipped.items)[0], ToolStatus::Denied);
+        let mut dropped = again;
+        dropped.drop_held();
+        assert_eq!(statuses(&dropped.items)[0], ToolStatus::Interrupted);
+        let Item::Tool(tool) = &dropped.items[0] else { panic!() };
         assert_eq!(tool.asked, Some(Asked { questions: vec![question], answers: None }));
     }
 

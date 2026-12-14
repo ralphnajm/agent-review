@@ -130,6 +130,8 @@ pub struct ChatView {
     saved_answering: Option<ar_store::threads::Answering>,
     /// The requests that went to a bot which the operator chose to answer.
     answer_directly: std::collections::HashSet<String>,
+    /// The held questions (from before a restart) put away with Escape, to write a message.
+    put_away: std::collections::HashSet<String>,
     folder_observer: Subscription,
     scroller: Entity<MessageScrollerState>,
     find: Option<find::Find>,
@@ -311,6 +313,7 @@ impl ChatView {
             questionnaire: None,
             saved_answering: None,
             answer_directly: std::collections::HashSet::new(),
+            put_away: std::collections::HashSet::new(),
             folder_observer,
             scroller,
             find: None,

@@ -463,11 +463,15 @@ impl ThreadRunner {
         // A thread keeps its own agent; a new one starts with the first enabled.
         let kind = meta.as_ref().map(|meta| meta.agent);
         let active = kind.and_then(|kind| agents.iter().position(|agent| agent.kind == kind)).unwrap_or_default();
+        // What a bot's worker asks goes to the bot, as the agent asks again; the operator's questions wait to be answered.
+        let for_bot =
+            meta.as_ref().is_some_and(|meta| !meta.participants.has_operator() && meta.participants.bot().is_some());
         let restart_message = meta
             .as_ref()
             .filter(|meta| meta.resume_on_start && meta.state == ThreadState::Interrupted && meta.paused.is_none())
-            .map(|meta| restart_message(&thread.items, meta.session_id.is_some()));
-        let mut transcript = Transcript::restore_from(thread.offset, thread.items);
+            .map(|meta| restart_message(&thread.items, meta.session_id.is_some(), !for_bot));
+        let holds = restart_message.is_some() && !for_bot;
+        let mut transcript = Transcript::restore_holding(thread.offset, thread.items, holds);
         transcript.session_id = meta.as_ref().and_then(|meta| meta.session_id.clone());
         transcript.checkpoint = meta.as_ref().and_then(|meta| meta.checkpoint.clone());
         transcript.plan = meta.as_ref().map_or_default(|meta| meta.plan.clone());
@@ -819,7 +823,7 @@ impl ThreadRunner {
             return;
         }
         self.finished_at = Some(now());
-        self.restart_message = None;
+        self.forget_restart();
         self.end_pause(cx);
         cx.emit(SaveThread);
         cx.emit(ThreadEvent::MarkedDone);
@@ -1392,7 +1396,7 @@ impl ThreadRunner {
         let Some(pause) = self.pause.clone().filter(|pause| !pause.is_limit()) else { return false };
         self.end_pause(cx);
         tracing::info!(thread = %self.id, "Pause lifted");
-        self.restart_message = None;
+        self.forget_restart();
         let steps = if pause.interrupted {
             self.interrupted = false;
             // On its own, as after a usage limit: what waited goes once that turn has finished.
@@ -1711,7 +1715,7 @@ impl ThreadRunner {
         self.handoff = None;
         self.stopping = false;
         self.interrupted = false;
-        self.restart_message = None;
+        self.forget_restart();
         self.delivery.ended();
         let rewind = self.transcript.rewind(index)?;
         self.resume_at = match rewind {
@@ -1732,7 +1736,7 @@ impl ThreadRunner {
     /// Whether the thread's last turn was cut short, by the app quitting or
     /// its agent ending, and can go on with [`Self::carry_on`].
     pub fn is_interrupted(&self) -> bool {
-        self.interrupted && !self.transcript.busy && !self.is_done()
+        self.interrupted && !self.transcript.busy && !self.is_done() && !self.transcript.holds_questions()
     }
 
     /// Asks the agent to go on with the turn that was cut short, resuming its
@@ -1748,21 +1752,35 @@ impl ThreadRunner {
         }
     }
 
-    /// Resumes the session interrupted by shutdown before delivering its queue.
-    pub fn resume_after_restart(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = self.restart_message.take() {
-            // Save the old calls as interrupted. Only live requests from the
-            // resumed CLI should be actionable or kept for another restart.
-            if let Some(first) = self
-                .transcript
-                .items
-                .iter()
-                .position(|item| matches!(item, Item::Tool(tool) if tool.status == ToolStatus::Interrupted))
-            {
-                self.changed(first, cx);
-            }
-            self.continue_turn(text, cx);
+    /// Gives up the resume after a restart, which something else takes the
+    /// place of: the questions that waited for it are cut short.
+    fn forget_restart(&mut self) {
+        self.restart_message = None;
+        self.transcript.drop_held();
+    }
+
+    /// Resumes the session interrupted by shutdown before delivering its
+    /// queue, once the questions it asked have been answered. Whether it did.
+    pub fn resume_after_restart(&mut self, cx: &mut Context<Self>) -> bool {
+        let held = self.transcript.held_questions().next().map(|(first, _)| first);
+        if let Some(first) = held {
+            // Saved as held, for another restart before they're answered.
+            self.changed(first, cx);
+            cx.emit(SaveThread);
+            return false;
         }
+        let Some(mut text) = self.restart_message.take() else { return false };
+        // Save the old calls as interrupted. Only live requests from the
+        // resumed CLI should be actionable or kept for another restart.
+        let first = self.transcript.items.iter().position(|item| {
+            matches!(item, Item::Tool(tool) if matches!(tool.status, ToolStatus::Interrupted | ToolStatus::Held(_)))
+        });
+        text.push_str(&held_note(&self.transcript.take_held_decisions()));
+        if let Some(first) = first {
+            self.changed(first, cx);
+        }
+        self.continue_turn(text, cx);
+        true
     }
 
     fn continue_turn(&mut self, text: String, cx: &mut Context<Self>) {
@@ -2057,8 +2075,11 @@ impl ThreadRunner {
 
     fn send_now(&mut self, message: &Queued, cx: &mut Context<Self>) -> bool {
         self.follow_permission_mode();
+        if self.session.is_none() {
+            return false;
+        }
+        self.forget_restart();
         let Some(session) = &self.session else { return false };
-        self.restart_message = None;
         self.finished_at = None;
         self.interrupted = false;
         self.handoff_put_off = message.origin == Origin::Handoff;
@@ -2792,7 +2813,7 @@ impl ThreadRunner {
         self.background_work = 0;
         self.stopping = false;
         self.interrupted = false;
-        self.restart_message = None;
+        self.forget_restart();
         self.handoff = None;
         self.resume_at = None;
         self.session_mode = None;
@@ -2945,6 +2966,13 @@ impl ThreadRunner {
 
     /// Passes `reply` on to the agent for the request of the tool call at `index`.
     fn reply(&mut self, index: usize, reply: &Reply, cx: &mut Context<Self>) {
+        // Questions from before a restart go to the agent as it resumes, once all are decided.
+        if self.transcript.decide_held(index, reply).is_some() {
+            self.changed(index, cx);
+            cx.emit(SaveThread);
+            self.resume_after_restart(cx);
+            return;
+        }
         let Some(request) = self.transcript.answer(index, reply) else { return };
         self.routed.remove(&request.id);
         let sent = self.session.as_ref().map(|session| match reply {
@@ -2995,7 +3023,7 @@ impl ThreadRunner {
 
     /// Whether its agent waits on the operator: a request that didn't go to its bot.
     pub fn asks_operator(&self) -> bool {
-        self.operator_request().is_some()
+        self.operator_request().is_some() || self.transcript.holds_questions()
     }
 
     /// The first request its agent waits on the operator for, if any, and
@@ -3064,7 +3092,8 @@ impl ThreadRunner {
     }
 
     fn stop_with(&mut self, note: Option<String>, cx: &mut Context<Self>) {
-        if self.restart_message.take().is_some() {
+        if self.restart_message.is_some() {
+            self.forget_restart();
             cx.emit(SaveThread);
             cx.notify();
         }
@@ -3314,7 +3343,7 @@ fn running_event(origin: Origin) -> ThreadEvent {
 /// The previous process owned its outstanding requests. Ask the resumed
 /// session to issue fresh requests so decisions go through the normal live
 /// CLI, policy and bot routing again.
-fn restart_message(items: &[Item], has_session: bool) -> String {
+fn restart_message(items: &[Item], has_session: bool, hold_questions: bool) -> String {
     let mut message = RESTART_MESSAGE.to_owned();
     let turn = items.iter().rposition(|item| matches!(item, Item::User { .. }));
     if let Some(index) = turn
@@ -3334,7 +3363,12 @@ fn restart_message(items: &[Item], has_session: bool) -> String {
         .iter()
         .filter_map(|item| match item {
             Item::Tool(tool) => match &tool.status {
-                ToolStatus::Asking(request) => Some(request),
+                // Questions held for the user's answer aren't asked again.
+                ToolStatus::Asking(request)
+                    if !(hold_questions && matches!(request.prompt, Some(ar_agents::Prompt::Questions { .. }))) =>
+                {
+                    Some(request)
+                }
                 _ => None,
             },
             _ => None,
@@ -3356,6 +3390,32 @@ fn restart_message(items: &[Item], has_session: bool) -> String {
     }
     message
 }
+
+/// What the user decided on the questions the agent asked before the app
+/// restarted, for its resume message: each question with its answer as given,
+/// every pick and their own words verbatim, or `null` when they skipped it.
+fn held_note(decided: &[ar_agents::transcript::Asked]) -> String {
+    if decided.is_empty() {
+        return String::new();
+    }
+    let mut note = String::from(HELD_NOTE);
+    for asked in decided {
+        for (at, question) in asked.questions.iter().enumerate() {
+            let answer = asked.answers.as_ref().and_then(|answers| answers.get(at));
+            let _ = write!(
+                note,
+                "\n- {}: {}",
+                serde_json::Value::String(question.question.clone()),
+                serde_json::to_string(&answer).unwrap_or_else(|_| "null".into())
+            );
+        }
+    }
+    note
+}
+
+/// Opens what the user decided on questions that waited through a restart.
+const HELD_NOTE: &str = "\n\nWhile Agent Hub was closed, you asked the user these questions with AskUserQuestion, \
+     and they have been decided (the answer to each as picked and typed, or null when skipped). Don't ask them again:";
 
 /// A message the app sends for the user to keep the agent going: the
 /// conversation shows it as a quiet line rather than a message.
@@ -3511,6 +3571,84 @@ fn permission_mode() -> PermissionMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn asking(name: &str, prompt: Option<ar_agents::Prompt>) -> Item {
+        let mut tool = ar_agents::transcript::Tool::started(ar_agents::ToolCall {
+            id: "t".into(),
+            name: name.into(),
+            label: name.into(),
+            server: None,
+            kind: ar_agents::ToolKind::Other,
+            summary: String::new(),
+            input: "{}".into(),
+        });
+        tool.status = ToolStatus::Asking(ar_agents::PermissionRequest {
+            id: format!("req-{name}"),
+            tool_call_id: None,
+            tool: name.into(),
+            kind: ar_agents::ToolKind::Other,
+            summary: String::new(),
+            input: "{}".into(),
+            always: None,
+            prompt,
+        });
+        Item::Tool(Box::new(tool))
+    }
+
+    #[test]
+    fn a_restart_does_not_ask_again_the_questions_held_for_the_user() {
+        let question = ar_agents::Question {
+            question: "Which color?".into(),
+            header: "Color".into(),
+            options: Vec::new(),
+            multiple: false,
+        };
+        let items = [
+            Item::User {
+                text: "go".into(),
+                attachments: Vec::new(),
+                images: Vec::new(),
+                rewind: None,
+                origin: Origin::User,
+                cards: Vec::new(),
+                at: None,
+            },
+            asking("AskUserQuestion", Some(ar_agents::Prompt::Questions { questions: vec![question.clone()] })),
+            asking("Bash", None),
+        ];
+        // Held, the questions aren't reissued (the agent asking them again was met with a decline
+        // for the user who couldn't tell it from the card above); approvals still are.
+        let held = restart_message(&items, true, true);
+        assert!(held.contains("Bash:") && !held.contains("AskUserQuestion"), "{held}");
+        let all = restart_message(&items, true, false);
+        assert!(all.contains("Bash:") && all.contains("AskUserQuestion:"), "{all}");
+    }
+
+    #[test]
+    fn what_the_user_decided_on_held_questions_goes_to_the_agent_verbatim() {
+        use ar_agents::transcript::Asked;
+        let ask = |text: &str| ar_agents::Question {
+            question: text.into(),
+            header: String::new(),
+            options: Vec::new(),
+            multiple: true,
+        };
+        assert_eq!(held_note(&[]), "");
+        let note = held_note(&[Asked {
+            questions: vec![ask("Which platforms?"), ask("Which \"color\"?")],
+            answers: Some(vec![
+                ar_agents::Answer { picked: vec!["Linux".into(), "macOS".into()], typed: " FreeBSD, \"BeOS\" ".into() },
+                ar_agents::Answer::default(),
+            ]),
+        }]);
+        assert!(note.starts_with(HELD_NOTE), "{note}");
+        assert!(
+            note.contains(r#"- "Which platforms?": {"picked":["Linux","macOS"],"typed":" FreeBSD, \"BeOS\" "}"#),
+            "{note}"
+        );
+        let skipped = held_note(&[Asked { questions: vec![ask("Which?")], answers: None }]);
+        assert!(skipped.ends_with(r#"- "Which?": null"#), "{skipped}");
+    }
 
     #[test]
     fn a_restored_first_message_starts_as_it_was_decided() {

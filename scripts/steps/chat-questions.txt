@@ -1,6 +1,6 @@
 # The agent's questions take the message box's place, one at a time: pick an
 # option or write your own answer, go Back to change one, then Send them all;
-# or Skip them. Answers in progress outlive a restart, and the message box,
+# or Skip them. Questions and answers in progress outlive a restart, and the message box,
 # the messages waiting and what was being written come back afterwards. The
 # conversation keeps a record of what was asked and answered.
 click 835 444
@@ -16,12 +16,23 @@ key 1 4
 type FreeBSD
 sql SELECT json_extract(body, '$.draft.answering.answers[1].typed') FROM entities WHERE kind = 'thread_draft' => FreeBSD
 shot typed
-# After a restart the agent asks again, and the answers so far come back.
+# After a restart the questions still wait, as they were, with the answers so
+# far; no card is left "Not answered". The agent gets the answers once sent.
 restart
-sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status.asking.tool') = 'AskUserQuestion' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status.asking.tool') = 'AskUserQuestion' => 0
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status.held.tool') = 'AskUserQuestion' => 1
+notext Not answered
 # Back on the second question, its answers kept: Send instead of Next.
 text Send
 shot restored
+# Escape puts them away to write a message, without declining them; the card offers them again.
+key Escape
+text Message Claude Code
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status.held.tool') = 'AskUserQuestion' => 1
+text Answer
+click Answer
+text Send
+shot back-again
 # Back to the first question (Left) to change its answer; there the arrows pick (Red).
 key Left
 text Next
@@ -33,6 +44,8 @@ shot kept
 key Return
 item Answers: Which color should the theme use?=Red; Which platforms should it run on?=Linux, FreeBSD
 sql SELECT json_extract(body, '$.asked.answers[1].typed') FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status') = 'done' AND json_extract(body, '$.asked') IS NOT NULL => FreeBSD
+notext Not answered
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status') = 'denied' => 0
 sql SELECT count(*) FROM entities WHERE kind = 'thread_draft' => 0
 text Message Claude Code
 shot answered
