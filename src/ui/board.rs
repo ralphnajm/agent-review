@@ -108,6 +108,7 @@ pub struct TaskPage {
     pub on_screen: Option<crate::connectors::OnScreenTask>,
     /// The task page's comment box, for the selected task.
     pub comment: Option<Entity<gpui_component::input::TextareaState>>,
+    pub comment_edit: Option<(u64, Entity<gpui_component::input::TextareaState>)>,
     /// The selected task's title or description, while being edited.
     pub editing: Option<Editing>,
     /// Where the task page is scrolled to.
@@ -139,6 +140,9 @@ impl TaskPage {
     /// Opens ticket `id`, or none: a hosted ticket on a page is read again from its host every
     /// 15 seconds.
     pub fn select(&mut self, id: Option<TaskId>) {
+        if self.selected != id {
+            self.comment_edit = None;
+        }
         self.selected = id;
         self.on_screen = id.map(crate::connectors::OnScreenTask::new);
     }
@@ -1303,8 +1307,9 @@ impl WorkspaceView {
             .bg(theme.secondary.opacity(0.55))
             .cursor_pointer()
             .hover(|style| style.bg(theme.secondary))
-            // until AH-243 (ticket 5): a hosted card's status is its host's, so it isn't dragged.
-            .when(task.remote.is_none(), |card| card.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone())))
+            .when(self.hosted_edit_reason(task, cx).is_none(), |card| {
+                card.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            })
             .on_click(cx.listener(move |this, _, window, cx| this.select_task(id, window, cx)))
             .text(Text::Sm, cx)
             .child(

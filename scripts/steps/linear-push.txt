@@ -1,0 +1,97 @@
+# A hosted title is written locally, then through the Linear outbox. Failed
+# edits can be retried or discarded. A remote status change overrides a failed
+# local status edit. The comment retry uses the same ID after a lost response.
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+window
+settled
+click 930 234
+type lin_api_good
+key Return
+within 15 entity connection id=linear viewer.login=ada on=true
+click 1142 441
+within 30 entity task remote.key=WW-4 deleted=true
+click WW status map
+text Map Linear Todo
+shot status-map
+scroll 900 713 7
+click Send To do
+click Keep local
+sql SELECT json_extract(body, '$.states."3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10".local[0]') FROM entities WHERE kind = 'connection' AND id = 'linear' => to_do
+scroll 900 435 -12
+click WW status map
+click Tasks
+click All tasks, 3
+click WW-1 Sync the board
+settled
+shot before-edit
+
+# To do stays local with this team's outbound choice.
+key s
+text Change status…
+click To do
+entity task remote.key=WW-1 status=to_do remote_state.name="In Progress"
+sql SELECT count(*) FROM outbox WHERE kind = 'issue.update' => 0
+# A refused title edit stays local and has a failed toast. Discard restores the title.
+sh printf reject > "$XDG/state/linear-send-mode"
+click Edit title
+key ctrl+a
+type Keep only until discarded
+key Return
+entity task remote.key=WW-1 title="Keep only until discarded"
+sql SELECT state FROM outbox WHERE kind = 'issue.update' AND json_extract(payload, '$.field') = 'title' => failed
+enabled Retry
+key ctrl+comma
+click Integrations settings
+click Unsent changes
+enabled Discard
+shot outbox
+click Discard
+entity task remote.key=WW-1 title="Sync the board"
+sql SELECT state FROM outbox WHERE kind = 'issue.update' AND json_extract(payload, '$.field') = 'title' => discarded
+# Retry the next title edit from the toast after Linear starts accepting writes.
+click Tasks
+click Edit title
+key ctrl+a
+type Sent from Agent Hub
+key Return
+sql SELECT state FROM outbox WHERE json_extract(payload, '$.value') = 'Sent from Agent Hub' => failed
+sh rm "$XDG/state/linear-send-mode"
+click Retry
+sql SELECT state FROM outbox WHERE json_extract(payload, '$.value') = 'Sent from Agent Hub' => done
+entity task remote.key=WW-1 title="Sent from Agent Hub"
+sh test "$(grep -c 'IssueUpdate' "$XDG/state/linear-mutations.jsonl")" = 3
+# Linear changes the same status while a failed status edit is unsent.
+sh printf reject > "$XDG/state/linear-send-mode"
+key s
+text Change status…
+click Done
+sql SELECT state FROM outbox WHERE json_extract(payload, '$.field') = 'state' => failed
+entity task remote.key=WW-1 status=done
+sh printf updated > "$XDG/state/linear-stage"
+# The toast isn't in the accessibility tree: the app logs what it says, and the shot shows it.
+within 40 log Linear changed the status on WW-1. Your edit was overridden.
+shot override
+entity task remote.key=WW-1 status=in_development remote_state.name=QA
+sql SELECT state FROM outbox WHERE json_extract(payload, '$.field') = 'state' => overridden
+# Linear gets the comment exactly once when its first acknowledgement is lost.
+sh printf lose-ack > "$XDG/state/linear-send-mode"
+scroll 700 500 20
+settled
+click Leave a comment…
+type Written here
+key ctrl+Return
+within 20 sql SELECT state FROM outbox WHERE kind = 'comment.create' => done
+sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.text') = 'Written here' AND json_extract(body, '$.change.remote.id') IS NOT NULL => 1
+sh test "$(grep -c 'CommentCreate' "$XDG/state/linear-mutations.jsonl")" = 2
+sh test "$(grep -c 'FindComment' "$XDG/state/linear-mutations.jsonl")" = 1
+# Edit the comment just sent (it has Linear's identity now).
+click last Edit comment
+key ctrl+a
+type Edited here
+click Save comment
+sql SELECT state FROM outbox WHERE kind = 'comment.update' => done
+sh grep -q 'Edited here' "$XDG/state/linear-mutations.jsonl"
+sh ! grep -aq lin_api_good "$HUB"*

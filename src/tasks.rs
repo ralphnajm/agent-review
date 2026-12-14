@@ -199,7 +199,11 @@ impl TaskBook {
 
     /// Everything that happened to `id`, oldest first.
     pub fn history(&self, id: TaskId) -> Vec<Entry> {
-        self.hub.read(|read| stored::history(read, id)).unwrap_or_else(|err| {
+        self.history_rows(id).into_iter().map(|row| row.entry).collect()
+    }
+
+    pub fn history_rows(&self, id: TaskId) -> Vec<stored::HistoryEntry> {
+        self.hub.read(|read| stored::history_rows(read, id)).unwrap_or_else(|err| {
             tracing::error!("Could not read the history of {id}: {err}");
             Vec::new()
         })

@@ -105,9 +105,10 @@ for the database, and shutdown joins its workers.
 
 Domain actions use `Tx::sync_field_effect` to queue a local edit to a remote-owned field.
 A pull uses `Tx::reconcile_remote_field` in the action that stores the remote value.
-This retires the queued edit and records an `OverrideNote` if its value differs. Readers can
-query local connector status through `Reader::connector_states`. Nothing queues a field edit
-yet: the Linear and GitHub connectors will be the first to
+Linear's pull compares the provider value with the first unsent edit's `was`, including
+failed edits. When the provider changed the field, reconciliation retires the queued edits and
+records an `OverrideNote` for each differing value. Readers query connector status through
+`Reader::connector_states` and unsent effects through `Reader::unsent`
 ([Integrations](integrations.md#2-providers-and-connections)).
 
 A request for the connector to read something is an entity the view writes as the app

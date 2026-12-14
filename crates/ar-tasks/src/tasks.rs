@@ -1088,12 +1088,12 @@ impl Run<'_> {
             AgentChange::Keep => task.agent.clone(),
             AgentChange::Set(agent) => agent,
         };
-        if setting_agent {
+        if setting_agent && task.remote.is_none() {
             if matches!(self.actor, Actor::Bot { .. }) && matches!(task.assignee, Assignee::Person { .. }) {
                 party = task.assignee.clone();
             }
             party = self.party_for_agent(party);
-        } else if party == Assignee::Unassigned {
+        } else if task.remote.is_none() && party == Assignee::Unassigned {
             agent = None;
         }
         self.set_assignment(id, &party, agent.as_ref());
@@ -1845,7 +1845,7 @@ impl Run<'_> {
     fn starts_agent(&self, task: &Task) -> bool {
         let by_executor =
             task.threads.executing.as_ref().is_some_and(|thread| self.actor == Actor::Agent { thread: thread.clone() });
-        self.actor != Actor::App && !by_executor
+        task.remote.is_none() && self.actor != Actor::App && !by_executor
     }
 
     fn set_parent(&mut self, id: TaskId, parent: Option<TaskId>) -> Result<(), Refused> {

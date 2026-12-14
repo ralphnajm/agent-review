@@ -106,12 +106,17 @@ fn quoted(text: &str) -> String {
 pub struct Response {
     pub status: u16,
     pub body: String,
+    pub retry_after: Option<u64>,
 }
 
 impl fmt::Debug for Response {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // A service may echo what it was sent; the body stays out of logs.
-        f.debug_struct("Response").field("status", &self.status).field("body_len", &self.body.len()).finish()
+        f.debug_struct("Response")
+            .field("status", &self.status)
+            .field("body_len", &self.body.len())
+            .field("retry_after", &self.retry_after)
+            .finish()
     }
 }
 
@@ -201,7 +206,7 @@ impl Http {
         loop {
             let started = Command::new(&self.curl)
                 .args(["--silent", "--show-error", "--config", "-", "--max-time", timeout])
-                .args(["--write-out", "\n%{http_code}"])
+                .args(["--write-out", "\nretry-after:%header{retry-after}\n%{http_code}"])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -239,7 +244,9 @@ impl Http {
         let out = String::from_utf8_lossy(&output.stdout);
         let (body, status) = out.rsplit_once('\n').unwrap_or(("", &out));
         let status = status.trim().parse().map_err(|_| Error::Failed("Unreadable answer".into()))?;
-        Ok(Response { status, body: body.to_owned() })
+        let (body, retry_after) =
+            body.rsplit_once("\nretry-after:").map_or((body, None), |(body, delay)| (body, delay.trim().parse().ok()));
+        Ok(Response { status, body: body.to_owned(), retry_after })
     }
 }
 
@@ -300,10 +307,11 @@ mod tests {
 
     #[test]
     fn a_reason_is_short_and_never_has_the_secret() {
-        let response = Response { status: 400, body: format!("Echoed: Bearer tok_123 {}", "x".repeat(500)) };
+        let response =
+            Response { retry_after: None, status: 400, body: format!("Echoed: Bearer tok_123 {}", "x".repeat(500)) };
         let reason = response.reason("tok_123");
         assert!(!reason.contains("tok_123"));
         assert!(reason.chars().count() <= 120);
-        assert_eq!(Response { status: 502, body: String::new() }.reason("t"), "HTTP 502");
+        assert_eq!(Response { retry_after: None, status: 502, body: String::new() }.reason("t"), "HTTP 502");
     }
 }

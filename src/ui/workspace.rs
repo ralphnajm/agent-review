@@ -235,6 +235,8 @@ pub struct WorkspaceView {
     pub(super) operator: Option<(PathBuf, Profile)>,
     /// The Tasks side: the board, its views and the open task.
     pub(super) board: Board,
+    pub(super) linear_connection: Entity<Live<Option<ar_tasks::Connection>>>,
+    _linear_notices: gpui::Task<()>,
     pub(super) bot_store: BotStore,
     /// Every bot, by name.
     pub(super) bots: Vec<Bot>,
@@ -441,6 +443,12 @@ impl WorkspaceView {
             super::documents::flush_all(cx);
             true
         });
+        let linear_connection = Live::new(
+            &[<ar_tasks::Connection as ar_data::Entity>::KIND],
+            |read| ar_tasks::connection::connection(read, ar_tasks::Host::Linear),
+            cx,
+        );
+        cx.observe(&linear_connection, |_, _, cx| cx.notify()).detach();
         let mut this = Self {
             status_bar,
             terminals,
@@ -501,6 +509,8 @@ impl WorkspaceView {
             _people: people,
             operator: None,
             board: Board::new(),
+            linear_connection,
+            _linear_notices: super::linear_sync::watch(cx),
             bot_store: BotStore::new(data::hub(cx), settings::bots_dir(), settings::bots_trash_dir()),
             bots: BotStore::new(data::hub(cx), settings::bots_dir(), settings::bots_trash_dir()).list(),
             answering_comments: HashSet::new(),

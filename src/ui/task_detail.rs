@@ -26,7 +26,7 @@ use super::hover_card::{self, HoverCardExt as _, Target as Link};
 use super::places;
 use super::sidebar::path_name;
 use super::task_files::{self, Editor};
-use super::task_picker::{Field, Target, hosted_read_only, mark_slot, priority_label, priority_mark};
+use super::task_picker::{Field, Target, mark_slot, priority_label, priority_mark};
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::assets::{agent_icon, app_mark, host_icon};
@@ -35,7 +35,9 @@ use crate::ui::resize_handle::{Side, Split, pane_toggle, pane_visible, show_pane
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::threads::relative_time;
 use ar_store::ui_state::Pane;
-use ar_tasks::history::{Change, Entry};
+use ar_tasks::data::HistoryEntry;
+use ar_tasks::history::Change;
+use ar_tasks::hosted::linear_edits::{LinearEditAction, can_edit_comment};
 use ar_tasks::{
     Actor, Assignee, CodeReview, Edit, FileStore, NewTask, Op, ReviewRef, Role, Status, Task, TaskId, ThreadRef,
 };
@@ -269,8 +271,7 @@ impl WorkspaceView {
     /// Turns the task's title into a field, in place.
     pub(super) fn start_editing(&mut self, host: PageHost, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(task) = self.tasks.tasks().get(id).cloned() else { return };
-        // until AH-243 (ticket 5)
-        if hosted_read_only(&task).is_some() {
+        if self.hosted_edit_reason(&task, cx).is_some() {
             return;
         }
         let title = cx.new(|cx| {
@@ -301,8 +302,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let Some(task) = self.tasks.tasks().get(id).cloned() else { return };
-        // until AH-243 (ticket 5)
-        if hosted_read_only(&task).is_some() {
+        if self.hosted_edit_reason(&task, cx).is_some() {
             return;
         }
         let dirs = Editor::Purpose(id).dirs(&FileStore::app());
@@ -409,8 +409,7 @@ impl WorkspaceView {
 
     pub(super) fn add_comment(&mut self, host: PageHost, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(id), Some(input)) = (self.page(host).selected, self.page(host).comment.clone()) else { return };
-        // until AH-243 (ticket 5)
-        if self.tasks.tasks().get(id).is_some_and(|task| hosted_read_only(task).is_some()) {
+        if self.tasks.tasks().get(id).is_some_and(|task| self.hosted_edit_reason(task, cx).is_some()) {
             return;
         }
         // Names typed without the picker count as mentions too.
@@ -443,12 +442,7 @@ impl WorkspaceView {
 
     /// Opens the box for a subtask's title under the subtasks.
     fn open_subtask(&mut self, host: PageHost, window: &mut Window, cx: &mut Context<Self>) {
-        // until AH-243 (ticket 5)
-        if self
-            .page(host)
-            .selected
-            .and_then(|id| self.tasks.tasks().get(id))
-            .is_some_and(|task| hosted_read_only(task).is_some())
+        if self.page(host).selected.and_then(|id| self.tasks.tasks().get(id)).is_some_and(|task| task.remote.is_some())
         {
             return;
         }
@@ -604,12 +598,13 @@ impl WorkspaceView {
         let title_input = editing.and_then(|editing| editing.title.clone());
         let purpose_input = editing.and_then(|editing| editing.purpose.clone());
 
-        // until AH-243 (ticket 5)
-        let read_only = hosted_read_only(&task);
+        let read_only = self.hosted_edit_reason(&task, cx);
         let title = match title_input {
             Some(input) => div().child(Input::new(&input).large()).into_any_element(),
             None => div()
                 .id("task-title")
+                .role(gpui::Role::Button)
+                .aria_label("Edit title")
                 .text(Text::Xl, cx)
                 .font_weight(FontWeight::SEMIBOLD)
                 .cursor_text()
@@ -701,7 +696,9 @@ impl WorkspaceView {
                 {
                     cx.stop_propagation();
                     this.cancel_editing(host, window, cx);
-                } else if this.page_mut(host).subtask.take().is_some() {
+                } else if this.page_mut(host).comment_edit.take().is_some()
+                    || this.page_mut(host).subtask.take().is_some()
+                {
                     cx.stop_propagation();
                     this.focus_board(window, cx);
                     cx.notify();
@@ -753,8 +750,10 @@ impl WorkspaceView {
                                             .label("Add subtask")
                                             .ghost()
                                             .small()
-                                            .disabled(read_only.is_some())
-                                            .when_some(read_only.clone(), Button::tooltip)
+                                            .disabled(task.remote.is_some())
+                                            .when(task.remote.is_some(), |button| {
+                                                button.tooltip("Create a subtask in Linear")
+                                            })
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.open_subtask(host, window, cx);
                                             })),
@@ -1093,13 +1092,12 @@ impl WorkspaceView {
     /// The task's history in words and its comments, oldest first, then the comment box.
     fn render_activity(&self, host: PageHost, task: &Task, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let history = self.tasks.history(task.id);
+        let history = self.tasks.history_rows(task.id);
         let entries: Vec<AnyElement> =
-            history.iter().enumerate().map(|(index, entry)| self.render_entry(task, index, entry, cx)).collect();
+            history.iter().enumerate().map(|(index, row)| self.render_entry(host, task, index, row, cx)).collect();
         let comment = self.page(host).comment.clone();
         let editor = Editor::Comment(task.id);
-        // until AH-243 (ticket 5)
-        let read_only = hosted_read_only(task);
+        let read_only = self.hosted_edit_reason(task, cx);
         v_flex()
             .gap_3()
             .text(Text::Sm, cx)
@@ -1168,36 +1166,92 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    fn render_entry(&self, task: &Task, index: usize, entry: &Entry, cx: &App) -> AnyElement {
+    fn render_entry(
+        &self,
+        host: PageHost,
+        task: &Task,
+        index: usize,
+        row: &HistoryEntry,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let entry = &row.entry;
         let theme = cx.theme();
         let name = self.actor_name(&entry.actor);
         let time = relative_time(now(), entry.at);
         let avatar = self.actor_avatar(&entry.actor, cx);
         match &entry.change {
-            Change::Comment { text, .. } => v_flex()
-                .gap_2()
-                .p_3()
-                .rounded(theme.radius_lg)
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.secondary.opacity(0.55))
-                .child(
-                    h_flex()
+            Change::Comment { text, .. } => {
+                let n = row.n;
+                let editing = self.page(host).comment_edit.as_ref().filter(|(editing, _)| *editing == n);
+                let editable = can_edit_comment(task, entry) && self.hosted_edit_reason(task, cx).is_none();
+                let body = if let Some((_, input)) = editing {
+                    v_flex()
                         .gap_2()
-                        .child(avatar)
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
+                        .child(task_files::textarea(input))
                         .child(
-                            div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(SharedString::from(time)),
-                        ),
-                )
-                .child(attachments::task_text(
-                    &format!("task-comment-{index}"),
-                    text,
-                    &task_files::ticket_dir(task.id),
-                    &task.files,
-                    cx,
-                ))
-                .into_any_element(),
+                            h_flex()
+                                .justify_end()
+                                .gap_2()
+                                .child(Button::new("cancel-comment-edit").label("Cancel").small().ghost().on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.page_mut(host).comment_edit = None;
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(
+                                    Button::new("save-comment-edit").label("Save comment").small().primary().on_click(
+                                        cx.listener(move |this, _, _, cx| this.save_linear_comment(host, cx)),
+                                    ),
+                                ),
+                        )
+                        .into_any_element()
+                } else {
+                    attachments::task_text(
+                        &format!("task-comment-{index}"),
+                        text,
+                        &task_files::ticket_dir(task.id),
+                        &task.files,
+                        cx,
+                    )
+                    .into_any_element()
+                };
+                v_flex()
+                    .gap_2()
+                    .p_3()
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.secondary.opacity(0.55))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(avatar)
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
+                            .child(
+                                div()
+                                    .text(Text::Xs, cx)
+                                    .text_color(theme.muted_foreground)
+                                    .child(SharedString::from(time)),
+                            )
+                            .when(editable, |header| {
+                                let text = text.clone();
+                                header.child(div().flex_1()).child(
+                                    Button::new(SharedString::from(format!("edit-comment-{n}")))
+                                        .icon(icon(IconName::Pencil, IconSize::Sm))
+                                        .tooltip("Edit comment")
+                                        .accessibility_label("Edit comment")
+                                        .small()
+                                        .ghost()
+                                        .disabled(editing.is_some())
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.edit_linear_comment(host, n, &text, window, cx);
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(body)
+                    .into_any_element()
+            }
             change => h_flex()
                 .gap_2()
                 .px_3()
@@ -1208,6 +1262,36 @@ impl WorkspaceView {
                 .child(div().text(Text::Xs, cx).child(SharedString::from(format!("· {time}"))))
                 .into_any_element(),
         }
+    }
+
+    fn edit_linear_comment(&mut self, host: PageHost, n: u64, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| {
+            let mut input = TextareaState::new(window, cx).auto_grow(2, 12).placeholder("Edit comment");
+            input.set_value(text, window, cx);
+            input.focus(window, cx);
+            input
+        });
+        cx.subscribe_in(&input, window, move |this, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
+                this.save_linear_comment(host, cx);
+            }
+        })
+        .detach();
+        self.page_mut(host).comment_edit = Some((n, input));
+        cx.notify();
+    }
+
+    fn save_linear_comment(&mut self, host: PageHost, cx: &mut Context<Self>) {
+        let page = self.page(host);
+        let (Some(task), Some((n, input))) = (page.selected, &page.comment_edit) else { return };
+        let body = input.read(cx).value().trim().to_owned();
+        if body.is_empty() {
+            return;
+        }
+        let action = LinearEditAction::EditComment { task, n: *n, body };
+        self.page_mut(host).comment_edit = None;
+        super::linear_sync::apply(action, cx);
+        cx.notify();
     }
 
     /// `text` with the ids of the tasks there are made links to them (and
@@ -1495,8 +1579,8 @@ impl WorkspaceView {
                         .h_8()
                         .px_2()
                         .accessibility_label("Delete task")
-                        .disabled(hosted_read_only(task).is_some())
-                        .when_some(hosted_read_only(task), Button::tooltip)
+                        .disabled(task.remote.is_some())
+                        .when(task.remote.is_some(), |button| button.tooltip("Delete this ticket on its host"))
                         .custom(
                             ButtonCustomVariant::new(cx)
                                 .foreground(theme.muted_foreground)

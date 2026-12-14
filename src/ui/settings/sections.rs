@@ -8,8 +8,9 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, FontWeight, IntoElement, ParentElement as _, SharedString, Styled as _,
     div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 
@@ -18,15 +19,16 @@ use super::store;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::mcp_servers::McpServersView;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_data::sync::{ConnectorState, ConnectorStatus};
+use ar_data::sync::{ConnectorState, ConnectorStatus, Unsent};
 use ar_data::{Actor, Entity as _};
 use ar_profiles::{Avatar, GithubStatus, Profile};
 use ar_store::bots::BotStore;
 use ar_store::settings::schema::Tab;
 use ar_store::settings::{bots_dir, bots_trash_dir};
 use ar_store::threads::relative_time;
-use ar_tasks::connection::{PullRequests, connections};
-use ar_tasks::{Connection, ConnectionAction, Host};
+use ar_tasks::connection::{PullRequests, StateMap, connections};
+use ar_tasks::hosted::linear_edits::LinearEditAction;
+use ar_tasks::{Connection, ConnectionAction, Host, Status};
 
 /// The widest the rows read, as the declared settings.
 const COLUMN: f32 = 720.;
@@ -172,10 +174,24 @@ impl SettingsPage {
 type Action = Box<dyn Fn(&mut App)>;
 
 /// A button naming the current choice, opening the choices.
-fn menu(id: &'static str, current: String, items: Vec<(String, bool, Action)>) -> impl IntoElement + use<> {
+fn menu<I: Into<gpui::ElementId>>(
+    id: I,
+    current: String,
+    items: Vec<(String, bool, Action)>,
+) -> impl IntoElement + use<I> {
+    picker_menu(id, current, items, None)
+}
+
+fn picker_menu<I: Into<gpui::ElementId>>(
+    id: I,
+    current: String,
+    items: Vec<(String, bool, Action)>,
+    label: Option<String>,
+) -> impl IntoElement + use<I> {
     let items = std::rc::Rc::new(items);
     Button::new(id)
         .label(SharedString::from(current))
+        .when_some(label, Button::accessibility_label)
         .icon(icon(IconName::ChevronDown, IconSize::Sm))
         .small()
         .outline()
@@ -282,13 +298,23 @@ fn seen(repo: &Path, cx: &App) -> Option<Profile> {
 }
 
 /// The connections to Linear and GitHub, and how their connectors are doing.
-pub(super) type Integrations = (Vec<Connection>, Vec<ConnectorState>);
+pub(super) type Integrations = (Vec<Connection>, Vec<ConnectorState>, Vec<(Unsent, String)>);
 
 /// Follows the connections and their connectors' states.
 pub(super) fn watch_connections(cx: &mut App) -> gpui::Entity<crate::data::Live<Integrations>> {
     crate::data::Live::new(
-        &[Connection::KIND, ConnectorState::KIND],
-        |read| Ok((connections(read)?, read.connector_states()?)),
+        &[Connection::KIND, ConnectorState::KIND, Unsent::KIND],
+        |read| {
+            let unsent = read
+                .unsent("linear")?
+                .into_iter()
+                .map(|row| {
+                    let name = crate::ui::linear_sync::change_label(read, &row.effect)?;
+                    Ok((row, name))
+                })
+                .collect::<Result<Vec<_>, ar_data::Error>>()?;
+            Ok((connections(read)?, read.connector_states()?, unsent))
+        },
         cx,
     )
 }
@@ -342,6 +368,7 @@ impl SettingsPage {
             .on_click(move |_, _, cx| crate::integrations::sync_now(host, cx));
         let disconnect = Button::new(SharedString::from(format!("disconnect-{}", host.key())))
             .label("Disconnect")
+            .accessibility_label(format!("Disconnect {name}"))
             .small()
             .outline()
             .disabled(!connected)
@@ -366,15 +393,18 @@ impl SettingsPage {
         ];
         if connected {
             rows.extend(match host {
-                Host::Linear => Self::render_teams(connection.as_ref(), cx),
+                Host::Linear => self.render_teams(connection.as_ref(), cx),
                 Host::Github => Self::render_github_repos(connection.as_ref(), cx),
             });
+        }
+        if host == Host::Linear {
+            rows.push(self.render_unsent(cx));
         }
         column(v_flex().children(rows)).into_any_element()
     }
 
     /// The Linear workspace's teams, each with a switch: none are on until picked.
-    fn render_teams(connection: Option<&Connection>, cx: &App) -> Vec<AnyElement> {
+    fn render_teams(&self, connection: Option<&Connection>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(connection) = connection.filter(|connection| !connection.teams.is_empty()) else {
             return vec![muted("Teams appear once the key is checked.", cx).into_any_element()];
         };
@@ -390,9 +420,64 @@ impl SettingsPage {
                     crate::data::apply(Actor::Operator, action, cx);
                 },
             );
-            rows.push(row(&team.name, &team.key, switch.into_any_element(), cx).into_any_element());
+            let map = connection.states.get(&team.id).filter(|map| on && !map.states.is_empty());
+            let open = self.linear_status_maps.contains(&team.id);
+            let id = team.id.clone();
+            let controls = h_flex()
+                .gap_2()
+                .when(map.is_some(), |controls| {
+                    controls.child(
+                        Button::new(SharedString::from(format!("status-map-{}", team.key)))
+                            .label("Status map")
+                            .accessibility_label(format!("{} status map", team.key))
+                            .icon(icon(disclosure_icon(open), IconSize::Sm))
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.linear_status_maps.remove(&id) {
+                                    this.linear_status_maps.insert(id.clone());
+                                }
+                                cx.notify();
+                            })),
+                    )
+                })
+                .child(switch);
+            rows.push(row(&team.name, &team.key, controls.into_any_element(), cx).into_any_element());
+            if let Some(map) = map.filter(|_| open) {
+                rows.push(state_map(&team.id, map, cx));
+            }
         }
         rows
+    }
+
+    fn render_unsent(&self, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.linear_unsent_open;
+        let changes = &self.connections.read(cx).get().2;
+        let disclosure = Button::new("linear-unsent")
+            .label("Unsent changes")
+            .icon(icon(disclosure_icon(open), IconSize::Sm))
+            .small()
+            .ghost()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.linear_unsent_open = !this.linear_unsent_open;
+                cx.notify();
+            }));
+        v_flex()
+            .items_start()
+            .px_3()
+            .py_2()
+            .child(disclosure)
+            .when(open, |this| {
+                this.child(
+                    v_flex()
+                        .w_full()
+                        .h(px(192.))
+                        .overflow_y_scrollbar()
+                        .when(changes.is_empty(), |list| list.child(muted("No unsent changes", cx)))
+                        .children(changes.iter().map(|(change, label)| unsent_row(change, label, cx))),
+                )
+            })
+            .into_any_element()
     }
 
     /// Which pull requests sync, and the repos with a github.com origin, each with a switch.
@@ -441,6 +526,93 @@ impl SettingsPage {
         }
         rows
     }
+}
+
+fn disclosure_icon(open: bool) -> IconName {
+    if open { IconName::ChevronDown } else { IconName::ChevronRight }
+}
+
+fn unsent_row(change: &Unsent, label: &str, cx: &App) -> impl IntoElement {
+    let effect = change.effect.id.clone();
+    let retry = crate::ui::linear_sync::retry_button(SharedString::from(format!("retry-{effect}")), effect.clone())
+        .disabled(!change.failed)
+        .when(!change.failed, |button| button.tooltip("This change will be sent automatically"));
+    let discard = Button::new(SharedString::from(format!("discard-{effect}")))
+        .label("Discard")
+        .small()
+        .ghost()
+        .disabled(change.running)
+        .when(change.running, |button| button.tooltip("This change is being sent"))
+        .on_click(move |_, _, cx| {
+            crate::ui::linear_sync::apply(LinearEditAction::Discard { id: effect.clone() }, cx);
+        });
+    let status = if change.running { "Sending" } else { change.error.as_deref().unwrap_or("Queued") };
+    row(label, status, h_flex().gap_1().child(retry).child(discard).into_any_element(), cx)
+}
+
+fn state_map(team: &str, map: &StateMap, cx: &App) -> AnyElement {
+    let inbound = map.states.iter().map(|state| {
+        let status = map.into.get(&state.id).copied().unwrap_or_else(|| state.default_status());
+        let choices = Status::ALL
+            .into_iter()
+            .map(|choice| {
+                let team = team.to_owned();
+                let state = state.id.clone();
+                let apply: Action = Box::new(move |cx| {
+                    crate::data::apply(
+                        Actor::Operator,
+                        ConnectionAction::SetStateIn { team: team.clone(), state: state.clone(), status: choice },
+                        cx,
+                    );
+                });
+                (choice.label().to_owned(), choice == status, apply)
+            })
+            .collect();
+        let picker = picker_menu(
+            SharedString::from(format!("{team}-in-{}", state.id)),
+            status.label().to_owned(),
+            choices,
+            Some(format!("Map Linear {}", state.name)),
+        );
+        row(&state.name, "", picker.into_any_element(), cx)
+    });
+    let outbound = Status::ALL.into_iter().map(|status| {
+        let selected = map.outgoing(status);
+        let choices = std::iter::once(("Keep local", None))
+            .chain(map.states.iter().map(|state| (state.name.as_str(), Some(state.id.as_str()))))
+            .map(|(label, state)| {
+                let checked = state == selected;
+                let team = team.to_owned();
+                let state = state.map(str::to_owned);
+                let apply: Action = Box::new(move |cx| {
+                    crate::data::apply(
+                        Actor::Operator,
+                        ConnectionAction::SetStateOut { team: team.clone(), status, state: state.clone() },
+                        cx,
+                    );
+                });
+                (label.to_owned(), checked, apply)
+            })
+            .collect();
+        let current = selected.and_then(|id| map.state(id)).map_or("Keep local", |state| &state.name);
+        let picker = picker_menu(
+            SharedString::from(format!("{team}-out-{}", status.label())),
+            current.to_owned(),
+            choices,
+            Some(format!("Send {}", status.label())),
+        );
+        row(status.label(), "", picker.into_any_element(), cx)
+    });
+    v_flex()
+        .ml_3()
+        .pl_2()
+        .border_l_1()
+        .border_color(cx.theme().border)
+        .child(muted("From Linear", cx))
+        .children(inbound)
+        .child(muted("To Linear", cx))
+        .children(outbound)
+        .into_any_element()
 }
 
 #[cfg(test)]

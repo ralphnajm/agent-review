@@ -14,7 +14,8 @@ use serde_json::Value;
 use crate::{Action, Effect, Error, Hub, Reader};
 
 pub use engine::Engine;
-pub use field::{OverrideNote, RemoteField};
+pub use field::{FieldEdit, OverrideNote, RemoteField};
+pub use store::Unsent;
 
 /// An integration runs on its own worker. Remote writes must be idempotent by
 /// effect ID. Pull actions must be replayable if the app stops before saving

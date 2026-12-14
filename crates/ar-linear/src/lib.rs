@@ -1,8 +1,7 @@
 //! Linear: the calls to its GraphQL API, and the connector. The connector
 //! checks the key, reads the workspace's reference data (teams, workflow states,
 //! users) and pulls the issues of the teams the user chose, with their comments,
-//! into hosted tickets (`ar_tasks::hosted`). It only reads: changes made here
-//! don't reach Linear yet.
+//! into hosted tickets (`ar_tasks::hosted`), and sends queued ticket and comment edits.
 //!
 //! What it asks, and when (docs/integrations.md, "Pull"):
 //!
@@ -15,6 +14,7 @@
 //! - every 15 minutes the open hosted tickets are asked for by id, and those
 //!   Linear no longer returns are archived here.
 
+mod push;
 mod queries;
 mod wire;
 
@@ -228,7 +228,8 @@ pub fn run(http: &Http, key: &str, env: &mut Env<'_>) -> Result<Vec<Box<dyn Acti
         let mut ids = env.fresh.clone();
         ids.truncate(queries::IDS_PER_REQUEST);
         let data = call(http, &queries::issues_by_id(&ids, None, key), key)?;
-        let mut pulled = pulled(wire::issues(&data).tickets, Vec::new());
+        let page = wire::issues(&data);
+        let mut pulled = pulled(page.tickets, page.comments);
         pulled.asked_at = Some(env.now);
         actions.push(Box::new(HostedAction::store(pulled)));
     }
@@ -389,6 +390,8 @@ pub struct LinearConnector {
     on_screen: OnScreen,
     /// When to read the tickets on screen next, while there are some.
     on_screen_due: Cell<Option<Instant>>,
+    pull_after_push: Cell<bool>,
+    rate_limit_until: Cell<Option<Instant>>,
 }
 
 impl std::fmt::Debug for LinearConnector {
@@ -399,7 +402,14 @@ impl std::fmt::Debug for LinearConnector {
 
 impl LinearConnector {
     pub fn new(key: Key) -> Self {
-        Self { key, http: Http::system(), on_screen: Arc::new(Vec::new), on_screen_due: Cell::new(None) }
+        Self {
+            key,
+            http: Http::system(),
+            on_screen: Arc::new(Vec::new),
+            on_screen_due: Cell::new(None),
+            pull_after_push: Cell::new(false),
+            rate_limit_until: Cell::new(None),
+        }
     }
 
     #[must_use]
@@ -465,7 +475,10 @@ impl Connector for LinearConnector {
             .flatten()
             .filter(|connection| connection.on)
             .map(|connection| connection.scope.teams)?;
-        if Cursor::of(ctx.cursor()).busy(&wanted) {
+        if let Some(until) = self.rate_limit_until.get().filter(|until| *until > Instant::now()) {
+            return Some(until);
+        }
+        if self.pull_after_push.get() || Cursor::of(ctx.cursor()).busy(&wanted) {
             return Some(Instant::now());
         }
         let deadline = (!(self.on_screen)().is_empty())
@@ -476,6 +489,10 @@ impl Connector for LinearConnector {
 
     fn pull(&self, ctx: &mut Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError> {
         let Some(key) = (self.key)() else { return Err(SyncError::NeedsSignIn) };
+        if self.rate_limit_until.get().is_some_and(|until| until > Instant::now()) {
+            return Err(SyncError::Failed(push::LIMITED.into()));
+        }
+        self.pull_after_push.set(false);
         self.on_screen_due.set(None);
         let host = Host::Linear;
         let linked = ctx.read(|read| connection(read, host))?.unwrap_or_else(|| Connection::new(host));
@@ -507,9 +524,19 @@ impl Connector for LinearConnector {
         }
     }
 
-    /// Nothing is queued for Linear yet.
-    fn push(&self, _effect: &Effect, _ctx: &Context<'_>) -> Result<Outcome, SyncError> {
-        Ok(Outcome::Rejected { message: "Sending changes to Linear isn't built yet".into() })
+    fn push(&self, effect: &Effect, ctx: &Context<'_>) -> Result<Outcome, SyncError> {
+        let Some(key) = (self.key)() else { return Err(SyncError::NeedsSignIn) };
+        if let Some(delay) = self.rate_limit_until.get().and_then(|until| until.checked_duration_since(Instant::now()))
+        {
+            return Ok(Outcome::RetryAfter { delay, message: push::LIMITED.into() });
+        }
+        let outcome = push::send(&self.http, &key, effect, ctx)?;
+        match outcome {
+            Outcome::Done | Outcome::AlreadyApplied => self.pull_after_push.set(true),
+            Outcome::RetryAfter { delay, .. } => self.rate_limit_until.set(Instant::now().checked_add(delay)),
+            Outcome::Rejected { .. } => {}
+        }
+        Ok(outcome)
     }
 }
 

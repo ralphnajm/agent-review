@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use async_channel::{Receiver, Sender};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 
-use crate::action::{Action, Actor, Applied, Change, Changes, Refused, Tx};
+use crate::action::{Action, Actor, Applied, Change, Changes, Op, Refused, Tx};
 use crate::entity::Reader;
 use crate::migrate;
 
@@ -184,32 +184,33 @@ impl Hub {
             if let Some(err) = tx.error.take() {
                 return Err(err);
             }
-            let Tx { tx, changes, mut effects, fields, .. } = tx;
+            let Tx { tx, mut changes, mut effects, fields, .. } = tx;
             let actor_json = serde_json::to_string(actor).map_err(|err| Error::Corrupt(err.to_string()))?;
             tx.execute(
                 "INSERT INTO actions (at, actor, name) VALUES (?1, ?2, ?3)",
                 params![now, actor_json, action.name()],
             )?;
             let seq = tx.last_insert_rowid();
-            for change in &changes {
-                let op = serde_json::to_value(change.op).ok().and_then(|op| op.as_str().map(str::to_owned));
-                tx.execute(
-                    "INSERT INTO changes (seq, kind, id, op) VALUES (?1, ?2, ?3, ?4)",
-                    params![seq, change.kind, change.id, op],
-                )?;
-            }
             for (index, effect) in effects.iter_mut().enumerate() {
                 effect.id = format!("{seq}.{}", index + 1);
                 tx.execute(
                     "INSERT INTO outbox (id, connector, kind, payload, next_at) VALUES (?1, ?2, ?3, ?4, ?5)",
                     params![effect.id, effect.connector, effect.kind, effect.payload.to_string(), milliseconds],
                 )?;
+                changes.push(Change { kind: crate::sync::Unsent::KIND, id: effect.id.clone(), op: Op::Put });
             }
             for (index, field, value) in fields {
                 tx.execute(
                     "INSERT INTO outbox_fields (effect_id, entity_kind, entity_id, field, value)
                      VALUES (?1, ?2, ?3, ?4, ?5)",
                     params![effects[index].id, field.entity_kind, field.entity_id, field.field, value.to_string()],
+                )?;
+            }
+            for change in &changes {
+                let op = serde_json::to_value(change.op).ok().and_then(|op| op.as_str().map(str::to_owned));
+                tx.execute(
+                    "INSERT INTO changes (seq, kind, id, op) VALUES (?1, ?2, ?3, ?4)",
+                    params![seq, change.kind, change.id, op],
                 )?;
             }
             // Hold the writer through publication so every subscriber sees commits in order.
@@ -369,7 +370,7 @@ fn changes_after(conn: &Connection, seq: i64) -> Result<Vec<(i64, Change)>, Erro
     let mut changes = Vec::new();
     for row in rows {
         let (seq, kind, id, op) = row?;
-        let op = serde_json::from_value(serde_json::Value::String(op)).unwrap_or(crate::Op::Put);
+        let op = serde_json::from_value(serde_json::Value::String(op)).unwrap_or(Op::Put);
         // Kinds come back as owned text; they're leaked once per distinct kind.
         changes.push((seq, Change { kind: intern(&kind), id, op }));
     }

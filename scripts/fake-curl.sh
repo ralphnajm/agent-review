@@ -38,9 +38,22 @@ linear() {
     [ -z "${XDG_STATE_HOME:-}" ] || printf '%s\n' "$op" >> "$XDG_STATE_HOME/fake-curl.ops"
     if [ "$stage" = ratelimited ] && [ "$op" != Workspace ]; then answer ar-linear ratelimited.json 400; return; fi
     case "$op" in
+        IssueUpdate | CommentCreate | CommentUpdate | FindComment)
+            local mode
+            mode=$(cat "$XDG_STATE_HOME/linear-send-mode" 2>/dev/null || true)
+            python3 "$root/scripts/fake-linear-mutation.py" "$op" "$mode" "$XDG_STATE_HOME"                 "$root/crates/ar-linear/tests/fixtures" <<< "$config"
+            ;;
         Workspace) answer ar-linear viewer_and_teams.json 200 ;;
         Reference) answer ar-linear reference.json 200 ;;
-        IssuesById) if [ "$stage" = updated ]; then answer ar-linear issues_updated.json 200; else answer ar-linear issues_by_id.json 200; fi ;;
+        IssuesById)
+            if [ "$stage" = updated ]; then
+                answer ar-linear issues_updated.json 200
+            elif [ -f "$XDG_STATE_HOME/linear-title-sent" ]; then
+                answer ar-linear issues_title_edited.json 200
+            else
+                answer ar-linear issues_by_id.json 200
+            fi
+            ;;
         Comments) if [ "$stage" = updated ]; then answer ar-linear comments.json 200; else answer ar-linear comments_empty.json 200; fi ;;
         Issues)
             if grep -q completedAt <<< "$config"; then

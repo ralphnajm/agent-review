@@ -85,6 +85,8 @@ pub struct SettingsPage {
     pub(super) profiles_asked: std::collections::HashSet<PathBuf>,
     /// The connections and the connectors' states, in the Integrations tab.
     pub(super) connections: Entity<crate::data::Live<super::sections::Integrations>>,
+    pub(super) linear_status_maps: std::collections::BTreeSet<String>,
+    pub(super) linear_unsent_open: bool,
     /// The MCP servers every session gets, in the Agents tab.
     pub(super) servers_view: Option<Entity<crate::ui::mcp_servers::McpServersView>>,
     search: Entity<InputState>,
@@ -203,6 +205,8 @@ impl SettingsPage {
         Self {
             profiles_asked: std::collections::HashSet::new(),
             connections,
+            linear_status_maps: std::collections::BTreeSet::new(),
+            linear_unsent_open: false,
             servers_view: None,
             tab: crate::ui::places::store().read(|state| state.settings_tab),
             search,

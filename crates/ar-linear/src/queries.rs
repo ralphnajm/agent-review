@@ -76,7 +76,7 @@ fn comments_query() -> String {
 }
 
 /// `operation` of `query` with `variables`, authorised with the API key as it is (no "Bearer").
-fn request(operation: &str, query: &str, variables: &Value, key: &str) -> Request {
+pub(super) fn request(operation: &str, query: &str, variables: &Value, key: &str) -> Request {
     let body = json!({ "operationName": operation, "query": query, "variables": variables });
     Request::post_json(API, &body).authorization(key)
 }

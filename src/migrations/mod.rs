@@ -26,6 +26,8 @@ mod drop_done_fold;
 mod general_comments_as_comments;
 #[path = "2026_12_09_interrupted_usage_pauses.rs"]
 mod interrupted_usage_pauses;
+#[path = "2026_12_14_linear_local_status_choices.rs"]
+mod linear_local_status_choices;
 #[path = "2026_12_10_mcp_servers_everywhere.rs"]
 mod mcp_servers_everywhere;
 #[path = "2026_12_14_mcp_sign_in_by_the_app.rs"]
@@ -131,6 +133,7 @@ pub const SCRIPTS: &[Script] = &[
     // Raw rows: a ticket's and a person's link to a tracker, in the shape the domain code reads.
     task_external_as_remote::SCRIPT,
     person_external_as_accounts::SCRIPT,
+    linear_local_status_choices::SCRIPT,
     // Last: reads plan records and tickets as stored now.
     done_ticket_plans_archived::SCRIPT,
     // Raw UI state: after the script that renamed the `projects` tab to `repos`.

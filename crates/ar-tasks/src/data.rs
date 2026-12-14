@@ -122,9 +122,13 @@ pub fn review(read: &Reader<'_>, id: ReviewId) -> Result<Option<CodeReview>, Err
 
 /// Everything that happened to `id`, oldest first.
 pub fn history(read: &Reader<'_>, id: TaskId) -> Result<Vec<Entry>, Error> {
+    Ok(history_rows(read, id)?.into_iter().map(|row| row.entry).collect())
+}
+
+/// The history with stable entry numbers for addressing a comment.
+pub fn history_rows(read: &Reader<'_>, id: TaskId) -> Result<Vec<HistoryEntry>, Error> {
     let task = id.key();
-    let entries = read.filter::<HistoryEntry>("json_extract(body, '$.task') = ?2", &[&task])?;
-    Ok(entries.into_iter().map(|entry| entry.entry).collect())
+    read.filter("json_extract(body, '$.task') = ?2", &[&task])
 }
 
 /// The tasks the board shows at `now`: open ones, and those closed in the
@@ -384,11 +388,24 @@ pub(crate) fn append_history<'a>(
     id: TaskId,
     entries: impl IntoIterator<Item = &'a Entry>,
 ) -> Result<(), DataRefused> {
+    write_history(tx, id, entries, None)
+}
+
+fn write_history<'a>(
+    tx: &mut Tx<'_>,
+    id: TaskId,
+    entries: impl IntoIterator<Item = &'a Entry>,
+    local: Option<&Task>,
+) -> Result<(), DataRefused> {
     let task = id.key();
     let kept = tx.read().count_where::<HistoryEntry>("json_extract(body, '$.task') = ?2", &[&task]).map_err(invalid)?;
     let first = u64::try_from(kept).unwrap_or(u64::MAX - 1) + 1;
     for (n, entry) in (first..).zip(entries) {
-        tx.put(&HistoryEntry { task: id, n, entry: entry.clone() });
+        let row = HistoryEntry { task: id, n, entry: entry.clone() };
+        if let Some(task) = local {
+            crate::hosted::linear_edits::queue_comment(tx, task, &row)?;
+        }
+        tx.put(&row);
     }
     Ok(())
 }
@@ -404,6 +421,9 @@ fn write(
     for task in tasks.records() {
         let previous = before.get_including_deleted(task.id);
         if previous != Some(task) {
+            if let Some(previous) = previous {
+                crate::hosted::linear_edits::queue_issue(tx, previous, task)?;
+            }
             tx.put(task);
             if let Some(thread) = &task.threads.executing
                 && task.is_open()
@@ -416,7 +436,8 @@ fn write(
         }
     }
     for id in applied.changed() {
-        append_history(tx, id, applied.entries.iter().filter(|(of, _)| *of == id).map(|(_, entry)| entry))?;
+        let entries = applied.entries.iter().filter(|(of, _)| *of == id).map(|(_, entry)| entry);
+        write_history(tx, id, entries, tasks.get_including_deleted(id))?;
     }
     if tasks.next_number() != before.next_number() {
         tx.put(&Counter { next: tasks.next_number() });

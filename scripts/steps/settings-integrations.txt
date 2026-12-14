@@ -39,7 +39,7 @@ shot linear-teams
 # Picking a team is saved, and Disconnect keeps the choice and forgets who it was.
 click 1142 441
 entity connection id=linear scope.teams.0=3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10
-click 1113 747
+click Disconnect GitHub
 entity connection id=github on=false
 shot disconnected
 # No token is in the data layer, the settings or the requests' arguments (the fake curl refuses those).

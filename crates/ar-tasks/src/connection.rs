@@ -65,6 +65,9 @@ pub struct StateMap {
     /// (Blocked, and In review when no state is named for review).
     #[serde(default)]
     pub out: Vec<(Status, String)>,
+    /// Statuses explicitly kept local even when a matching Linear state exists.
+    #[serde(default)]
+    pub local: Vec<Status>,
 }
 
 impl StateMap {
@@ -84,7 +87,7 @@ impl StateMap {
         self.into.retain(|id, _| fresh.iter().any(|state| state.id == *id));
         self.out.retain(|(_, id)| fresh.iter().any(|state| state.id == *id));
         for status in Status::ALL {
-            if status == Status::Blocked || self.out.iter().any(|(has, _)| *has == status) {
+            if status == Status::Blocked || self.local.contains(&status) || self.outgoing(status).is_some() {
                 continue;
             }
             // The first state of the matching type; In review only for a state named for it.
@@ -94,6 +97,10 @@ impl StateMap {
             }
         }
         self.states = fresh;
+    }
+
+    pub fn outgoing(&self, status: Status) -> Option<&str> {
+        self.out.iter().find(|(from, _)| *from == status).map(|(_, id)| id.as_str())
     }
 
     pub fn state(&self, id: &str) -> Option<&WorkflowState> {
@@ -237,6 +244,17 @@ pub enum ConnectionAction {
         team: String,
         on: bool,
     },
+    /// Changes one direction of a Linear team's workflow map.
+    SetStateIn {
+        team: String,
+        state: String,
+        status: Status,
+    },
+    SetStateOut {
+        team: String,
+        status: Status,
+        state: Option<String>,
+    },
     /// Turns a GitHub repo on or off, by `owner/name`.
     SetRepo {
         host: Host,
@@ -273,6 +291,7 @@ impl ConnectionAction {
             | Self::SetPullRequests { host, .. }
             | Self::Verified { host, .. }
             | Self::TokenRejected { host, .. } => *host,
+            Self::SetStateIn { .. } | Self::SetStateOut { .. } => Host::Linear,
         }
     }
 }
@@ -284,6 +303,8 @@ impl Action for ConnectionAction {
             Self::SyncNow { .. } => "connection.sync_now",
             Self::Disconnect { .. } => "connection.disconnect",
             Self::SetTeam { .. } => "connection.set_team",
+            Self::SetStateIn { .. } => "connection.set_state_in",
+            Self::SetStateOut { .. } => "connection.set_state_out",
             Self::SetRepo { .. } => "connection.set_repo",
             Self::SetPullRequests { .. } => "connection.set_pull_requests",
             Self::Verified { .. } => "connection.verified",
@@ -329,6 +350,38 @@ impl Action for ConnectionAction {
                     now.scope.teams.insert(team.clone());
                 } else {
                     now.scope.teams.remove(team);
+                }
+            }
+            Self::SetStateIn { team, state, status } => {
+                let map = changed
+                    .as_mut()
+                    .ok_or_else(missing)?
+                    .states
+                    .get_mut(team)
+                    .ok_or_else(|| Refused::NotFound("Linear team".into()))?;
+                if map.state(state).is_none() {
+                    return Err(Refused::NotFound("Linear workflow state".into()));
+                }
+                if let Some(previous) = map.into.insert(state.clone(), *status).filter(|previous| previous != status) {
+                    crate::hosted::linear_edits::remap_status(tx, team, state, previous, *status)?;
+                }
+            }
+            Self::SetStateOut { team, status, state } => {
+                let map = changed
+                    .as_mut()
+                    .ok_or_else(missing)?
+                    .states
+                    .get_mut(team)
+                    .ok_or_else(|| Refused::NotFound("Linear team".into()))?;
+                map.out.retain(|(from, _)| from != status);
+                map.local.retain(|from| from != status);
+                if let Some(state) = state {
+                    if map.state(state).is_none() {
+                        return Err(Refused::NotFound("Linear workflow state".into()));
+                    }
+                    map.out.push((*status, state.clone()));
+                } else {
+                    map.local.push(*status);
                 }
             }
             Self::SetRepo { repo, on, .. } => {

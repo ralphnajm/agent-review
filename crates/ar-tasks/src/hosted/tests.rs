@@ -446,7 +446,7 @@ fn a_refresh_request_is_answered_by_a_read_that_started_after_it() {
 /// `Applied`, and storing writes only tickets, their history, people and the connection.
 #[test]
 fn a_pull_of_a_ticket_for_the_operator_or_a_bot_starts_nothing_and_tells_no_one() {
-    let allowed = ["task", "task_entry", "person", "connection", "hosted_task_counter"];
+    let allowed = ["task", "task_entry", "person", "connection", "hosted_task_counter", "linear_issue_baseline"];
     let hub = hub();
     let mut mine = ticket("i-1", "WW-1", "s-prog");
     mine.assignee = Some("u-ada".into());
@@ -475,55 +475,160 @@ fn a_pull_of_a_ticket_for_the_operator_or_a_bot_starts_nothing_and_tells_no_one(
     assert_eq!((task.threads.clone(), task.agent.clone()), (TaskThreads::default(), None));
 }
 
-// until AH-243 (ticket 5): the rule and this test go when edits are sent to Linear.
-#[test]
-fn a_hosted_ticket_refuses_edits_to_what_linear_owns_and_allows_local_work() {
-    use crate::tasks::{AgentChange, Edit, NewTask, Op};
-    use crate::{AgentSpec, Role, TaskAction};
+fn enable_team(hub: &Hub) {
+    let pick = ConnectionAction::SetTeam { host: LINEAR, team: "team-ww".into(), on: true };
+    hub.apply(&DataActor::Operator, &pick).unwrap();
+}
 
+fn edit(hub: &Hub, id: TaskId, edit: crate::Edit) -> ar_data::Applied {
+    hub.apply(&DataActor::Operator, &crate::TaskAction::new(crate::Role::Operator, crate::Op::Edit { id, edit }))
+        .unwrap()
+}
+
+#[test]
+fn fields_queue_together_and_conflict_independently_against_the_first_unsent_edit() {
+    use ar_data::sync::OverrideNote;
+
+    let hub = hub();
+    enable_team(&hub);
+    let mut issue = ticket("i-1", "WW-1", "s-todo");
+    issue.priority = 0;
+    store(&hub, page(vec![issue.clone()]));
+    let id = task_of(&hub, "i-1").id;
+    let first = edit(
+        &hub,
+        id,
+        crate::Edit {
+            title: Some("Local title".into()),
+            purpose: Some("Local description".into()),
+            priority: Some(Priority::High),
+            ..crate::Edit::default()
+        },
+    );
+    let second = edit(&hub, id, crate::Edit { title: Some("Latest title".into()), ..crate::Edit::default() });
+    assert_eq!(first.effects.len(), 3);
+    assert_eq!(second.effects[0].payload["was"], "Local title");
+    assert_eq!(first.effects[2].payload["was"], 0);
+    store(&hub, page(vec![issue.clone()]));
+    assert_eq!(task_of(&hub, "i-1").title, "Latest title");
+    assert_eq!(hub.pending_effects("linear").unwrap().len(), 4);
+    issue.updated += 1;
+    issue.title = "Linear title".into();
+    issue.priority = 3;
+    store(&hub, page(vec![issue]));
+    let task = task_of(&hub, "i-1");
+    assert_eq!(
+        (task.title.as_str(), task.purpose.as_str(), task.priority),
+        ("Linear title", "Local description", Priority::Normal)
+    );
+    assert_eq!(hub.pending_effects("linear").unwrap(), vec![first.effects[1].clone()]);
+    #[allow(clippy::redundant_closure_for_method_calls)] // the method path isn't general over the reader's lifetime
+    let notes = hub.read(|read| read.all::<OverrideNote>()).unwrap();
+    assert_eq!(notes.len(), 3);
+    assert!(notes.iter().any(|note| note.target.field == "title" && note.local == "Latest title"));
+}
+
+#[test]
+fn discard_restores_the_original_value_when_two_edits_are_discarded_in_queue_order() {
+    use super::linear_edits::LinearEditAction;
+    let hub = hub();
+    enable_team(&hub);
+    store(&hub, page(vec![ticket("i-1", "WW-1", "s-todo")]));
+    let id = task_of(&hub, "i-1").id;
+    let first = edit(&hub, id, crate::Edit { title: Some("First edit".into()), ..crate::Edit::default() });
+    let last = edit(&hub, id, crate::Edit { title: Some("Last edit".into()), ..crate::Edit::default() });
+    let discard = |effect: &ar_data::Effect| {
+        hub.apply(&DataActor::Operator, &LinearEditAction::Discard { id: effect.id.clone() }).unwrap();
+    };
+    discard(&first.effects[0]);
+    assert_eq!(task_of(&hub, "i-1").title, "Last edit");
+    assert_eq!(hub.pending_effects("linear").unwrap()[0].payload["was"], "Title of WW-1");
+    discard(&last.effects[0]);
+    assert_eq!(task_of(&hub, "i-1").title, "Title of WW-1");
+    assert_eq!(hub.pending_effects("linear").unwrap(), [] as [ar_data::Effect; 0]);
+}
+
+#[test]
+fn an_explicit_local_status_survives_reference_refresh_and_never_queues() {
+    let hub = hub();
+    enable_team(&hub);
+    let issue = ticket("i-1", "WW-1", "s-todo");
+    store(&hub, page(vec![issue.clone()]));
+    let id = task_of(&hub, "i-1").id;
+    hub.apply(
+        &DataActor::Operator,
+        &ConnectionAction::SetStateOut { team: "team-ww".into(), status: Status::InDevelopment, state: None },
+    )
+    .unwrap();
+    store(&hub, page(vec![issue.clone()]));
+    let action = crate::TaskAction::new(
+        crate::Role::Operator,
+        crate::Op::SetStatus { id, status: Status::InDevelopment, comment: None },
+    );
+    assert_eq!(hub.apply(&DataActor::Operator, &action).unwrap().effects, [] as [ar_data::Effect; 0]);
+    assert_eq!(action.take().unwrap().0.start, [] as [TaskId; 0]);
+    store(&hub, page(vec![issue]));
+    assert_eq!(task_of(&hub, "i-1").status, Status::InDevelopment);
+    store(&hub, page(vec![ticket("i-1", "WW-1", "s-done")]));
+    assert_eq!(task_of(&hub, "i-1").status, Status::Done);
+}
+
+#[test]
+fn bot_and_agent_comments_are_unprefixed_and_a_lost_ack_does_not_duplicate_a_comment() {
+    use super::linear_edits::{CommentCreate, LinearEditAction};
+    use crate::{Op, Role, TaskAction, ThreadRef};
+
+    let hub = hub();
+    enable_team(&hub);
+    store(&hub, page(vec![ticket("i-1", "WW-1", "s-todo")]));
+    let id = task_of(&hub, "i-1").id;
+    let roles = [
+        Role::Bot { id: "hubie".into() },
+        Role::Agent { thread: ThreadRef { id: "test-agent".into(), repo: "/work/demo".into() } },
+    ];
+    for role in roles {
+        let actor = crate::data::actor(&role);
+        let post = TaskAction::new(role, Op::Comment { id, text: "Plain comment".into() });
+        let result = hub.apply(&actor, &post).unwrap();
+        let effect = &result.effects[0];
+        assert_eq!(effect.kind, "comment.create");
+        let create: CommentCreate = serde_json::from_value(effect.payload.clone()).unwrap();
+        assert_eq!(create.body, "Plain comment");
+        let remote_id = create.remote_id(effect);
+        assert_eq!(remote_id.get_version_num(), 4);
+        let mut pulled = page(Vec::new());
+        pulled.comments.push(comment(&remote_id.to_string(), "i-1", Some("u-ada"), "Plain comment"));
+        store(&hub, pulled);
+        let row = hub.read(|read| read.get::<HistoryEntry>(&create.entry)).unwrap().unwrap();
+        assert!(matches!(row.entry.actor, Actor::Agent { .. } | Actor::Bot { .. }));
+        assert!(matches!(row.entry.change, Change::Comment { remote: Some(ref remote), .. }
+            if remote.id.as_deref() == Some(remote_id.to_string().as_str())));
+        let change = LinearEditAction::EditComment { task: id, n: row.n, body: "Changed comment".into() };
+        let result = hub.apply(&DataActor::Operator, &change).unwrap();
+        assert_eq!(result.effects[0].kind, "comment.update");
+        assert_eq!(result.effects[0].payload["comment"], remote_id.to_string());
+        assert_eq!(result.effects[0].payload["was"], "Plain comment");
+    }
+    let task = task_of(&hub, "i-1");
+    assert_eq!(history(&hub, &task).iter().filter(|entry| matches!(entry.change, Change::Comment { .. })).count(), 2);
+}
+
+#[test]
+fn hosted_edits_refuse_disconnected_teams_and_workflow_operations_without_a_delegate() {
+    use crate::tasks::{AgentChange, Edit, Op};
+    use crate::{AgentSpec, Role, TaskAction};
     let hub = hub();
     store(&hub, page(vec![ticket("i-1", "WW-1", "s-todo")]));
     let id = task_of(&hub, "i-1").id;
-    let run = |role: Role, op: Op| hub.apply(&DataActor::Operator, &TaskAction::new(role, op));
+    let run = |op| hub.apply(&DataActor::Operator, &TaskAction::new(Role::Operator, op));
+    let rename = Op::Edit { id, edit: Edit { title: Some("Edited".into()), ..Edit::default() } };
+    assert!(run(rename.clone()).is_err());
     let claude = AgentSpec { kind: ar_agents::AgentKind::Claude, model: None, effort: None };
-    let edit = |edit: Edit| Op::Edit { id, edit };
-
-    let refused = [
-        edit(Edit { title: Some("x".into()), ..Edit::default() }),
-        edit(Edit { purpose: Some("x".into()), ..Edit::default() }),
-        edit(Edit { priority: Some(Priority::Low), ..Edit::default() }),
-        Op::SetStatus { id, status: Status::Done, comment: None },
-        Op::Assign { id, assignee: Some(Assignee::operator()), agent: AgentChange::Keep },
-        Op::Comment { id, text: "hi".into() },
-        Op::SetParent { id, parent: None },
-        Op::Delete { id, with_subtasks: false },
-        Op::SetWatcher { id, party: Party::operator(), watch: true },
-    ];
-    for op in refused {
-        let name = format!("{op:?}");
-        let Err(error) = run(Role::Operator, op) else { panic!("{name} wasn't refused") };
-        let message = error.to_string();
-        assert!(message.contains("WW-1 is a Linear ticket") && message.contains("Change it in Linear"), "{message}");
-    }
-    let subtask = NewTask { title: "A subtask".into(), parent: Some(id), ..NewTask::default() };
-    assert!(run(Role::Operator, Op::Create(subtask)).is_err());
-
-    // Local work isn't refused: its agent and model, its repo.
-    let allowed = [
-        Op::Assign { id, assignee: None, agent: AgentChange::Set(Some(claude)) },
-        edit(Edit { strongest: Some(true), ..Edit::default() }),
-        edit(Edit { repo: Some(Some("/work/demo".into())), ..Edit::default() }),
-    ];
-    for op in allowed {
-        let name = format!("{op:?}");
-        run(Role::Operator, op).unwrap_or_else(|error| panic!("{name}: {error}"));
-    }
-    hub.apply(&DataActor::App, &TaskAction::new(Role::App, Op::SetIdle { id, idle: true })).unwrap();
-    let task = task_of(&hub, "i-1");
-    assert!(task.agent.is_some() && task.strongest && task.idle);
-    assert_eq!(task.title, "Title of WW-1");
-
-    // A local ticket is as editable as ever.
-    let local = NewTask { title: "Mine".into(), ..NewTask::default() };
-    run(Role::Operator, Op::Create(local)).unwrap();
+    assert!(run(Op::Assign { id, assignee: None, agent: AgentChange::Set(Some(claude)) }).is_ok());
+    enable_team(&hub);
+    assert!(run(rename).is_ok());
+    assert!(run(Op::Delete { id, with_subtasks: false }).is_err());
+    assert!(
+        run(Op::Assign { id, assignee: Some(Assignee::Bot { id: "hubie".into() }), agent: AgentChange::Keep }).is_err()
+    );
 }

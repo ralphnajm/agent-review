@@ -6,7 +6,98 @@ use crate::{Action, Actor, Change, Effect, Error, Op, Reader, Refused, Tx};
 
 use super::{ConnectorState, Schedule, Trigger};
 
+/// A change still in the outbox, including a failure requiring the user's attention.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsent {
+    pub effect: Effect,
+    pub error: Option<String>,
+    pub failed: bool,
+    pub running: bool,
+}
+
+impl Unsent {
+    /// Kind published for outbox changes.
+    pub const KIND: &str = "outbox";
+}
+
+pub(crate) fn outbox_change(tx: &mut Tx<'_>, id: &str) {
+    tx.changes.push(Change { kind: Unsent::KIND, id: id.to_owned(), op: Op::Put });
+}
+
+fn unsent_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, String, String, String, Option<String>)> {
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+}
+
+fn decode_unsent(connector: &str, row: (String, String, String, String, Option<String>)) -> Result<Unsent, Error> {
+    let (id, kind, payload, state, error) = row;
+    let payload = serde_json::from_str(&payload).map_err(|err| Error::Corrupt(format!("outbox effect {id}: {err}")))?;
+    Ok(Unsent {
+        effect: Effect { id, kind, payload, connector: connector.to_owned() },
+        error,
+        failed: state == "failed",
+        running: state == "running",
+    })
+}
+
+impl Tx<'_> {
+    /// Retry after a failure, preserving the effect's original identity and order.
+    pub fn retry_unsent(&mut self, connector: &str, id: &str) -> Result<(), Refused> {
+        self.change_unsent(
+            connector,
+            id,
+            "UPDATE outbox SET state = 'pending', attempts = 0, next_at = 0, error = NULL
+             WHERE connector = ?1 AND id = ?2 AND state = 'failed'",
+        )
+    }
+
+    /// Retire an unsent edit. The caller restores the affected domain value in this action.
+    pub fn discard_unsent(&mut self, connector: &str, id: &str) -> Result<(), Refused> {
+        self.change_unsent(
+            connector,
+            id,
+            "UPDATE outbox SET state = 'discarded', error = NULL
+             WHERE connector = ?1 AND id = ?2 AND state IN ('pending', 'failed')",
+        )
+    }
+
+    fn change_unsent(&mut self, connector: &str, id: &str, sql: &str) -> Result<(), Refused> {
+        if !matches!(self.actor, Actor::Operator | Actor::App) {
+            return Err(Refused::NotAllowed("Only the user manages the outbox".into()));
+        }
+        match self.tx.execute(sql, params![connector, id]) {
+            Ok(1) => outbox_change(self, id),
+            Ok(_) => return Err(Refused::NotAllowed("This change is no longer waiting".into())),
+            Err(error) => self.fail(error.into()),
+        }
+        Ok(())
+    }
+}
+
 impl Reader<'_> {
+    /// A connector's unsent effects, in queue order.
+    pub fn unsent(&self, connector: &str) -> Result<Vec<Unsent>, Error> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, kind, payload, state, error FROM outbox
+             WHERE connector = ?1 AND state IN ('pending', 'failed', 'running') ORDER BY rowid",
+        )?;
+        let rows = statement.query_map([connector], unsent_row)?;
+        rows.map(|row| decode_unsent(connector, row?)).collect()
+    }
+
+    /// One effect if it is still unsent.
+    pub fn unsent_effect(&self, connector: &str, id: &str) -> Result<Option<Unsent>, Error> {
+        self.conn
+            .query_row(
+                "SELECT id, kind, payload, state, error FROM outbox
+             WHERE connector = ?1 AND id = ?2 AND state IN ('pending', 'failed', 'running')",
+                params![connector, id],
+                unsent_row,
+            )
+            .optional()?
+            .map(|row| decode_unsent(connector, row))
+            .transpose()
+    }
+
     /// Persisted status snapshots for all known connectors, by name.
     pub fn connector_states(&self) -> Result<Vec<ConnectorState>, Error> {
         let mut statement = self.conn.prepare("SELECT name, state FROM connectors ORDER BY name")?;
@@ -148,7 +239,10 @@ impl Action for OutboxAction<'_> {
                      WHERE id = ?1 AND connector = ?2 AND state = 'running'",
                     params![effect.id, effect.connector],
                 ) {
-                    Ok(1) => action.apply(tx)?,
+                    Ok(1) => {
+                        action.apply(tx)?;
+                        outbox_change(tx, &effect.id);
+                    }
                     Ok(_) => {}
                     Err(error) => tx.fail(error.into()),
                 }
@@ -168,8 +262,13 @@ impl Action for OutboxAction<'_> {
                 )
             }
         };
-        if let Err(error) = result {
-            tx.fail(error.into());
+        match result {
+            Ok(1) => match self {
+                Self::Take { id, .. } | Self::Finish { id, .. } => outbox_change(tx, id),
+                _ => {}
+            },
+            Ok(_) => {}
+            Err(error) => tx.fail(error.into()),
         }
         Ok(())
     }

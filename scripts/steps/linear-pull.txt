@@ -1,8 +1,8 @@
 # Linear issues arrive as tickets: connecting with a key and picking the team WW imports its open
 # issues page by page (WW-1 to WW-4, one of them archived there), their comments and the
 # teammates, and the key's owner becomes the operator. Recorded responses only
-# (scripts/fake-curl.sh): nothing reaches Linear. The tickets are read-only here for now, and
-# the one on screen follows Linear: when WW-1 moves to QA there, its page shows it.
+# (scripts/fake-curl.sh): nothing reaches Linear.
+# The ticket on screen follows Linear: when WW-1 moves to QA there, its page shows it.
 # setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
 # env: AGENT_HUB_SECRETS=file
 # env: AR_TEST_CURL=$REPO/../bin/fake-curl
@@ -35,7 +35,7 @@ sql SELECT count(*) FROM entities WHERE kind = 'person' => 3
 # Their comments, by the people who wrote them there, and the history the host wrote.
 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.type') = 'comment' => 2
 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.remote.id') = 'cm-1' AND json_extract(body, '$.actor.type') = 'person' => 1
-# On the board they carry Linear's mark, and the page is read-only.
+# On the board and ticket page they carry Linear's mark.
 click Tasks
 click All tasks, 3
 text WW-1 Sync the board

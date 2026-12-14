@@ -9,7 +9,7 @@ use super::*;
 
 fn answer(file: &str, status: u16) -> Response {
     let path = format!("{}/tests/fixtures/{file}", env!("CARGO_MANIFEST_DIR"));
-    Response { status, body: std::fs::read_to_string(path).unwrap() }
+    Response { retry_after: None, status, body: std::fs::read_to_string(path).unwrap() }
 }
 
 fn data(file: &str) -> Value {
@@ -31,10 +31,11 @@ fn a_refused_key_is_rejected_and_other_failures_are_not() {
         let refused = parse(&answer("not_authenticated.json", status), "lin_api_x");
         assert!(matches!(&refused, Err(Failure::Rejected(message)) if message.contains("not authenticated")));
     }
-    let down = parse(&Response { status: 503, body: "upstream down".into() }, "lin_api_x");
+    let down = parse(&Response { retry_after: None, status: 503, body: "upstream down".into() }, "lin_api_x");
     assert!(matches!(down, Err(Failure::Failed(_))));
     // A malformed query is a 400 too, but it isn't the key's fault.
     let bad = Response {
+        retry_after: None,
         status: 400,
         body: r#"{"errors":[{"message":"Syntax Error","extensions":{"code":"GRAPHQL_PARSE_FAILED"}}]}"#.into(),
     };
@@ -49,7 +50,11 @@ fn the_rate_limit_is_a_failure_to_try_again_not_a_refused_key() {
 
 #[test]
 fn what_linear_echoes_of_the_key_never_reaches_the_message() {
-    let response = Response { status: 401, body: r#"{"errors":[{"message":"bad key lin_api_SECRET"}]}"#.into() };
+    let response = Response {
+        retry_after: None,
+        status: 401,
+        body: r#"{"errors":[{"message":"bad key lin_api_SECRET"}]}"#.into(),
+    };
     let Err(Failure::Rejected(message)) = parse(&response, "lin_api_SECRET") else { panic!("not rejected") };
     assert!(!message.contains("SECRET"), "{message}");
 }

@@ -11,6 +11,8 @@
 //!
 //! [`TaskAction`]: crate::TaskAction
 
+pub mod linear_edits;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -25,6 +27,8 @@ use crate::keys::next_hosted_task;
 use crate::model::{Actor, Assignee, Party, Priority, RemoteState, Status, Task, TaskId, TaskThreads};
 use crate::people::Person;
 use crate::remote::{Account, Host, Remote, RemoteId};
+
+use linear_edits::{IssueBaseline, IssueField, apply_comment_body, apply_issue_field, pending_comment_entries};
 
 /// A workspace's team and its workflow states.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -414,7 +418,9 @@ fn store_ticket(
         name: state.name.clone(),
         color: state.color.clone(),
     });
-    let moved_there = existing.as_ref().is_none_or(|task| task.remote_state != remote_state);
+    let moved_there = existing.as_ref().is_none_or(|task| {
+        task.remote_state.as_ref().map(|state| &state.id) != remote_state.as_ref().map(|state| &state.id)
+    });
     let status = match (&existing, mapped) {
         // Still in the state it was in: what was set here since (Blocked, In review) stands.
         (Some(task), _) if !moved_there => task.status,
@@ -446,16 +452,40 @@ fn store_ticket(
     let creator = person_actor(people, ticket.creator.as_ref()).unwrap_or(Actor::Host { host });
 
     let mut task = existing.clone().unwrap_or_else(|| new_task(id, creator, ticket));
-    task.title.clone_from(&ticket.title);
-    task.purpose.clone_from(&ticket.description);
-    task.status = status;
+    let mut accepts = |field| {
+        if host == Host::Linear && existing.is_some() { apply_issue_field(tx, id, ticket, field) } else { Ok(true) }
+    };
+    if accepts(IssueField::Title)? {
+        task.title.clone_from(&ticket.title);
+    }
+    if accepts(IssueField::Description)? {
+        task.purpose.clone_from(&ticket.description);
+    }
+    if accepts(IssueField::State)? {
+        let before = task.status;
+        task.status = status;
+        if status != before && (before == Status::Blocked || !status.is_open()) {
+            task.asked.clear();
+            task.answered.clear();
+            task.unblocks_to = None;
+        }
+    }
     task.remote_state = remote_state;
-    task.priority = priority_of(ticket.priority);
-    task.assignee = assignee;
+    if accepts(IssueField::Priority)? {
+        task.priority = priority_of(ticket.priority);
+    }
+    if accepts(IssueField::Assignee)? {
+        task.assignee = assignee;
+    }
+    if accepts(IssueField::Parent)? {
+        task.parent = parent;
+    }
+    if host == Host::Linear {
+        IssueBaseline::store(tx, id, ticket)?;
+    }
     // The people who watch there; the bots that watch here stay.
     task.watchers.retain(|party| !matches!(party, Party::Person { .. }));
     task.watchers.extend(subscribers);
-    task.parent = parent;
     task.blocked_by = blocked_by;
     for key in &ticket.previous_keys {
         if *key != ticket.key && !task.aliases.contains(key) {
@@ -463,7 +493,7 @@ fn store_ticket(
         }
     }
     task.deleted = ticket.archived;
-    task.updated = ticket.updated;
+    task.updated = task.updated.max(ticket.updated);
     let synced = existing.as_ref().and_then(|task| task.remote.as_ref()).and_then(|remote| remote.synced);
     task.remote = Some(Remote {
         host,
@@ -529,7 +559,7 @@ fn new_task(id: TaskId, created_by: Actor, ticket: &PulledTicket) -> Task {
 
 /// What the host changed of `old`, as history entries by the host.
 fn changes(host: Host, old: &Task, new: &Task) -> Vec<Entry> {
-    let at = new.updated;
+    let at = new.remote.as_ref().and_then(|remote| remote.remote_updated).unwrap_or(new.updated);
     let mut entries = Vec::new();
     let mut set = |field: Field, from: Value, to: Value| {
         if from != to {
@@ -558,6 +588,10 @@ fn store_comments(
     ids: &BTreeMap<String, TaskId>,
     pulled: &Pulled,
 ) -> Result<(), Refused> {
+    if pulled.comments.is_empty() {
+        return Ok(());
+    }
+    let pending = if host == Host::Linear { pending_comment_entries(tx)? } else { BTreeMap::new() };
     let mut by_issue: BTreeMap<&str, Vec<&PulledComment>> = BTreeMap::new();
     for comment in &pulled.comments {
         by_issue.entry(comment.issue.as_str()).or_default().push(comment);
@@ -573,17 +607,21 @@ fn store_comments(
             tx.read().filter("json_extract(body, '$.task') = ?2", &[&key]).map_err(invalid)?;
         let mut fresh = Vec::new();
         for comment in comments {
-            let said = |entry: &&HistoryEntry| {
+            let known = kept.iter().find(|entry| {
                 matches!(&entry.entry.change, Change::Comment { remote: Some(remote), .. }
                     if remote.id.as_deref() == Some(comment.id.as_str()))
-            };
-            if let Some(entry) = kept.iter().find(said) {
-                let Change::Comment { text, .. } = &entry.entry.change else { continue };
-                if *text != comment.body {
-                    let mut edited = entry.clone();
-                    if let Change::Comment { text, .. } = &mut edited.entry.change {
+                    || pending.get(&comment.id).is_some_and(|id| *id == entry.id())
+            });
+            if let Some(entry) = known {
+                let accept = host != Host::Linear || apply_comment_body(tx, entry, &comment.body)?;
+                let mut edited = entry.clone();
+                if let Change::Comment { text, remote } = &mut edited.entry.change {
+                    if accept {
                         text.clone_from(&comment.body);
                     }
+                    *remote = Some(RemoteId { id: Some(comment.id.clone()), url: comment.url.clone() });
+                }
+                if edited != *entry {
                     tx.put(&edited);
                 }
                 continue;

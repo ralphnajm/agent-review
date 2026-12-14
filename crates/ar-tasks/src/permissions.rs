@@ -103,39 +103,27 @@ pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
     }
 }
 
-/// A hosted ticket's synced fields are its host's until changes to it are sent there, so ops
-/// that change them are refused; local-only ones (its agent, its model, its repo, its
-/// threads, whether its agent is idle, who hears of it) go on.
-// until AH-243 (ticket 5): remove with the tooltips that say the same (`hosted_read_only` in the UI).
+/// Hosted ticket creation, deletion and starting work come with host and delegate
+/// support. Relation and subscriber edits still need corresponding provider writes.
 fn admit_hosted(tasks: &Tasks, op: &Op) -> Result<(), Refused> {
     let hosted = |id: TaskId| tasks.get_including_deleted(id).filter(|task| task.remote.is_some());
-    let local_only = match op {
-        Op::Attach { .. }
-        | Op::Detach { .. }
-        | Op::SetWatch { .. }
-        | Op::SetIdle { .. }
-        | Op::Assign { assignee: None, .. } => true,
-        Op::Edit { edit, .. } => {
-            edit.title.is_none()
-                && edit.purpose.is_none()
-                && edit.project.is_none()
-                && edit.priority.is_none()
-                && edit.outcome.is_none()
-        }
-        _ => false,
-    };
     let task = match op {
         Op::Create(new) => new.parent.and_then(hosted),
-        other => other.task().and_then(hosted).filter(|_| !local_only),
+        Op::Block { id, .. }
+        | Op::Unblock { id, .. }
+        | Op::SetWatcher { id, party: crate::model::Party::Person { .. }, .. }
+        | Op::Delete { id, .. }
+        | Op::Restore { id, .. }
+        | Op::Start { id, .. }
+        | Op::PickUp { id, .. }
+        | Op::Complete { id, .. } => hosted(*id),
+        other => other.task().and_then(hosted).filter(|task| {
+            task.remote.as_ref().is_some_and(|remote| remote.host != crate::Host::Linear)
+                && !matches!(other, Op::Attach { .. } | Op::Detach { .. } | Op::SetIdle { .. })
+        }),
     };
     match task {
-        Some(task) => Err(Refused::NotAllowed(format!(
-            "{} is a {} ticket: it's read-only here until changes to it are sent to {}. Change it in {}.",
-            task.key(),
-            task.remote.as_ref().map_or("hosted", |remote| remote.host.label()),
-            task.remote.as_ref().map_or("its host", |remote| remote.host.label()),
-            task.remote.as_ref().map_or("its host", |remote| remote.host.label()),
-        ))),
+        Some(task) => Err(Refused::NotAllowed(format!("This change to {} must be made on its host", task.key()))),
         None => Ok(()),
     }
 }
