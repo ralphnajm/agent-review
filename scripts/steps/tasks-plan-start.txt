@@ -46,7 +46,7 @@ sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t3", "status":
 within 20 entity task_plan task=t3 versions.0.state=proposed
 click Tasks
 # AH-2's page shows, as it was left: back to the board.
-text Plan v1 Approved
+text Documents
 click Back to tasks
 text Search tasks
 click AH-3 Fix a third typo

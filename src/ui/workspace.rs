@@ -151,6 +151,8 @@ pub struct WorkspaceView {
     /// Every task, for every repo.
     pub(super) tasks: TaskBook,
     pub(super) ticket_copy: Entity<CopyFeedback>,
+    /// What to change, being written for a plan sent back from its document's page.
+    pub(super) sending_back: Option<super::task_plan::SendingBack>,
     /// The tasks waiting on the operator for a request of their own, as last
     /// told: a task new among them gets a desktop notification.
     pub(super) operator_requests: std::collections::BTreeSet<ar_tasks::TaskId>,
@@ -445,6 +447,7 @@ impl WorkspaceView {
             operator_reviews: super::notifications::operator_reviews(tasks.tasks()),
             tasks,
             ticket_copy: CopyFeedback::new(cx),
+            sending_back: None,
             threads_seq,
             _threads: threads,
             _bots: bots,
@@ -1701,7 +1704,7 @@ impl Render for WorkspaceView {
             _ if reviews => Some(self.render_reviews_header(cx)),
             _ if projects => Some(self.render_projects_header(cx)),
             _ if repos => Some(self.render_repos_header(cx)),
-            _ if documents => Some(self.documents.read(cx).render_header(cx)),
+            _ if documents => Some(self.render_documents_header(cx)),
             _ if history => Some(Self::render_history_header(cx)),
             _ if bots => Some(self.render_bots_header(cx)),
             Some(settings) => Some(settings.read(cx).render_header(cx)),

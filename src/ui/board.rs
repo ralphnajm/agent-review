@@ -120,8 +120,6 @@ pub struct TaskPage {
     pub party_picker: Option<super::mentions::PartyPicker>,
     /// The ticket whose comment box blocks it on whoever it mentions.
     pub blocking: Option<TaskId>,
-    /// The Plan on the task page: the version shown, and what's being written.
-    pub plan: super::task_plan::PlanView,
 }
 
 /// Where a ticket page is: the main area's, or the side view of the chat with this id.

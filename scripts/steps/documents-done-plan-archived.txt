@@ -24,7 +24,7 @@ key Tab
 text Search Tickets
 type export the board
 key Return
-click Open DOC-1
+click DOC-1 AH-1 plan: Export the board
 text Restore
 shot archived
 # It's edited as any document: what's typed is saved as one more version.

@@ -681,7 +681,7 @@ impl WorkspaceView {
         let files = self.render_attachments(&task, cx);
         // Without files, Attach files sits beside Add subtask.
         let attach = files.is_none().then(|| Self::attach_files_button(task.id, cx));
-        let add_plan = self.add_plan_button(host, task.id, cx);
+        let new_plan = self.new_plan_button(task.id, cx);
 
         let text = v_flex()
             .w_full()
@@ -701,9 +701,6 @@ impl WorkspaceView {
                 {
                     cx.stop_propagation();
                     this.cancel_editing(host, window, cx);
-                } else if this.plan_open(host, id) {
-                    cx.stop_propagation();
-                    this.close_plan(host, id, window, cx);
                 } else if this.page_mut(host).subtask.take().is_some() {
                     cx.stop_propagation();
                     this.focus_board(window, cx);
@@ -735,8 +732,8 @@ impl WorkspaceView {
                     .children(review)
                     .child(purpose),
             )
-            .children(self.plan_section(host, &task, cx))
             .children(files)
+            .children(self.documents_section(&task, cx))
             .child(
                 v_flex()
                     .gap_1()
@@ -745,7 +742,7 @@ impl WorkspaceView {
                         this.child(section_heading(format!("Subtasks {done}/{total}"), cx)).children(subtasks)
                     })
                     .children(subtask_box)
-                    .when(self.page(host).subtask.is_none() || attach.is_some() || add_plan.is_some(), |this| {
+                    .when(self.page(host).subtask.is_none() || attach.is_some() || new_plan.is_some(), |this| {
                         this.child(
                             h_flex()
                                 .gap_1()
@@ -763,7 +760,7 @@ impl WorkspaceView {
                                             })),
                                     )
                                 })
-                                .children(add_plan)
+                                .children(new_plan)
                                 .children(attach),
                         )
                     }),

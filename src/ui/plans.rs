@@ -1,7 +1,7 @@
 //! Tickets' Plans and the threads working on them: a worker's plan from
 //! plan mode becomes its ticket's next version, proposed; answering the
 //! request (the plan card, or `thread_plan`) records the decision on that
-//! version; deciding the version on the ticket (its page, or `task_plan`)
+//! version; deciding the version (on its document's page, or `task_plan`)
 //! answers the request it came as. See `ar_tasks::plan`.
 
 use gpui::{Context, Entity};

@@ -1,7 +1,9 @@
-# A ticket's Plan, on its page under the description. A bot's plan for a ticket of the
-# operator's is proposed: the operator hears of it and approves it there. The operator
-# edits it into a new version, approved as written, which supersedes the first; the
-# versions show above it, the earlier one a click away, and the history says what happened.
+# A ticket's plan is a document, listed among the ticket's documents (the page has no Plan
+# section). A bot's plan for a ticket of the operator's is proposed: the operator hears of it
+# and approves it on the document's page, which has Approve and Send back only while the
+# plan's newest version is proposed. The operator edits the document into a new version,
+# approved as written; the earlier versions are in its History. A ticket without a plan has
+# New plan, which makes the document and opens it.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"claude","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
 click Conversations
 text Start a chat
@@ -25,43 +27,49 @@ sh python3 scripts/mcp-call.py "hello hubie" task_plan '{"id": "t1", "decision":
 click Tasks
 text Search tasks
 click AH-1 Export the board
-text Plan v1 Proposed
-text Approve the plan
+notext Plan v1
+text Documents
 text proposed version 1 of the plan
 shot proposed
+# The plan opens like any linked document, with the decision in its header.
+click DOC-1 AH-1 plan: Export the board
+text Approve the plan
 click Approve the plan
 entity task_plan task=t1 versions.0.state=approved versions.0.decided.by.type=operator
-text Plan v1 Approved
 notext Approve the plan
-text approved version 1 of the plan
-# The operator writes a new version from it: approved as written, it supersedes the first.
-click Edit plan
-text Save version
-key ctrl+End Return
-type 4. Note it in the changelog
-key ctrl+Return
-entity task_plan task=t1 versions.0.state=superseded versions.1.state=approved
-sql SELECT json_extract(body, '$.author.type') FROM entities WHERE kind = 'doc_version' AND id = 'DOC-1.0000000002' => operator
-text Plan v2 Approved
-text Open DOC-1
-text wrote version 2 of the plan
-text Plan version 1
-settled
-shot approved
-click Plan version 1
-text Plan v1 Superseded
-shot history
-sh python3 scripts/mcp-call.py "hello hubie" task_get '{"id": "t1"}' "Plan DOC-1: version 2: approved (written by the operator)"
-# Editing the plan's document is writing a version of the plan: a bot's edit of a ticket that
-# isn't its own is proposed, and the approved version stays the plan.
-sh python3 scripts/mcp-call.py "hello hubie" doc_update '{"key": "DOC-1", "text": "1. Rewrite it", "note": "Smaller"}' '"version": 3'
-entity task_plan task=t1 versions.1.state=approved versions.2.state=proposed
-sql SELECT count(*) FROM entities WHERE kind = 'doc_version' AND json_extract(body, '$.document') = 'DOC-1' => 3
-sh python3 scripts/mcp-call.py "hello hubie" task_plan '{"id": "t1"}' "version 3: proposed (written by bot:hubie)"
-# The plan's document opens from its key on the page; what's typed there is saved as one more
-# plan version, by the ticket's rules: the operator's, so approved as written.
-click Open DOC-1
+# Writing in the document is writing a version of the plan: the operator's, approved as written.
 click Document
 type  Edited in Documents
-within 9000 sql SELECT count(*) FROM entities WHERE kind = 'doc_version' AND json_extract(body, '$.document') = 'DOC-1' => 4
-entity task_plan task=t1 versions.2.state=superseded versions.3.state=approved
+within 9000 sql SELECT count(*) FROM entities WHERE kind = 'doc_version' AND json_extract(body, '$.document') = 'DOC-1' => 2
+entity task_plan task=t1 versions.0.state=superseded versions.1.state=approved
+sql SELECT json_extract(body, '$.author.type') FROM entities WHERE kind = 'doc_version' AND id = 'DOC-1.0000000002' => operator
+text Version 1
+shot approved
+click Tasks
+text approved version 1 of the plan
+text wrote version 2 of the plan
+sh python3 scripts/mcp-call.py "hello hubie" task_get '{"id": "t1"}' "Plan DOC-1: version 2: approved (written by the operator)"
+# A bot's edit of a ticket that isn't its own is proposed, and the approved version stays the plan.
+sh python3 scripts/mcp-call.py "hello hubie" doc_update '{"key": "DOC-1", "text": "1. Rewrite it", "note": "Smaller"}' '"version": 3'
+entity task_plan task=t1 versions.1.state=approved versions.2.state=proposed
+sh python3 scripts/mcp-call.py "hello hubie" task_plan '{"id": "t1"}' "version 3: proposed (written by bot:hubie)"
+# Sent back from the document's page, with what to change.
+click DOC-1 AH-1 plan: Export the board
+click Send back the plan
+type Too small
+key Return
+entity task_plan task=t1 versions.2.state=rejected
+sql SELECT json_extract(body, '$.versions[2].decided.note') FROM entities WHERE kind = 'task_plan' AND id = 't1' => Too small
+notext Approve the plan
+shot sent-back
+# A ticket without a plan: New plan makes its document and opens it, with nothing to decide.
+sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Import the board\", \"purpose\": \"The way back.\", \"repo\": \"$REPO\", \"assignee\": \"operator\"}" "Made"
+click Tasks
+click Back to tasks
+text Search tasks
+click AH-2 Import the board
+click New plan
+entity task_plan task=t2 versions.0.state=approved
+sql SELECT json_extract(body, '$.title') FROM entities WHERE kind = 'document' AND id = 'DOC-2' => AH-2 plan: Import the board
+text Search documents
+notext Approve the plan

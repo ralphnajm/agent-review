@@ -867,11 +867,11 @@ author (the operator, a bot or a thread's agent), when it was written, and its s
 proposed, approved (by whom and when), sent back (with the note) or superseded.
 
 - Written by the ticket's assignee or the operator (`task_create`'s `plan`, `task_plan`'s
-  `plan`, or the ticket page's editor), a version is approved as it's written and
+  `plan`, the ticket page's New plan, or editing the plan's document), a version is approved as it's written and
   supersedes the versions before it. Written by anyone else, it's proposed: it supersedes
   only an earlier proposal, the approved version stays in force, and the assignee hears of
   it (`Notice::Plan`: a bot's message, the operator's notification) and decides with
-  `task_plan` (`decision`) or the page's Approve and Send back. Only the assignee or the
+  `task_plan` (`decision`) or Approve and Send back in the plan document's header. Only the assignee or the
   operator may decide (`admit_plan_decision`).
 - Plan mode writes it: the ticket thread's `ExitPlanMode` becomes the next version,
   proposed, linked to its request id (`plan_requested` in `src/ui/plans.rs`, as the request
