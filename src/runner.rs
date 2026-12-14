@@ -932,6 +932,17 @@ impl ThreadRunner {
         }
     }
 
+    /// Ends the session of a thread whose worktree goes: at once when it
+    /// waits, and after its stopped turn when its ticket's done, so the agent
+    /// lets go of the folder (a Claude Code session keeps it locked).
+    fn end_session_for_removal(&mut self, cx: &mut Context<Self>) {
+        if self.stopping && self.session.is_some() {
+            self.end_session(cx);
+        } else {
+            self.end_idle_session();
+        }
+    }
+
     /// Follows what the git connector says of the removal of its worktree:
     /// asked, its session ends; done, the thread goes back to its repo's
     /// folder; failed, the user who asked hears why.
@@ -947,9 +958,9 @@ impl ThreadRunner {
             return;
         }
         match &removal.status {
-            RemovalStatus::Pending => self.end_idle_session(),
+            RemovalStatus::Pending => self.end_session_for_removal(cx),
             RemovalStatus::Done => {
-                self.end_idle_session();
+                self.end_session_for_removal(cx);
                 cx.emit(MoveWorkspace(None));
                 cx.emit(SaveThread);
             }

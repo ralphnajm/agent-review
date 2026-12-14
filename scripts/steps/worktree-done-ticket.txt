@@ -1,0 +1,20 @@
+# A ticket moved to done takes its thread's worktree away: its work was squash-merged, the
+# agent that locked the worktree is gone, so the folder, the lock and the branch all go,
+# and no process or session is left holding it.
+# setup: echo .claude/ >> "$REPO/.git/info/exclude" && git -C "$REPO" worktree add -q "$REPO/.claude/worktrees/fix" -b worktree-fix && echo fixed > "$REPO/.claude/worktrees/fix/fix.txt" && git -C "$REPO/.claude/worktrees/fix" add fix.txt && git -C "$REPO/.claude/worktrees/fix" commit -qm Fix && git -C "$REPO" merge -q --squash worktree-fix && git -C "$REPO" commit -qm Squashed && git -C "$REPO" worktree lock --reason "claude agent x (pid 4194304 start 1)" "$REPO/.claude/worktrees/fix" && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e0000000a-1-0 "Fix the greeting" "$REPO/.claude/worktrees/fix"
+# env: AR_TEST_THREAD=19e0000000a-1-0
+within 10 text Show files: demo · fix
+sh python3 scripts/mcp-call.py "Fix the greeting" task_create '{"title": "Fix the greeting"}'
+sh python3 scripts/mcp-call.py "Fix the greeting" task_attach '{"id": "t1", "executing": true}' in_development
+entity task "title=Fix the greeting" status=in_development
+sh test -d "$REPO/.claude/worktrees/fix"
+sh python3 scripts/mcp-call.py "Fix the greeting" task_update '{"id": "t1", "status": "done"}'
+within 15 sql SELECT json_extract(body, '$.status') FROM entities WHERE kind = 'worktree_removal' => done
+sql SELECT count(*) FROM outbox WHERE kind = 'remove_worktree' AND state = 'done' => 1
+sh test ! -d "$REPO/.claude/worktrees/fix"
+sh test -z "$(git -C "$REPO" branch --list worktree-fix)"
+sh test -z "$(git -C "$REPO" worktree list | grep fix)"
+# Nothing is said on the ticket: nothing was kept.
+sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.actor.type') = 'app' AND json_extract(body, '$.change.type') = 'comment' => 0
+log Removed a worktree
+shot removed

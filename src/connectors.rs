@@ -604,9 +604,15 @@ impl Connector for GitConnector {
         }
         let mut request: git_data::RemoveWorktree = serde_json::from_value(effect.payload.clone())
             .map_err(|err| SyncError::Failed(format!("Unreadable request: {err}")))?;
-        // The thread's ticket may have been settled since the app asked.
-        if request.auto && !request.settled {
-            request.settled = ctx.read(|read| Ok(settled(&ar_tasks::data::load(read)?, &request.thread)))?;
+        // The thread's ticket may have been settled since the app asked; one
+        // that's done wants its work landed, and says where its reviews merged it.
+        if request.auto && !request.thread.is_empty() {
+            let closed = ctx.read(|read| Ok(closed(&ar_tasks::data::load(read)?, &request.thread)))?;
+            request.settled |= closed.is_some();
+            if let Some(closed) = closed.filter(|closed| closed.done) {
+                request.ticket_done = true;
+                request.also_landed_in = closed.merged;
+            }
         }
         // A server its thread ran there, stopped with it, keeps it busy until it has ended.
         let stopping = ctx.read(|read| processes::live_in(read, &request.folder))?;
@@ -620,6 +626,12 @@ impl Connector for GitConnector {
         } else {
             Err(NotRemoved::Failed("A thread works in it again".into()))
         };
+        // The agent that locked it is on its way out: its session was ended when the thread
+        // was done with it, and it's let go once the process has exited.
+        if request.auto && matches!(result, Err(NotRemoved::Held)) {
+            let message = "Waiting for the agent in it to end".to_owned();
+            return Ok(Outcome::RetryAfter { delay: Duration::from_secs(3), message });
+        }
         match &result {
             Ok(_) => tracing::info!(folder, thread = request.thread, auto = request.auto, "Removed a worktree"),
             Err(err) => tracing::info!(folder, thread = request.thread, "Kept a worktree: {err}"),
@@ -635,9 +647,28 @@ impl Connector for GitConnector {
 
 /// Whether thread `thread`'s ticket is done or cancelled: its work is settled.
 fn settled(tasks: &ar_tasks::Tasks, thread: &str) -> bool {
-    tasks.all().any(|task| {
+    closed(tasks, thread).is_some()
+}
+
+/// How the ticket thread `thread` executes was closed.
+struct Closed {
+    /// Done, rather than cancelled.
+    done: bool,
+    /// The commits its merged reviews recorded.
+    merged: Vec<String>,
+}
+
+/// How thread `thread`'s ticket was closed, if it was.
+fn closed(tasks: &ar_tasks::Tasks, thread: &str) -> Option<Closed> {
+    let task = tasks.all().find(|task| {
         !task.status.is_open() && task.threads.executing.as_ref().is_some_and(|executing| executing.id == thread)
-    })
+    })?;
+    let merged = tasks
+        .reviews_of(task.id)
+        .into_iter()
+        .filter_map(|review| review.request.merged.as_ref().map(|merged| merged.commit.clone()))
+        .collect();
+    Some(Closed { done: task.status == ar_tasks::Status::Done, merged })
 }
 
 /// How often the agents' worktrees are swept while the app runs, after the sweep at its start.

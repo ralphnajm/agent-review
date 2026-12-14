@@ -55,6 +55,7 @@ use ar_data::catalog::{AgentOffer, Asked, CatalogAction, RepoOffer};
 use ar_profiles::Profile;
 use ar_profiles::data::{AuthorProfile, OperatorProfile};
 use ar_store::bots::{Bot, BotStore};
+use ar_store::git_data;
 use ar_store::policy::PolicyStore;
 use ar_store::settings::{self, Settings};
 use ar_store::thread_data::{self, StoredThread, ThreadAction, TranscriptAction};
@@ -164,6 +165,8 @@ pub struct WorkspaceView {
     threads_seq: i64,
     _threads: Entity<Live<ThreadsSnapshot>>,
     _bots: Entity<Live<Vec<Bot>>>,
+    /// The worktrees' removals: what keeps a done ticket's is said on it.
+    _worktree_removals: Entity<Live<Vec<git_data::WorktreeRemoval>>>,
     pub(super) automations: Entity<Live<Vec<ar_store::automations::StoredAutomation>>>,
     /// The latest runs of each automation, as `<bot>/<automation>`, for its details.
     pub(super) automation_runs: Entity<Live<HashMap<String, Vec<ar_store::automations::Run>>>>,
@@ -371,16 +374,19 @@ impl WorkspaceView {
                 this.threads_seq = seq;
                 this.workspace.set_all(threads);
                 // A thread done: its worktree can go.
-                this.remove_done_worktrees();
+                this.remove_done_worktrees(cx);
                 cx.notify();
             }
         })
         .detach();
+        let worktree_removals =
+            Live::new(&[<git_data::WorktreeRemoval as ar_data::Entity>::KIND], git_data::removals, cx);
+        cx.observe(&worktree_removals, |this: &mut Self, _, cx| this.remove_done_worktrees(cx)).detach();
         cx.observe(tasks.live(), |this: &mut Self, live, cx| {
             if this.tasks.follow(live.read(cx).get()) {
                 this.tasks_followed(cx);
                 // A ticket done or cancelled settles its thread's work.
-                this.remove_done_worktrees();
+                this.remove_done_worktrees(cx);
             }
         })
         .detach();
@@ -470,6 +476,7 @@ impl WorkspaceView {
             threads_seq,
             _threads: threads,
             _bots: bots,
+            _worktree_removals: worktree_removals,
             automations,
             automation_runs,
             upcoming_popover: None,

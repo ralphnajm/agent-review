@@ -192,3 +192,135 @@ fn a_lock_is_held_while_its_agent_runs() {
         assert!(!lock_held(&format!("claude session x (pid {pid} start 1{started})")));
     }
 }
+
+#[test]
+fn a_pick_amended_with_an_extra_edit_elsewhere_has_landed() {
+    // Landed by cherry-pick with a small fix in the same commit: the patch ids differ.
+    let (_dir, main, tree) = setup();
+    commit(&tree, "b.txt", "b\n", "b");
+    commit(&main, "c.txt", "c\n", "c");
+    let head = git_out(&tree, &["rev-parse", "HEAD"]).unwrap();
+    run(&main, &["cherry-pick", head.trim()]);
+    std::fs::write(main.join("steps.txt"), "fixed\n").unwrap();
+    run(&main, &["add", "."]);
+    run(&main, &["commit", "-q", "--amend", "--no-edit"]);
+    assert!(git_out(&tree, &["cherry", "main", "HEAD"]).unwrap().starts_with('+'));
+    assert_eq!(removal(&tree), Removal::Safe(Landed::Merged("main".into())));
+}
+
+#[test]
+fn a_pick_whose_conflict_was_resolved_by_keeping_both_sides_is_not_recognized() {
+    // A changelog conflict resolved with both entries: neither the patch ids
+    // nor a merge (which conflicts again) match. That stays unlanded, kept
+    // for the user rather than guessed at.
+    let (_dir, main, tree) = setup();
+    commit(&tree, "a.txt", "a\nmine\n", "mine");
+    commit(&main, "a.txt", "a\ntheirs\n", "theirs");
+    let head = git_out(&tree, &["rev-parse", "HEAD"]).unwrap();
+    let _ = Command::new("git").arg("-C").arg(&main).args(["cherry-pick", head.trim()]).output();
+    std::fs::write(main.join("a.txt"), "a\ntheirs\nmine\n").unwrap();
+    run(&main, &["add", "."]);
+    run(&main, &["-c", "core.editor=true", "cherry-pick", "--continue"]);
+    assert_eq!(removal(&tree), Removal::NotLanded);
+}
+
+#[test]
+fn clean_up_takes_the_folder_the_stale_lock_and_the_landed_branch_away() {
+    let (_dir, main, tree) = setup();
+    commit(&tree, "a.txt", "a\nb\n", "b");
+    run(&main, &["merge", "-q", "--squash", "work"]);
+    run(&main, &["commit", "-qm", "Squashed"]);
+    // The agent that locked it has ended.
+    run(&main, &["worktree", "lock", "--reason", "claude session x (pid 4194304 start 1)", tree.to_str().unwrap()]);
+    let cleaned = clean_up(&tree, Some("work"), Rule::Landed, &[]).unwrap();
+    assert_eq!(cleaned.branch.as_deref(), Some("work"));
+    assert!(!tree.exists());
+    assert!(!git_ok(&main, &["rev-parse", "--verify", "--quiet", "refs/heads/work"]));
+    assert!(!git_out(&main, &["worktree", "list"]).unwrap().contains("tree"));
+}
+
+#[test]
+fn clean_up_counts_the_commit_a_review_recorded_as_where_the_work_landed() {
+    let (_dir, main, tree) = setup();
+    commit(&tree, "b.txt", "b\n", "b");
+    // Squashed into a branch that is neither the main branch nor the one checked out.
+    run(&main, &["checkout", "-q", "-b", "target"]);
+    run(&main, &["merge", "-q", "--squash", "work"]);
+    run(&main, &["commit", "-qm", "Squashed"]);
+    let merge = git_out(&main, &["rev-parse", "HEAD"]).unwrap().trim().to_owned();
+    run(&main, &["checkout", "-q", "main"]);
+    run(&main, &["branch", "-q", "-D", "target"]);
+    assert_eq!(clean_up(&tree, Some("work"), Rule::Landed, &[]), Err(NotRemoved::Kept(Kept::NotLanded(1))));
+    assert!(tree.exists());
+    let cleaned = clean_up(&tree, Some("work"), Rule::Landed, &[merge]).unwrap();
+    assert_eq!(cleaned.branch.as_deref(), Some("work"));
+    assert!(!tree.exists());
+}
+
+#[test]
+fn a_merged_reviews_recorded_commit_in_a_base_is_trusted_without_the_content_check() {
+    let (_dir, main, tree) = setup();
+    commit(&tree, "a.txt", "a\nmine\n", "mine");
+    commit(&main, "a.txt", "a\ntheirs\n", "theirs");
+    let head = git_out(&tree, &["rev-parse", "HEAD"]).unwrap();
+    let _ = Command::new("git").arg("-C").arg(&main).args(["cherry-pick", head.trim()]).output();
+    // The conflict kept both entries, as a changelog's do.
+    std::fs::write(main.join("a.txt"), "a\ntheirs\nmine\n").unwrap();
+    run(&main, &["add", "."]);
+    run(&main, &["-c", "core.editor=true", "cherry-pick", "--continue"]);
+    let merge = git_out(&main, &["rev-parse", "HEAD"]).unwrap().trim().to_owned();
+    // Without the recorded commit, nothing recognizes it.
+    assert_eq!(clean_up(&tree, Some("work"), Rule::Landed, &[]), Err(NotRemoved::Kept(Kept::NotLanded(1))));
+    // Local changes still keep it.
+    std::fs::write(tree.join("scratch.txt"), "x\n").unwrap();
+    assert_eq!(
+        clean_up(&tree, Some("work"), Rule::Landed, std::slice::from_ref(&merge)),
+        Err(NotRemoved::Kept(Kept::Uncommitted(1)))
+    );
+    std::fs::remove_file(tree.join("scratch.txt")).unwrap();
+    // A commit that isn't in a base proves nothing.
+    run(&main, &["checkout", "-q", "-b", "elsewhere", "HEAD~1"]);
+    commit(&main, "z.txt", "z\n", "z");
+    let stray = git_out(&main, &["rev-parse", "HEAD"]).unwrap().trim().to_owned();
+    run(&main, &["checkout", "-q", "main"]);
+    run(&main, &["branch", "-q", "-D", "elsewhere"]);
+    assert!(clean_up(&tree, Some("work"), Rule::Landed, &[stray]).is_err());
+    let cleaned = clean_up(&tree, Some("work"), Rule::Landed, &[merge]).unwrap();
+    assert_eq!(cleaned.branch.as_deref(), Some("work"));
+    assert!(!tree.exists());
+    assert!(!git_ok(&main, &["rev-parse", "--verify", "--quiet", "refs/heads/work"]));
+}
+
+#[test]
+fn clean_up_keeps_unlanded_commits_untracked_files_and_a_running_agents_lock() {
+    let (_dir, main, tree) = setup();
+    commit(&tree, "b.txt", "b\n", "b");
+    assert_eq!(clean_up(&tree, Some("work"), Rule::Landed, &[]), Err(NotRemoved::Kept(Kept::NotLanded(1))));
+    run(&main, &["merge", "-q", "work"]);
+    std::fs::write(tree.join("scratch.txt"), "x\n").unwrap();
+    assert_eq!(clean_up(&tree, Some("work"), Rule::Landed, &[]), Err(NotRemoved::Kept(Kept::Uncommitted(1))));
+    std::fs::remove_file(tree.join("scratch.txt")).unwrap();
+    let reason = format!("claude session x (pid {})", std::process::id());
+    run(&main, &["worktree", "lock", "--reason", &reason, tree.to_str().unwrap()]);
+    assert_eq!(clean_up(&tree, Some("work"), Rule::Landed, &[]), Err(NotRemoved::Held));
+    assert!(tree.exists());
+}
+
+#[test]
+fn clean_up_of_settled_work_keeps_its_branch() {
+    let (_dir, main, tree) = setup();
+    commit(&tree, "b.txt", "b\n", "b");
+    let cleaned = clean_up(&tree, Some("work"), Rule::Settled, &[]).unwrap();
+    assert_eq!(cleaned.branch, None);
+    assert!(!tree.exists());
+    assert!(git_ok(&main, &["rev-parse", "--verify", "--quiet", "refs/heads/work"]));
+}
+
+#[test]
+fn a_deleted_branch_is_made_again_from_the_base_when_its_worktree_is() {
+    let (_dir, main, tree) = setup();
+    clean_up(&tree, Some("work"), Rule::Landed, &[]).unwrap();
+    restore(&main, &tree, "work").unwrap();
+    assert!(tree.join("a.txt").exists());
+    assert_eq!(git_out(&tree, &["branch", "--show-current"]).as_deref().map(str::trim), Some("work"));
+}

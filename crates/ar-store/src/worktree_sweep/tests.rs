@@ -156,10 +156,14 @@ fn an_idle_thread_whose_ticket_is_settled_is_done_with_its_worktree() {
     assert_eq!(open[0].verdict, Verdict::Keep(Reason::Working));
     let settled = plan(&main, |path: &Path| owners_among(&threads, |_| true, path), later());
     assert_eq!(settled[0].verdict, Verdict::Remove { thread: Some("t".into()), rule: Rule::Settled });
-    // Not a failed or paused one, whose work may not be done.
-    for state in ["failed", "paused", "running"] {
+    // Nor does a failed, interrupted or paused one stand in its way: nothing goes on there.
+    for state in ["failed", "interrupted", "paused"] {
         let other = vec![thread("t", state, &folder)];
         let planned = plan(&main, |path: &Path| owners_among(&other, |_| true, path), later());
-        assert_eq!(planned[0].verdict, Verdict::Keep(Reason::Working), "{state}");
+        assert_eq!(planned[0].verdict, Verdict::Remove { thread: Some("t".into()), rule: Rule::Settled }, "{state}");
     }
+    // Only a running one, which is stopped first.
+    let running = vec![thread("t", "running", &folder)];
+    let planned = plan(&main, |path: &Path| owners_among(&running, |_| true, path), later());
+    assert_eq!(planned[0].verdict, Verdict::Keep(Reason::Working));
 }

@@ -1,6 +1,8 @@
 //! Removing a linked worktree once its work has landed: only when nothing
 //! in it would be lost, its changes all committed and its commits in the
-//! base (merged, cherry-picked or squashed) or pushed. Its branch stays.
+//! base (merged, cherry-picked or squashed) or pushed. [`clean_up`] is the
+//! one way to take a finished worktree away with its branch; [`remove`]
+//! leaves the branch.
 //!
 //! Also what a sweep of the agents' worktrees needs: listing them, whether
 //! an agent still holds one, when one was last used and its disk use.
@@ -92,6 +94,8 @@ pub enum NotRemoved {
     Kept(Kept),
     /// Git refused, or it isn't a worktree.
     Failed(String),
+    /// The agent that locked it still runs: not for now.
+    Held,
 }
 
 impl std::fmt::Display for NotRemoved {
@@ -99,12 +103,19 @@ impl std::fmt::Display for NotRemoved {
         match self {
             Self::Kept(kept) => write!(f, "The worktree has {}", kept.describe()),
             Self::Failed(message) => f.write_str(message),
+            Self::Held => f.write_str("An agent still runs in the worktree"),
         }
     }
 }
 
 /// Whether the worktree at `folder` can be removed without losing anything.
 pub fn removal(folder: &Path) -> Removal {
+    removal_in(folder, &[])
+}
+
+/// [`removal`], with `also` (commits, such as the one a review's work became)
+/// counting as bases too.
+fn removal_in(folder: &Path, also: &[String]) -> Removal {
     let Some(main) = main_checkout(folder) else { return Removal::NotWorktree };
     let same = |a: &Path, b: &Path| a.canonicalize().ok() == b.canonicalize().ok();
     if same(&main, folder) {
@@ -115,7 +126,19 @@ pub fn removal(folder: &Path) -> Removal {
         Ok(false) => {}
         _ => return Removal::Uncommitted,
     }
-    if let Some(base) = bases(folder, &main).into_iter().find(|base| landed_in(folder, base)) {
+    let mut bases = bases(folder, &main);
+    // A merged review's recorded commit, once it's in a base, is trusted as a merged pull
+    // request is: the pick may have been amended or its conflicts resolved, which no content
+    // check would recognize.
+    let trusted = also
+        .iter()
+        .filter(|commit| is_commit(folder, commit))
+        .find_map(|commit| bases.iter().find(|base| git_ok(folder, &["merge-base", "--is-ancestor", commit, base])));
+    if let Some(base) = trusted {
+        return Removal::Safe(Landed::Merged(base.strip_prefix("origin/").unwrap_or(base).to_owned()));
+    }
+    bases.extend(also.iter().filter(|commit| is_commit(folder, commit)).cloned());
+    if let Some(base) = bases.into_iter().find(|base| landed_in(folder, base)) {
         return Removal::Safe(Landed::Merged(base.strip_prefix("origin/").unwrap_or(&base).to_owned()));
     }
     let pushed =
@@ -125,7 +148,11 @@ pub fn removal(folder: &Path) -> Removal {
 
 /// Whether the worktree at `folder` can go under `rule`, and if not, why.
 pub fn check(folder: &Path, rule: Rule) -> Check {
-    match removal(folder) {
+    check_in(folder, rule, &removal(folder))
+}
+
+fn check_in(folder: &Path, rule: Rule, removal: &Removal) -> Check {
+    match removal {
         Removal::NotWorktree => Check::NotWorktree,
         Removal::Safe(_) => Check::Removable,
         Removal::Uncommitted => Check::Kept(Kept::Uncommitted(uncommitted(folder))),
@@ -135,6 +162,10 @@ pub fn check(folder: &Path, rule: Rule) -> Check {
             Rule::Landed => Check::Kept(Kept::NotLanded(unlanded(folder))),
         },
     }
+}
+
+fn is_commit(folder: &Path, name: &str) -> bool {
+    git_ok(folder, &["rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")])
 }
 
 /// The branches a worktree's work lands in: the repository's main branch,
@@ -242,6 +273,71 @@ pub fn remove(folder: &Path, rule: Rule) -> Result<PathBuf, NotRemoved> {
     }
 }
 
+/// What [`clean_up`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CleanedUp {
+    /// The repository's main checkout.
+    pub main: PathBuf,
+    /// The branch it deleted, when its work had landed in a base.
+    pub branch: Option<String>,
+}
+
+/// Takes a finished worktree away: the folder, its lock and, once its work
+/// is in a base, its branch `branch` (the folder's own when `None`). The one
+/// place that does it, for tickets and planners alike.
+///
+/// Only when it's safe: nothing uncommitted or untracked, and its commits
+/// landed under `rule` (in a base as merged, cherry-picked or squashed, or
+/// `also_landed_in`: commits a merged review recorded, trusted without a
+/// content check once they're in a base, as a merged pull request is). The
+/// branch goes only for work that landed in a base, never one merely kept or
+/// pushed. A lock whose agent still runs holds it ([`NotRemoved::Held`]); any
+/// other is lifted first.
+pub fn clean_up(
+    folder: &Path,
+    branch: Option<&str>,
+    rule: Rule,
+    also_landed_in: &[String],
+) -> Result<CleanedUp, NotRemoved> {
+    let state = removal_in(folder, also_landed_in);
+    match check_in(folder, rule, &state) {
+        Check::Removable => {}
+        Check::Kept(kept) => return Err(NotRemoved::Kept(kept)),
+        Check::NotWorktree => return Err(NotRemoved::Failed(format!("{} isn't a git worktree", folder.display()))),
+    }
+    let main = main_checkout(folder).ok_or_else(|| NotRemoved::Failed("It isn't in a git repository".into()))?;
+    if agent_holds(&main, folder) {
+        return Err(NotRemoved::Held);
+    }
+    // Its branch is read before the folder goes.
+    let branch = branch
+        .map(str::to_owned)
+        .or_else(|| git_out(folder, &["branch", "--show-current"]))
+        .map(|name| name.trim().to_owned());
+    remove_checkout(folder, false).map_err(|err| NotRemoved::Failed(format!("{err:#}")))?;
+    let _ = git(&main, &["worktree", "prune"], None);
+    let landed = matches!(state, Removal::Safe(Landed::Merged(_)));
+    let branch = branch.filter(|name| landed && !name.is_empty() && delete_branch(&main, name));
+    Ok(CleanedUp { main, branch })
+}
+
+/// Whether the agent that locked the worktree at `folder` still runs.
+fn agent_holds(main: &Path, folder: &Path) -> bool {
+    let same = |a: &Path, b: &Path| a == b || a.canonicalize().is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b));
+    all_worktrees(main)
+        .iter()
+        .find(|listed| same(&listed.folder, folder))
+        .and_then(|listed| listed.lock.as_deref())
+        // A lock that names no process, such as the app's own, isn't an agent's.
+        .is_some_and(|reason| reason.contains("pid ") && lock_held(reason))
+}
+
+/// Deletes a branch whose work is in a base: a squash isn't an ancestor, so
+/// it needs `-D`. Git itself refuses one that's checked out elsewhere.
+fn delete_branch(main: &Path, branch: &str) -> bool {
+    git_ok(main, &["branch", "-D", "--", branch])
+}
+
 /// Removes the worktree at `folder` whatever it has, as the user confirmed:
 /// what isn't committed is lost; its branch, and the commits on it, stay.
 pub fn force_remove(folder: &Path) -> Result<PathBuf> {
@@ -270,14 +366,24 @@ fn remove_checkout(folder: &Path, force: bool) -> Result<PathBuf> {
 
 /// Makes the worktree at `folder` again, on `branch`, for a thread whose
 /// worktree was removed and that runs again.
+///
+/// A branch [`clean_up`] deleted with its landed work is made again from the
+/// repository's base, so the work goes on from where the base is.
 pub fn restore(main: &Path, folder: &Path, branch: &str) -> Result<()> {
-    if !git_ok(main, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]) {
+    let exists = git_ok(main, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]);
+    let base = if exists { None } else { bases(main, main).into_iter().next() };
+    if !exists && base.is_none() {
         bail!("Its branch {branch} is gone");
     }
     // A worktree removed by hand leaves its record behind until pruned.
     let _ = git(main, &["worktree", "prune"], None);
     let mut command = command(main, &["worktree", "add"]);
-    let output = command.arg(folder).arg(branch).stdin(Stdio::null()).output().context("Could not run git")?;
+    if let Some(base) = &base {
+        command.arg("-b").arg(branch).arg(folder).arg(base);
+    } else {
+        command.arg(folder).arg(branch);
+    }
+    let output = command.stdin(Stdio::null()).output().context("Could not run git")?;
     if !output.status.success() {
         bail!("git worktree add failed: {}", String::from_utf8_lossy(&output.stderr).trim());
     }

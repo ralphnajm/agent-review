@@ -1,0 +1,14 @@
+# A ticket moved to done whose thread's commits haven't landed keeps its worktree and its
+# branch, and says why on the ticket, once.
+# setup: echo .claude/ >> "$REPO/.git/info/exclude" && git -C "$REPO" worktree add -q "$REPO/.claude/worktrees/fix" -b worktree-fix && echo fixed > "$REPO/.claude/worktrees/fix/fix.txt" && git -C "$REPO/.claude/worktrees/fix" add fix.txt && git -C "$REPO/.claude/worktrees/fix" commit -qm Fix && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e0000000a-1-0 "Fix the greeting" "$REPO/.claude/worktrees/fix"
+# env: AR_TEST_THREAD=19e0000000a-1-0
+within 10 text Show files: demo · fix
+sh python3 scripts/mcp-call.py "Fix the greeting" task_create '{"title": "Fix the greeting"}'
+sh python3 scripts/mcp-call.py "Fix the greeting" task_attach '{"id": "t1", "executing": true}' in_development
+sh python3 scripts/mcp-call.py "Fix the greeting" task_update '{"id": "t1", "status": "done"}'
+within 15 sql SELECT json_extract(body, '$.status') FROM entities WHERE kind = 'worktree_removal' => kept
+sql SELECT json_extract(body, '$.kept.not_landed') FROM entities WHERE kind = 'worktree_removal' => 1
+sh test -f "$REPO/.claude/worktrees/fix/fix.txt"
+sh test -n "$(git -C "$REPO" branch --list worktree-fix)"
+within 15 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.actor.type') = 'app' AND json_extract(body, '$.change.type') = 'comment' AND json_extract(body, '$.change.text') LIKE 'Worktree kept: 1 commit not merged in %' => 1
+shot kept

@@ -61,8 +61,9 @@ pub struct WorktreeRemoval {
     pub status: RemovalStatus,
     /// When it was asked (Unix seconds).
     pub at: i64,
-    /// The worktree's branch, which stays: the worktree is made again from it
-    /// when the thread's agent runs again.
+    /// The worktree's branch, which stays unless its ticket is done and its work
+    /// landed: the worktree is made again from it (or from the base, once it's
+    /// gone) when the thread's agent runs again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     /// Asked by the app, as the thread was done or in a sweep, rather than
@@ -110,6 +111,15 @@ pub struct RemoveWorktree {
     /// thread works in it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto: bool,
+    /// Its ticket is done: its work must have landed (not just be kept on its
+    /// branch), and the branch goes with the worktree once it has.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ticket_done: bool,
+    /// Commits its ticket's merged reviews recorded as where its work became
+    /// part of the base: one in a base counts as landed without comparing
+    /// content (a pick with a resolved conflict differs from the branch).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_landed_in: Vec<String>,
 }
 
 impl RemoveWorktree {
@@ -122,12 +132,14 @@ impl RemoveWorktree {
             settled: false,
             force: false,
             auto: false,
+            ticket_done: false,
+            also_landed_in: Vec::new(),
         }
     }
 
     /// What its commits must be for it to go.
     pub fn rule(&self) -> Rule {
-        if self.deleted_chat || self.settled { Rule::Settled } else { Rule::Landed }
+        if self.deleted_chat || self.settled && !self.ticket_done { Rule::Settled } else { Rule::Landed }
     }
 }
 
@@ -175,10 +187,11 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
 }
 
 /// Whether a thread in `state` is done with its worktree: marked done, or
-/// idle once its ticket is done or cancelled (`settled`).
+/// not running once its ticket is done or cancelled (`settled`), whether it
+/// waits, failed, was interrupted or is paused for a usage limit.
 pub fn done_with(state: crate::threads::ThreadState, settled: bool) -> bool {
     use crate::threads::ThreadState;
-    state == ThreadState::Done || settled && state == ThreadState::Idle
+    state == ThreadState::Done || settled && state != ThreadState::Running
 }
 
 /// Whether the app's removal `request` is still wanted as the connector
@@ -327,6 +340,7 @@ impl Action for GitAction {
                     }
                     Err(NotRemoved::Kept(kept)) => RemovalStatus::Kept { kept: *kept },
                     Err(NotRemoved::Failed(message)) => RemovalStatus::Failed { message: message.clone() },
+                    Err(held @ NotRemoved::Held) => RemovalStatus::Failed { message: held.to_string() },
                 };
                 let requested =
                     tx.read().get::<WorktreeRemoval>(thread).map_err(|err| Refused::Invalid(err.to_string()))?;
@@ -394,6 +408,10 @@ pub fn remove_worktree(request: &RemoveWorktree, now: i64) -> Result<Option<GitS
     }
     let removed = if request.force {
         ar_repo::worktree::force_remove(&request.folder).map_err(|err| NotRemoved::Failed(format!("{err:#}")))
+    } else if request.ticket_done {
+        // The branch goes too, once its work is in a base.
+        let rule = request.rule();
+        ar_repo::worktree::clean_up(&request.folder, None, rule, &request.also_landed_in).map(|cleaned| cleaned.main)
     } else {
         ar_repo::worktree::remove(&request.folder, request.rule())
     };
@@ -442,6 +460,17 @@ mod tests {
         // The same again, read later: no change for the views.
         assert_eq!(hub.apply(&connector, &read(9)).unwrap().changes.changes.len(), 0);
         assert_eq!(hub.read(|read| state(read, &folder)).unwrap().unwrap().at, 5);
+    }
+
+    fn git_ok(dir: &Path, args: &[&str]) -> bool {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
     }
 
     fn git(dir: &Path, args: &[&str]) {
@@ -604,6 +633,82 @@ mod tests {
         // Its ticket done or cancelled, the work is settled: its branch keeps it.
         assert_eq!(remove_as_done(&hub, "t", &worktree, true), RemovalStatus::Done);
         assert!(!worktree.exists());
+    }
+
+    /// What the git connector does with the app's removal of `thread`'s worktree once
+    /// its ticket is done: the work must have landed, and the branch goes with it.
+    fn remove_for_done_ticket(hub: &Hub, thread: &str, folder: &Path, landed_in: &[String]) -> RemovalStatus {
+        let how = How::Done { settled: true };
+        let action = GitAction::RemoveWorktree { thread: thread.into(), folder: folder.into(), branch: None, how };
+        let applied = hub.apply(&Actor::App, &action).unwrap();
+        let mut effect: RemoveWorktree = serde_json::from_value(applied.effects[0].payload.clone()).unwrap();
+        effect.ticket_done = true;
+        effect.also_landed_in = landed_in.to_vec();
+        assert_eq!(effect.rule(), Rule::Landed);
+        let result = remove_worktree(&effect, 2).map(|main| main.map(Box::new));
+        let connector = Actor::Connector { name: CONNECTOR.into() };
+        hub.apply(&connector, &GitAction::Removed { thread: thread.into(), folder: folder.into(), result }).unwrap();
+        hub.read(|read| removal(read, thread)).unwrap().unwrap().status
+    }
+
+    #[test]
+    fn a_done_tickets_landed_work_goes_with_its_locked_worktree_and_its_branch() {
+        let (_dir, main, worktree) = repo();
+        commit(&worktree, "b.txt");
+        git(&main, &["merge", "-q", "--squash", "wt"]);
+        git(&main, &["commit", "-qm", "Squashed"]);
+        // Its agent has ended, leaving its lock.
+        git(
+            &main,
+            &["worktree", "lock", "--reason", "claude agent x (pid 4194304 start 1)", worktree.to_str().unwrap()],
+        );
+        let hub = Hub::in_memory().unwrap();
+        done_thread(&hub, "t", &worktree);
+        assert_eq!(remove_for_done_ticket(&hub, "t", &worktree, &[]), RemovalStatus::Done);
+        assert!(!worktree.exists());
+        assert!(!git_ok(&main, &["rev-parse", "--verify", "-q", "refs/heads/wt"]));
+        let listed =
+            std::process::Command::new("git").arg("-C").arg(&main).args(["worktree", "list"]).output().unwrap();
+        assert!(!String::from_utf8_lossy(&listed.stdout).contains("wt"));
+    }
+
+    #[test]
+    fn a_done_tickets_unlanded_work_and_local_changes_keep_its_worktree() {
+        let (_dir, main, worktree) = repo();
+        commit(&worktree, "b.txt");
+        let hub = Hub::in_memory().unwrap();
+        done_thread(&hub, "t", &worktree);
+        assert_eq!(remove_for_done_ticket(&hub, "t", &worktree, &[]), RemovalStatus::Kept { kept: Kept::NotLanded(1) });
+        assert!(worktree.exists());
+        assert!(git_ok(&main, &["rev-parse", "--verify", "-q", "refs/heads/wt"]));
+        git(&main, &["merge", "-q", "wt"]);
+        std::fs::write(worktree.join("scratch.txt"), "x").unwrap();
+        assert_eq!(
+            remove_for_done_ticket(&hub, "t", &worktree, &[]),
+            RemovalStatus::Kept { kept: Kept::Uncommitted(1) }
+        );
+        assert!(worktree.join("scratch.txt").exists());
+    }
+
+    #[test]
+    fn a_done_thread_is_one_that_isnt_running_once_its_ticket_is_settled() {
+        use crate::threads::ThreadState::{Done, Failed, Idle, Interrupted, Paused, Running};
+        for state in [Idle, Failed, Interrupted, Paused, Done] {
+            assert!(done_with(state, true), "{state:?}");
+        }
+        assert!(!done_with(Running, true));
+        assert!(done_with(Done, false));
+        for state in [Idle, Failed, Interrupted, Paused, Running] {
+            assert!(!done_with(state, false), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_request_queued_before_a_ticket_was_done_still_reads() {
+        let old = serde_json::json!({"thread": "t", "folder": "/f", "settled": true, "auto": true});
+        let request: RemoveWorktree = serde_json::from_value(old).unwrap();
+        assert!(!request.ticket_done && request.also_landed_in.is_empty());
+        assert_eq!(request.rule(), Rule::Settled);
     }
 
     #[test]
