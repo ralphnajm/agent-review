@@ -149,6 +149,7 @@ same on Linux, macOS and Windows.
 
 - A bot hears when a ticket is assigned to it, whether it was created for it or reassigned to it (by a bot, you, or a Linear sync): it gets a notice naming who assigned it, the ticket, its status and its priority, unless the bot did it itself. A bot given by name (`bot:Genie`) or by id reaches the same bot.
 - A ticket a bot made for itself by its name (`bot:Genie`) is now the bot's: its worker's plan, questions and permission requests go to the bot, not to you, and the bot's own plan on it is approved as written. Agents may name a bot by its id or its name (a name two bots share is refused, with their ids); a name no bot has is refused. Tickets already assigned by name are fixed when the app starts.
+- A chat made into a bot runs on the agent you picked in the form, which gets the conversation handed over, and works from the bot's own folder like any bot, with its instructions.md there. The bot's conversation no longer depends on the chat's repo staying in your list. A chat in the middle of a turn waits: stop it or let it end first.
 - Restoring a done ticket's plan keeps it active when Agent Hub restarts.
 - Upcoming lists the actual run times for cron steps with uneven gaps, such as **At :00 and :35 every hour**.
 - Bots can report a review's squash merge from a conversation outside its repository.

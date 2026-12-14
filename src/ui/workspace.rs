@@ -222,7 +222,7 @@ pub struct WorkspaceView {
     /// Where the agents' tool server reaches the app, while it listens.
     app_socket: Option<(PathBuf, ipc::Listener)>,
     /// What each thread and chat is listened to with, by thread id.
-    subscriptions: HashMap<String, Vec<Subscription>>,
+    pub(super) subscriptions: HashMap<String, Vec<Subscription>>,
     /// A repo's settings, shown instead of its thread while open.
     pub(super) repo_settings: Option<Entity<RepoSettingsView>>,
     /// The app's settings, shown in the main area while open.
@@ -1275,7 +1275,7 @@ impl WorkspaceView {
 
     /// Saves the thread's record through a thread action (made the first
     /// time), and appends what changed in its conversation to its log.
-    fn save_thread(&mut self, runner: &Entity<ThreadRunner>, cx: &mut Context<Self>) {
+    pub(super) fn save_thread(&mut self, runner: &Entity<ThreadRunner>, cx: &mut Context<Self>) {
         let Some(meta) = runner.read(cx).meta(cx) else { return };
         let repo = runner.read(cx).cwd().to_path_buf();
         let changed = runner.update(cx, |runner, _| {

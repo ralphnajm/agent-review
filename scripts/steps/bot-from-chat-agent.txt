@@ -1,0 +1,21 @@
+# A Claude chat made a bot that runs on Codex: the thread goes on with Codex, in the bot's
+# own home and not the chat's repo, with the conversation handed over as when another agent
+# is picked in the message box, and the bot's instructions.md is in that home.
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
+key Escape
+within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
+click 835 444
+type plan the docs
+key Return
+item OK: plan the docs
+entity thread "title=plan the docs" agent=claude state=idle
+rclick plan the docs
+click Make a bot…
+text Starting instructions (optional)
+type Docs keeper
+click 698 373
+click Make bot
+entity bot name="Docs keeper" agent=codex
+within 20 entity thread "title=plan the docs" agent=codex state=idle
+sh test -s "$XDG/data/agent-hub/bots/docs-keeper/instructions.md" || test -f "$XDG/data/agent-hub/bots/docs-keeper/instructions.md"
+shot bot-from-chat-agent
