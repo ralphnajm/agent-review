@@ -202,6 +202,9 @@ pub struct Claude {
     /// The file the session's MCP servers were written to, if they were
     /// ([`mcp::config`]); they're passed as an argument otherwise.
     mcp_config: Option<PathBuf>,
+    /// Claude Code's own state file to read whether Claude in Chrome is on, in
+    /// place of the user's `.claude.json` (for tests).
+    state_file: Option<PathBuf>,
     /// The mode a session that started by planning works in once its plan
     /// is approved; none once it does.
     after_plan: Option<PermissionMode>,
@@ -227,6 +230,19 @@ fn ticket_agents() -> Value {
             "model": "haiku",
         }
     })
+}
+
+/// Claude Code's state file: `.claude.json` in `CLAUDE_CONFIG_DIR`, else in the home folder.
+fn state_file() -> Option<PathBuf> {
+    let dir = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from);
+    dir.or_else(|| std::env::var_os("HOME").map(PathBuf::from)).map(|dir| dir.join(".claude.json"))
+}
+
+/// Whether Claude Code's state file turns Claude in Chrome on by default. Read only.
+fn chrome_default_enabled(file: Option<&Path>) -> bool {
+    file.and_then(|file| std::fs::read_to_string(file).ok())
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .is_some_and(|state| state["claudeInChromeDefaultEnabled"].as_bool() == Some(true))
 }
 
 /// Claude Code's name for `mode`.
@@ -313,6 +329,11 @@ impl Protocol for Claude {
         // claude.ai account's connectors. The app's list is the only source.
         if options.without_own_mcp {
             args.push(OsString::from("--strict-mcp-config"));
+            // Claude in Chrome is Claude Code's own integration, not an MCP server, and
+            // `--strict-mcp-config` drops it: ask for it back when Claude Code's setting is on.
+            if chrome_default_enabled(self.state_file.clone().or_else(state_file).as_deref()) {
+                args.push(OsString::from("--chrome"));
+            }
         }
         // The extra folders, such as the thread's scratch pad, are the agent's own to read and write.
         let mut allowed = options.allowed_tools.clone();
@@ -1534,6 +1555,27 @@ mod tests {
         // A session that isn't the app's (a probe, say) loads what Claude Code would.
         let args = Claude::default().args(&StartOptions::default());
         assert!(!args.iter().any(|arg| arg == "--strict-mcp-config" || arg == "--mcp-config"));
+    }
+
+    #[test]
+    fn a_session_keeps_claude_in_chrome_when_claude_codes_setting_is_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".claude.json");
+        let options = StartOptions { without_own_mcp: true, ..StartOptions::default() };
+        let has_chrome = |claude: &Claude| claude.args(&options).iter().any(|arg| arg == "--chrome");
+        let claude = Claude { state_file: Some(file.clone()), ..Claude::default() };
+        // No file, or the setting off or absent: nothing is passed.
+        assert!(!has_chrome(&claude));
+        std::fs::write(&file, r#"{"claudeInChromeDefaultEnabled": false}"#).unwrap();
+        assert!(!has_chrome(&claude));
+        std::fs::write(&file, "{}").unwrap();
+        assert!(!has_chrome(&claude));
+        // On: passed with `--strict-mcp-config`, and the file is left as it was.
+        std::fs::write(&file, r#"{"claudeInChromeDefaultEnabled": true}"#).unwrap();
+        assert!(has_chrome(&claude));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{"claudeInChromeDefaultEnabled": true}"#);
+        // A session that doesn't restrict MCP (a probe) doesn't get it.
+        assert!(!claude.args(&StartOptions::default()).iter().any(|arg| arg == "--chrome"));
     }
 
     #[test]

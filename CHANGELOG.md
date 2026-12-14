@@ -139,6 +139,7 @@ same on Linux, macOS and Windows.
 
 ### Fixed
 - A remote MCP server that failed (an expired sign-in answers 401) offers Sign in in Settings → MCP servers, as one that needs a sign-in does.
+- Claude's sessions keep Claude in Chrome: when Claude Code's own setting turns it on (`claudeInChromeDefaultEnabled` in `~/.claude.json`, or in `CLAUDE_CONFIG_DIR`'s), the browser tools are there in Agent Hub's sessions too. They were lost before.
 - Questions an agent asked before Agent Hub quit are still questions after it starts again: they wait for you with the answers you had picked, and the agent gets your answers instead of asking again. Before, they became a dead "Not answered" card and the agent asked a duplicate that, once skipped to reach the message box, it took as declined. Escape puts such questions away to write a message first; Skip declines them.
 - What you type in a document is saved when you quit the app or close its window, even when the typing hadn't paused yet.
 - A resolved review thread whose lines aren't in the diff anymore no longer shows under its file; it stays in the Overview.
