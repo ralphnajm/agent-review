@@ -17,7 +17,6 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::notification::Notification;
-use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use crate::clock::now;
@@ -270,10 +269,6 @@ impl DocPane {
     }
 
     /// Whether edits are waiting to be saved.
-    fn unsaved(&self) -> bool {
-        self.dirty_since.is_some()
-    }
-
     /// Saves the edits made, as one new version. Done when the typing pauses, on leaving the
     /// document, and as the app quits.
     pub fn flush(&mut self, cx: &mut Context<Self>) {
@@ -345,23 +340,6 @@ impl DocPane {
         if self.title.take().is_some() {
             self.editor.update(cx, |editor, cx| editor.focus(window, cx));
             cx.notify();
-        }
-    }
-
-    fn archive(&mut self, cx: &mut Context<Self>) {
-        self.flush(cx);
-        if let Some(key) = self.key
-            && apply(&self.hub, Op::Archive { key }, cx).is_some()
-        {
-            done(format!("Archived {key}. Restore it to edit."), cx);
-        }
-    }
-
-    fn restore(&mut self, cx: &mut Context<Self>) {
-        if let Some(key) = self.key
-            && apply(&self.hub, Op::Restore { key }, cx).is_some()
-        {
-            done(format!("Restored {key}"), cx);
         }
     }
 
@@ -444,21 +422,7 @@ impl Render for DocPane {
                 .child(SharedString::from(doc.title.clone()))
                 .into_any_element(),
         };
-        let unsaved = self.unsaved();
-        let saved = div()
-            .id("document-saved")
-            .flex_none()
-            .role(gpui::Role::Image)
-            .aria_label(if unsaved { "Unsaved changes" } else { "Saved" })
-            .tooltip(move |window, cx| {
-                Tooltip::new(if unsaved { "Unsaved changes" } else { "Saved" }).build(window, cx)
-            })
-            .child(icon(IconName::CloudCheck, IconSize::Sm).text_color(if unsaved {
-                theme.primary
-            } else {
-                theme.muted_foreground
-            }));
-        let (key, state) = (doc.id, doc.state);
+        let key = doc.id;
         let meta = h_flex()
             .h_7()
             .gap_2()
@@ -473,23 +437,7 @@ impl Render for DocPane {
             ))
             .child(icon(IconName::Folder, IconSize::Sm))
             .child(div().min_w_0().truncate().child(SharedString::from(detail.place.clone())))
-            .when(archived, |meta| meta.child(div().flex_none().text_color(theme.warning).child("Archived")))
-            .child(div().flex_1())
-            .child(saved)
-            .child(
-                Button::new("document-archive")
-                    .ghost()
-                    .small()
-                    .icon(icon(if archived { IconName::ArchiveRestore } else { IconName::Archive }, IconSize::Sm))
-                    .label(if archived { "Restore" } else { "Archive" })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if state == DocState::Archived {
-                            this.restore(cx);
-                        } else {
-                            this.archive(cx);
-                        }
-                    })),
-            );
+            .when(archived, |meta| meta.child(div().flex_none().text_color(theme.warning).child("Archived")));
         let past = self.viewing.and_then(|n| detail.versions.iter().find(|version| version.n == n));
         let strip = past.map(|version| {
             h_flex()

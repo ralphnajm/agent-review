@@ -29,8 +29,11 @@ sql SELECT json_extract(body, '$.note') FROM entities WHERE kind = 'doc_version'
 text Version 3
 shot history
 # Archived documents can't be edited; restoring brings it back.
+rclick DOC-1 Release guide
 click Archive
 entity document id=DOC-1 state=archived
+click Archived, 1
+rclick DOC-1 Release guide
 click Restore
 entity document id=DOC-1 state=active
 sql SELECT count(*) FROM entities WHERE kind = 'doc_version' AND json_extract(body, '$.document') = 'DOC-1' => 3
