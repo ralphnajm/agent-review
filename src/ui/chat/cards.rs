@@ -31,7 +31,7 @@ use ar_tasks::model::Status;
 use ar_tasks::widgets::{
     self, Action, ActionKind, ActionState, Block, Fact, LANGUAGE, Open, Widget, WorkItem, WorkItems,
 };
-use ar_tasks::{CodeReview, Op, Role, Tasks};
+use ar_tasks::{Op, Role, TaskId, Tasks};
 
 /// The name of the Markdown node a widget block becomes.
 const NODE: &str = "agent-hub-cards";
@@ -207,30 +207,47 @@ impl Cards<'_> {
         let bound = item.bind(tasks);
         let (glyph, color) = match (bound.task, bound.review, bound.missing) {
             (_, _, true) => (IconName::CircleDashed, theme.muted_foreground),
-            (Some(task), _, false) => crate::ui::board::status_icon(task.status, cx),
-            (None, Some(review), false) => crate::ui::review::state_icon(review, cx),
+            (_, Some(review), false) => crate::ui::review::state_icon(review, cx),
+            (Some(task), None, false) => crate::ui::board::status_icon(task.status, cx),
             (None, None, false) => (IconName::Minus, theme.muted_foreground),
         };
         // What the row opens: its ticket, or else its review.
+        // A row with a review leads with the review.
         let opens = match (bound.task, bound.review) {
-            (Some(task), _) => Some(Open::Ticket(task.id)),
-            (None, Some(review)) => Some(Open::Review(widgets::ReviewOf::Named(review.id.into()))),
+            (_, Some(review)) => Some(Open::Review(widgets::ReviewOf::Named(review.id.into()))),
+            (Some(task), None) => Some(Open::Ticket(task.id)),
             (None, None) => None,
         };
         let mut label = "Work item ".to_owned();
-        if let Some(id) = item.ticket {
+        if let Some(review) = bound.review {
+            let _ = write!(label, "{} ", review.key());
+        } else if let Some(id) = item.ticket {
             let _ = write!(label, "{id} ");
         }
         label.push_str(&bound.title);
-        if let Some(task) = bound.task {
+        if let Some(review) = bound.review {
+            let _ = write!(label, " · {}", crate::ui::review::state_words(review));
+            if let (Some(id), Some(task)) = (item.ticket, bound.task) {
+                let _ = write!(label, " · Ticket {id} {}", task.status.label());
+            }
+        } else if let Some(task) = bound.task {
             let _ = write!(label, " · {}", task.status.label());
         } else if bound.missing {
             label.push_str(" · Not there");
         }
-        if let Some(review) = bound.review {
-            let _ = write!(label, " · Review {} {}", review.id, crate::ui::review::state_words(review));
-        }
-        let second_line = !item.facts.is_empty() || item.note.is_some() || !item.actions.is_empty();
+        // The row opens its own ticket or review already: no button for that.
+        let actions: Vec<&Action> = item
+            .actions
+            .iter()
+            .filter(|action| match &action.kind {
+                ActionKind::Open(Open::Ticket(id)) => item.ticket != Some(*id),
+                ActionKind::Open(Open::Review(of)) => {
+                    bound.review.is_none_or(|row| of.review(tasks).is_none_or(|target| target.id != row.id))
+                }
+                _ => true,
+            })
+            .collect();
+        let second_line = !item.facts.is_empty() || item.note.is_some() || !actions.is_empty();
         let view = self.view.clone();
         v_flex()
             .id(self.element_id("item", number))
@@ -250,16 +267,27 @@ impl Cards<'_> {
                     .gap_2()
                     .min_w_0()
                     .child(icon(glyph, IconSize::Md).text_color(color).flex_none())
-                    .when_some(item.ticket, |this, id| {
+                    .when_some(bound.review, |this, review| {
                         this.child(
                             div()
-                                .id(self.element_id("ticket", number))
                                 .flex_none()
                                 .text(Text::Xs, cx)
                                 .text_color(theme.muted_foreground)
-                                .child(SharedString::from(tasks.key_of(id)))
-                                .hover_card(Target::Ticket(id)),
+                                .child(SharedString::from(review.key())),
                         )
+                    })
+                    .when(bound.review.is_none(), |this| {
+                        this.when_some(item.ticket, |this, id| {
+                            this.child(
+                                div()
+                                    .id(self.element_id("ticket", number))
+                                    .flex_none()
+                                    .text(Text::Xs, cx)
+                                    .text_color(theme.muted_foreground)
+                                    .child(SharedString::from(tasks.key_of(id)))
+                                    .hover_card(Target::Ticket(id)),
+                            )
+                        })
                     })
                     .child(
                         div()
@@ -269,7 +297,16 @@ impl Cards<'_> {
                             .when(bound.missing, |this| this.text_color(theme.muted_foreground))
                             .child(SharedString::from(bound.title.clone())),
                     )
-                    .when_some(bound.review, |this, review| this.child(self.review_chip(review, number, cx)))
+                    .when_some(bound.review, |this, review| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .text(Text::Xs, cx)
+                                .text_color(theme.muted_foreground)
+                                .child(SharedString::from(crate::ui::review::state_words(review))),
+                        )
+                        .when_some(item.ticket, |this, id| this.child(self.ticket_chip(id, tasks, number, cx)))
+                    })
                     .when(bound.review.is_none(), |this| {
                         // A review the agent named that isn't there.
                         this.when_some(item.review, |this, name| {
@@ -306,7 +343,7 @@ impl Cards<'_> {
                         })
                         .child(div().flex_1())
                         .children(
-                            item.actions
+                            actions
                                 .iter()
                                 .enumerate()
                                 .map(|(at, action)| self.render_action(action, number * 100 + at, false, tasks, cx)),
@@ -316,36 +353,37 @@ impl Cards<'_> {
             .into_any_element()
     }
 
-    /// The item's review, as the rows that link reviews show it: its state's icon, id and words.
-    fn review_chip(&self, review: &CodeReview, number: usize, cx: &App) -> AnyElement {
+    /// The item's ticket, quiet at the row's right: its status icon and key, opening the ticket.
+    fn ticket_chip(&self, id: TaskId, tasks: &Tasks, number: usize, cx: &App) -> AnyElement {
         let theme = cx.theme();
-        let (glyph, color) = crate::ui::review::state_icon(review, cx);
-        let words = crate::ui::review::state_words(review);
-        let id = review.id;
+        let (glyph, color) = match tasks.get(id) {
+            Some(task) => crate::ui::board::status_icon(task.status, cx),
+            None => (IconName::CircleDashed, theme.muted_foreground),
+        };
+        let key = tasks.key_of(id);
         let view = self.view.clone();
         h_flex()
-            .id(self.element_id("review", number))
+            .id(self.element_id("ticket", number))
             .role(gpui::Role::Link)
-            .aria_label(SharedString::from(format!("Review {} {words}", review.key())))
+            .aria_label(SharedString::from(format!("Ticket {key}")))
             .flex_none()
             .gap_1()
             .px_1p5()
             .py_0p5()
             .rounded_md()
             .border_1()
-            .border_color(if review.awaits_operator() { theme.primary.opacity(0.5) } else { theme.border })
+            .border_color(theme.border)
             .text(Text::Xs, cx)
             .text_color(theme.muted_foreground)
             .cursor_pointer()
             .hover(|style| style.bg(theme.secondary_hover))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
-                ChatView::open_review(&view, id, window, cx);
+                open(&view, &Open::Ticket(id), window, cx);
             })
             .child(icon(glyph, IconSize::Sm).text_color(color))
-            .child(SharedString::from(review.key()))
-            .child(SharedString::from(words))
-            .hover_card(Target::Review(id.into()))
+            .child(SharedString::from(key))
+            .hover_card(Target::Ticket(id))
             .into_any_element()
     }
 

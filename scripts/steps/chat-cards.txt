@@ -13,7 +13,16 @@ sh python3 scripts/mcp-call.py "Where things stand" task_create '{"title":"Trans
 sh python3 scripts/mcp-call.py "Where things stand" task_create '{"title":"Log each greeting"}'
 sh python3 scripts/mcp-call.py "Where things stand" task_update '{"id":"t4","status":"done"}'
 sh python3 scripts/mcp-call.py "Where things stand" task_create '{"title":"Write the greeting copy"}'
-text Work item AH-1 Check the greeting · In review · Review CR-1 Waiting on you
+text Work item CR-1 Check the greeting · Waiting on you · Ticket AH-1 In review
+# The row opens the review, so no Open button for it; the url's "Try it" stays.
+text Try it
+notext Open
+# Clicking the row opens the review in the side view.
+click Work item CR-1 Check the greeting · Waiting on you · Ticket AH-1 In review
+text Close review
+text Open full
+click Close review
+notext Close review
 text Work item AH-4 Log each greeting · Done
 text Work item AH-5 Write the greeting copy · To do
 shot cards

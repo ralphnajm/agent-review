@@ -22,6 +22,7 @@ same on Linux, macOS and Windows.
 ### Changed
 
 - Repo folder terminology now matches across the app, settings and tools. Existing repo selections, conversation state and agent setup carry over on startup.
+- In a card in chat, a row with a review leads with the review (its state icon, key, title and state) and opens it, with its ticket as a small chip on the right that opens the ticket. A row no longer has an Open button for what a click on the row already opens.
 - Cards in chat no longer offer Approve or Request changes; open the review to answer it.
 - The tools agents and bots use take a repo folder as `repo` (`task_list`, `task_create`, `task_update`, `review_list` and an automation's task). `project` now only means a project, so a repo's folder is always `repo`; your tickets, reviews, filters and settings move over on their own.
 - A ticket's plan is now a document in the Plans folder, linked to the ticket as its Implementation plan: its versions are the document's history, editing the document writes a new version of the plan (approved or proposed as before), and existing plans move over with every version.
