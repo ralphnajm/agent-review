@@ -26,7 +26,7 @@ pub(super) fn search_inputs(
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) -> BTreeMap<Rail, Entity<InputState>> {
-    [(Rail::Tasks, "Search tasks"), (Rail::Reviews, "Search reviews")]
+    [(Rail::Tasks, "Search tasks")]
         .into_iter()
         .map(|(section, placeholder)| {
             let query = sidebar.searches.get(&section).cloned().unwrap_or_default();
@@ -310,11 +310,12 @@ impl WorkspaceView {
                     .min_h_0()
                     .flex_1()
                     .w_full()
-                    .when(section != Rail::Conversations, |scroll| {
+                    .when(!matches!(section, Rail::Conversations | Rail::Reviews), |scroll| {
                         scroll.overflow_y_scroll().track_scroll(&self.sidebar_scroll[&section])
                     })
                     .child(body),
             )
             .when(section == Rail::Conversations, |sidebar| sidebar.child(self.render_history_link(cx)))
+            .when(section == Rail::Reviews, |sidebar| sidebar.child(self.render_review_history_link(cx)))
     }
 }

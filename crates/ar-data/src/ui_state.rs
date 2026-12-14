@@ -462,8 +462,6 @@ pub enum SidebarGroup {
     DocFolder(u64),
     /// The archived documents, at the foot of Documents.
     DocsArchived,
-    /// The ended reviews, in Reviews.
-    ReviewsDone,
     /// The archived projects, at the foot of Projects.
     ProjectsArchived,
 }
@@ -559,10 +557,9 @@ pub struct SidebarState {
     pub project: Option<String>,
     /// The review open in Reviews, by its number.
     pub review: Option<u64>,
-    /// The repo Reviews is narrowed to.
-    pub review_repo: Option<PathBuf>,
-    /// The host Reviews is narrowed to: `local`, or a host's key (`github`).
-    pub review_host: Option<String>,
+    /// Whether Reviews shows its history page, the done reviews, in place of a review.
+    pub review_history_open: bool,
+    pub review_history_query: String,
 }
 
 impl Default for SidebarState {
@@ -580,8 +577,8 @@ impl Default for SidebarState {
             document: None,
             project: None,
             review: None,
-            review_repo: None,
-            review_host: None,
+            review_history_open: false,
+            review_history_query: String::new(),
         }
     }
 }
@@ -1005,8 +1002,8 @@ mod tests {
             document: Some("DOC-3".into()),
             project: Some("p3".into()),
             review: Some(3),
-            review_repo: Some(PathBuf::from("/work/demo")),
-            review_host: Some("github".into()),
+            review_history_open: true,
+            review_history_query: "fix".into(),
         };
         let store = open(&path);
         store.update(|state| state.sidebar = sidebar.clone());

@@ -397,6 +397,7 @@ impl WorkspaceView {
         let sidebar = places::store().read(|state| state.sidebar.clone());
         let sidebar_search = sidebar::search_inputs(&sidebar, window, cx);
         let history = super::conversation_history::History::new(&sidebar.history_query, window, cx);
+        let review_history_query = sidebar.review_history_query.clone();
         // The agents' usage, from disk at once, then read again in the background.
         UsageBook::init(enabled_agents.clone(), cx);
         let status_bar = cx.new(StatusBar::new);
@@ -501,7 +502,7 @@ impl WorkspaceView {
             automation_form: None,
             review_screen: None,
             review_events: None,
-            reviews_page: super::reviews_page::ReviewsPage::new(cx),
+            reviews_page: super::reviews_page::ReviewsPage::new(&review_history_query, window, cx),
             projects_page: super::projects_page::ProjectsPage::new(),
         };
         this.board.filter_menu = Some(Self::task_filter_menu(window, cx));
@@ -567,6 +568,8 @@ impl WorkspaceView {
         }
         if this.rail() == Rail::Conversations && this.sidebar.history_open {
             this.focus_history(window, cx);
+        } else if this.review_history_showing() {
+            this.focus_review_history(window, cx);
         }
         this.resume_waiting(cx);
         this.resume_interrupted(cx);
@@ -1629,6 +1632,8 @@ impl WorkspaceView {
     fn focus_main(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sidebar.history_open {
             self.focus_history(window, cx);
+        } else if self.review_history_showing() {
+            self.focus_review_history(window, cx);
         } else if let Some(chat) = self.visible_chat().cloned() {
             chat.update(cx, |chat, cx| chat.focus_input(window, cx));
         } else if let Some(review) = self.review_screen.clone() {

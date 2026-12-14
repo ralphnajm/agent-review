@@ -1,7 +1,7 @@
 # The Reviews screen lists every review by who it waits on: Waiting on you on top, then
-# Waiting on others, then Done, which is collapsed until opened. The rail's Reviews
-# entry follows Tasks, and opening a review shows it beside the list; approving it
-# moves it (and the review of the same branch) to Done and says so in a notification.
+# Waiting on others. The rail's Reviews entry follows Tasks, and opening a review shows it
+# beside the list; approving it moves it (and the review of the same branch) out of the list
+# and into the History at the foot of the sidebar, a page of the done reviews with a search.
 # Every review is of the fixture's own repo ($REPO): both chats work in it.
 # setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && printf '\n// Demo entry point.\n' >> "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
 click 835 444
@@ -34,11 +34,28 @@ click Approve
 # The notification isn't in the accessibility tree; the shot shows it.
 within 30 entity review id=r2 status=closed
 shot answered
-# Both are of the one branch, which is merged now: nothing waits on you, and both are done.
+# Both are of the one branch, which is merged now: nothing waits on you, and both are done,
+# which the History link at the foot counts.
 notext Waiting on you
-text Done · 2
 notext CR-2 Check the footer
-click Done · 2
+text History, 2
+shot done
+click last History, 2
+text Review history
 text CR-2 Check the footer
 text CR-1 Check the demo
-shot done
+shot history
+# The search is focused on open, and narrows the done reviews by the words of their rows.
+type footer
+within 20 notext CR-1 Check the demo
+text CR-2 Check the footer
+type zzz
+text No matching reviews
+shot nomatch
+key ctrl+a
+key BackSpace
+text CR-1 Check the demo
+# A review opens from the history.
+click CR-2 Check the footer
+within 20 text Open the thread: second chat
+shot opened

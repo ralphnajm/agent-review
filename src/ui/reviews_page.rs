@@ -1,38 +1,33 @@
-//! The Reviews screen: every review in the sidebar by who it waits on (you,
-//! then others, then the ones done), the selected one beside it on its own
-//! review screen. Screens stay alive as you switch, so each keeps its place
+//! The Reviews screen: every open review in the sidebar by who it waits on (you,
+//! then others), the selected one beside it on its own review screen. The done
+//! ones are in the history page the sidebar's link opens. Screens stay alive as you switch, so each keeps its place
 //! and what's being written; what's written is kept with the review's drafts.
 
-use std::path::PathBuf;
-
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    div, prelude::FluentBuilder as _,
+    div, point, prelude::FluentBuilder as _, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::Input;
-use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::notification::Notification;
-use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 
 use super::board::Rail;
+use super::conversation_history::{history_empty, history_header, history_link, history_page};
 use super::empty::empty_state;
 use super::review::{ReviewScreen, ScreenEvent};
 use super::review_row::{ReviewRow, Section};
-use super::sidebar::chevron;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_store::ui_state::SidebarGroup;
 use ar_tasks::ReviewId;
 
 /// How many reviews' screens stay alive, the last ones shown.
 const KEPT: usize = 8;
 
-/// The Reviews screen's live state; what's selected and the repo it's
-/// narrowed to are in the sidebar's saved state.
+/// The Reviews screen's live state; what's selected and the history's search
+/// are in the sidebar's saved state.
 pub struct ReviewsPage {
     /// The review the keys are on in the list.
     cursor: Option<ReviewId>,
@@ -40,12 +35,28 @@ pub struct ReviewsPage {
     screens: Vec<(ReviewId, Entity<ReviewScreen>, Subscription)>,
     /// What the list's keys go to.
     focus: FocusHandle,
-    scroll: ScrollHandle,
+    /// The history page's search, and how far its results are scrolled.
+    history_input: Entity<InputState>,
+    history_scroll: ScrollHandle,
 }
 
 impl ReviewsPage {
-    pub fn new(cx: &mut App) -> Self {
-        Self { cursor: None, screens: Vec::new(), focus: cx.focus_handle(), scroll: ScrollHandle::new() }
+    pub fn new(query: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) -> Self {
+        let history_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search review history").default_value(query));
+        cx.subscribe(&history_input, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.sidebar.review_history_query = input.read(cx).value().to_string();
+                this.reviews_page.history_scroll.set_offset(point(px(0.), px(0.)));
+                cx.notify();
+            }
+        })
+        .detach();
+        let history_scroll = ScrollHandle::new();
+        if let Some(anchor) = super::places::store().anchor("review-history") {
+            history_scroll.set_offset(point(px(0.), px(-anchor.offset)));
+        }
+        Self { cursor: None, screens: Vec::new(), focus: cx.focus_handle(), history_input, history_scroll }
     }
 
     fn screen(&self, id: ReviewId) -> Option<&Entity<ReviewScreen>> {
@@ -53,11 +64,9 @@ impl ReviewsPage {
     }
 }
 
-/// What the list shows, as filtered, in order.
+/// What the list shows, in order.
 struct Listing {
-    sections: [(Section, Vec<ReviewRow>); 3],
-    /// The repos reviews are of, by name, for the repo picker.
-    repos: Vec<(PathBuf, String)>,
+    sections: [(Section, Vec<ReviewRow>); 2],
 }
 
 impl WorkspaceView {
@@ -74,57 +83,44 @@ impl WorkspaceView {
             .map_or_else(|| self.actor_name(&review.created_by), |meta| meta.title.clone())
     }
 
+    fn listed_review(&self, review: &ar_tasks::CodeReview, section: Section) -> ReviewRow {
+        ReviewRow::new(review, self.tasks.tasks(), section, Some(self.review_requester(review)))
+    }
+
+    /// The open reviews, by who they wait on.
     fn review_listing(&self) -> Listing {
         let inbox = self.tasks.tasks().review_inbox();
-        let query = self.section_query(Rail::Reviews);
-        let repo = self.sidebar.review_repo.as_ref();
-        let host = self.sidebar.review_host.as_deref();
-        let mut repos: Vec<(PathBuf, String)> = Vec::new();
-        for review in inbox.all() {
-            if let Some(repo) = &review.repo
-                && !repos.iter().any(|(path, _)| path == repo)
-            {
-                repos.push((repo.clone(), super::sidebar::path_name(repo)));
-            }
-        }
-        repos.sort_by_key(|repo| repo.1.to_lowercase());
         let rows = |reviews: &[&ar_tasks::CodeReview], section| {
-            reviews
-                .iter()
-                .filter(|review| repo.is_none_or(|repo| review.repo.as_ref() == Some(repo)))
-                .filter(|review| {
-                    host.is_none_or(|host| {
-                        host == crate::ui::task_filters::host_key(review.remote.as_ref().map(|r| r.host))
-                    })
-                })
-                .map(|review| ReviewRow::new(review, self.tasks.tasks(), section, Some(self.review_requester(review))))
-                .filter(|row| query.is_empty() || row.matches(&query))
-                .collect::<Vec<_>>()
+            reviews.iter().map(|review| self.listed_review(review, section)).collect::<Vec<_>>()
         };
         Listing {
             sections: [
                 (Section::WaitingOnYou, rows(&inbox.waiting_on_you, Section::WaitingOnYou)),
                 (Section::WaitingOnOthers, rows(&inbox.waiting_on_others, Section::WaitingOnOthers)),
-                (Section::Done, rows(&inbox.done, Section::Done)),
             ],
-            repos,
         }
     }
 
-    /// Whether the ended reviews show: opened by hand, or while searching.
-    fn reviews_done_open(&self) -> bool {
-        self.group_open(&SidebarGroup::ReviewsDone) || !self.section_query(Rail::Reviews).is_empty()
+    /// The done reviews, newest first, those matching the history's search.
+    fn done_reviews(&self) -> Vec<ReviewRow> {
+        let query = self.sidebar.review_history_query.trim().to_lowercase();
+        let inbox = self.tasks.tasks().review_inbox();
+        inbox
+            .done
+            .iter()
+            .map(|review| self.listed_review(review, Section::Done))
+            .filter(|row| query.is_empty() || row.matches(&query))
+            .collect()
     }
 
     /// The reviews the list shows, in order, for the keys.
     fn visible_reviews(&self) -> Vec<ReviewId> {
-        let done_open = self.reviews_done_open();
-        self.review_listing()
-            .sections
-            .into_iter()
-            .filter(|(section, _)| *section != Section::Done || done_open)
-            .flat_map(|(_, rows)| rows.into_iter().map(|row| row.id))
-            .collect()
+        self.review_listing().sections.into_iter().flat_map(|(_, rows)| rows.into_iter().map(|row| row.id)).collect()
+    }
+
+    /// Whether the history page is in the main area.
+    pub(super) fn review_history_showing(&self) -> bool {
+        self.rail() == Rail::Reviews && self.sidebar.review_history_open && self.sidebar.review.is_none()
     }
 
     pub(super) fn focus_reviews(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -173,6 +169,7 @@ impl WorkspaceView {
     pub(super) fn select_review(&mut self, id: ReviewId, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.reviews_page.cursor = Some(id);
         self.sidebar.review = Some(id.0);
+        self.sidebar.review_history_open = false;
         if self.reviews_page.screen(id).is_none() && !self.add_review_screen(id, window, cx) {
             self.sidebar.review = None;
             cx.notify();
@@ -228,19 +225,14 @@ impl WorkspaceView {
         };
         self.reviews_page.cursor = Some(visible[to]);
         // The row's place among what the list draws: a header before each section shown, then its rows.
-        let listing = self.review_listing();
-        let done_open = self.reviews_done_open();
         let mut child = 0;
-        for (section, rows) in &listing.sections {
+        for (_, rows) in &self.review_listing().sections {
             if rows.is_empty() {
                 continue;
             }
             child += 1;
-            if *section == Section::Done && !done_open {
-                continue;
-            }
             if let Some(row) = rows.iter().position(|row| row.id == visible[to]) {
-                self.reviews_page.scroll.scroll_to_item(child + row);
+                self.sidebar_scroll[&Rail::Reviews].scroll_to_item(child + row);
                 break;
             }
             child += rows.len();
@@ -267,13 +259,12 @@ impl WorkspaceView {
         cx.stop_propagation();
     }
 
-    /// The sidebar: search, the repo to narrow to, and the reviews by section.
+    /// The sidebar: the open reviews by section, and the link to the history of the done ones.
     pub(super) fn render_reviews_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let listing = self.review_listing();
         let (now, selected) = (now(), self.sidebar.review.map(ReviewId));
         let cursor = self.reviews_page.cursor;
-        let done_open = self.reviews_done_open();
         let total: usize = listing.sections.iter().map(|(_, rows)| rows.len()).sum();
 
         let mut list: Vec<AnyElement> = Vec::new();
@@ -281,37 +272,27 @@ impl WorkspaceView {
             if rows.is_empty() {
                 continue;
             }
-            let (label, done) = match section {
-                Section::WaitingOnYou => ("Waiting on you", false),
-                Section::WaitingOnOthers => ("Waiting on others", false),
-                Section::Done => ("Done", true),
+            let label = match section {
+                Section::WaitingOnYou => "Waiting on you",
+                Section::WaitingOnOthers | Section::Done => "Waiting on others",
             };
             let heading = SharedString::from(format!("{label} · {}", rows.len()));
-            let header = h_flex()
-                .id(SharedString::from(format!("reviews-section-{label}")))
-                .mx_1()
-                .px_2()
-                .h_7()
-                .gap_1p5()
-                .rounded_md()
-                .text(Text::Xs, cx)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.muted_foreground)
-                .role(if done { gpui::Role::Button } else { gpui::Role::Heading })
-                .aria_label(heading.clone())
-                .when(done, |header| {
-                    header
-                        .tab_index(0)
-                        .cursor_pointer()
-                        .hover(|style| style.bg(theme.sidebar_accent))
-                        .child(icon(chevron(done_open), IconSize::Sm))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_group(&SidebarGroup::ReviewsDone, cx)))
-                })
-                .child(heading);
-            list.push(header.into_any_element());
-            if done && !done_open {
-                continue;
-            }
+            list.push(
+                h_flex()
+                    .id(SharedString::from(format!("reviews-section-{label}")))
+                    .mx_1()
+                    .px_2()
+                    .h_7()
+                    .gap_1p5()
+                    .rounded_md()
+                    .text(Text::Xs, cx)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted_foreground)
+                    .role(gpui::Role::Heading)
+                    .aria_label(heading.clone())
+                    .child(heading)
+                    .into_any_element(),
+            );
             for row in rows {
                 let id = row.id;
                 list.push(
@@ -322,77 +303,8 @@ impl WorkspaceView {
             }
         }
 
-        let repo_label = self.sidebar.review_repo.as_ref().map_or_else(
-            || "All repos".to_owned(),
-            |repo| {
-                listing
-                    .repos
-                    .iter()
-                    .find(|(path, _)| path == repo)
-                    .map_or_else(|| super::sidebar::path_name(repo), |(_, name)| name.clone())
-            },
-        );
-        let view = cx.weak_entity();
-        let repos = listing.repos.clone();
-        let picker = Button::new("reviews-repo")
-            .icon(icon(IconName::Folder, IconSize::Sm))
-            .label(repo_label)
-            .ghost()
-            .small()
-            .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |mut menu, _, _| {
-                let all = view.clone();
-                menu = menu.item(PopupMenuItem::new("All repos").on_click(move |_, _, cx| {
-                    let _ = all.update(cx, |this, cx| this.set_review_repo(None, cx));
-                }));
-                for (path, name) in &repos {
-                    let (view, path) = (view.clone(), path.clone());
-                    menu = menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, _, cx| {
-                        let _ = view.update(cx, |this, cx| this.set_review_repo(Some(path.clone()), cx));
-                    }));
-                }
-                menu
-            });
-
-        let host_label = match self.sidebar.review_host.as_deref() {
-            None => "All hosts".to_owned(),
-            Some("local") => "Local".to_owned(),
-            Some(key) => ar_tasks::Host::ALL
-                .into_iter()
-                .find(|host| host.key() == key)
-                .map_or_else(|| key.to_owned(), |host| host.label().to_owned()),
-        };
-        let host_view = cx.weak_entity();
-        let host_picker = Button::new("reviews-host")
-            .icon(icon(IconName::CloudCheck, IconSize::Sm))
-            .label(host_label)
-            .ghost()
-            .small()
-            .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |mut menu, _, _| {
-                let choices = [("All hosts", None), ("Local", Some("local")), ("GitHub", Some("github"))];
-                for (label, key) in choices {
-                    let view = host_view.clone();
-                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                        let _ = view.update(cx, |this, cx| this.set_review_host(key, cx));
-                    }));
-                }
-                menu
-            });
-
         v_flex()
             .size_full()
-            .gap_2()
-            .child(
-                v_flex()
-                    .px_2()
-                    .gap_1()
-                    .child(
-                        Input::new(&self.sidebar_search[&Rail::Reviews])
-                            .small()
-                            .cleanable(true)
-                            .prefix(icon(IconName::Search, IconSize::Sm).text_color(theme.muted_foreground)),
-                    )
-                    .child(h_flex().gap_1().child(picker).child(host_picker)),
-            )
             .child(
                 v_flex()
                     .id("reviews-scroll")
@@ -401,25 +313,65 @@ impl WorkspaceView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .pt_2()
                     .gap_0p5()
                     .overflow_y_scroll()
-                    .track_scroll(&self.reviews_page.scroll)
+                    .track_scroll(&self.sidebar_scroll[&Rail::Reviews])
                     .children(list)
                     .when(total == 0, |list| {
-                        list.child(div().px_3().py_2().text_color(theme.muted_foreground).child("No reviews"))
+                        list.child(div().px_3().py_2().text_color(theme.muted_foreground).child("No open reviews"))
                     }),
             )
             .into_any_element()
     }
 
-    fn set_review_host(&mut self, host: Option<&str>, cx: &mut Context<Self>) {
-        self.sidebar.review_host = host.map(str::to_owned);
+    pub(super) fn render_review_history_link(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let count = self.tasks.tasks().review_inbox().done.len();
+        history_link("review-history", self.sidebar.review_history_open, count, cx, Self::open_review_history)
+    }
+
+    /// Opens the history page of the done reviews, its search focused.
+    fn open_review_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_review(window, cx);
+        self.show_rail(Rail::Reviews, cx);
+        self.sidebar.review = None;
+        self.sidebar.review_history_open = true;
+        self.focus_review_history(window, cx);
         cx.notify();
     }
 
-    fn set_review_repo(&mut self, repo: Option<PathBuf>, cx: &mut Context<Self>) {
-        self.sidebar.review_repo = repo;
-        cx.notify();
+    pub(super) fn focus_review_history(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reviews_page.history_input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    fn render_review_history(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (rows, now) = (self.done_reviews(), now());
+        let done = self.tasks.tasks().review_inbox().done.len();
+        let page = &self.reviews_page;
+        if done > 0 {
+            super::places::store().scrolled(
+                "review-history".to_owned(),
+                ar_store::ui_state::Anchor { item: 0, offset: -f32::from(page.history_scroll.offset().y) },
+            );
+        }
+        let has_results = !rows.is_empty();
+        let body = if done == 0 {
+            history_empty(IconName::Archive, "No reviews in history", "Reviews appear here when they're done.", cx)
+        } else if rows.is_empty() {
+            history_empty(IconName::Search, "No matching reviews", "Try different words.", cx)
+        } else {
+            v_flex()
+                .w_full()
+                .gap_1()
+                .pb_4()
+                .children(rows.into_iter().map(|row| {
+                    let id = row.id;
+                    row.render(false, false, now, cx)
+                        .on_click(cx.listener(move |this, _, window, cx| this.select_review(id, true, window, cx)))
+                }))
+                .into_any_element()
+        };
+        history_page(&page.history_input, "review-history-results", &page.history_scroll, has_results, body, cx)
     }
 
     /// The top bar: the open review's, or the screen's name.
@@ -427,6 +379,7 @@ impl WorkspaceView {
         let screen = self.sidebar.review.and_then(|id| self.reviews_page.screen(ReviewId(id)).cloned());
         match screen {
             Some(screen) => screen.update(cx, |screen, cx| screen.render_header(cx)),
+            None if self.review_history_showing() => history_header("Review history", cx),
             None => h_flex()
                 .flex_1()
                 .min_w_0()
@@ -445,6 +398,7 @@ impl WorkspaceView {
         let screen = self.sidebar.review.and_then(|id| self.reviews_page.screen(ReviewId(id)).cloned());
         let body = match screen {
             Some(screen) => div().size_full().child(screen).into_any_element(),
+            None if self.review_history_showing() => return self.render_review_history(cx),
             None => empty_state(
                 IconName::GitPullRequest,
                 "No review open",

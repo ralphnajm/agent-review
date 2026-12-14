@@ -125,39 +125,15 @@ impl WorkspaceView {
     }
 
     pub(super) fn render_history_link(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
-        let count = self.history.threads.len().to_string();
-        div().flex_none().px_1().pt_1().border_t_1().border_color(theme.sidebar_border).child(
-            Button::new("conversation-history")
-                .ghost()
-                .w_full()
-                .h_8()
-                .gap_2()
-                .selected(self.sidebar.history_open)
-                .accessibility_label(format!("History, {count}"))
-                .toggled(self.sidebar.history_open)
-                .child(icon(IconName::Archive, IconSize::Md).text_color(theme.muted_foreground))
-                .child(div().flex_1().text_left().text(Text::Sm, cx).child("History"))
-                .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(count))
-                .on_click(cx.listener(|this, _, window, cx| this.open_history(window, cx))),
-        )
+        let count = self.history.threads.len();
+        history_link("conversation-history", self.sidebar.history_open, count, cx, Self::open_history)
     }
 
     pub(super) fn render_history_header(cx: &App) -> AnyElement {
-        h_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .pl_4()
-            .gap_2()
-            .text(Text::Sm, cx)
-            .child(icon(IconName::Archive, IconSize::Sm).text_color(cx.theme().muted_foreground))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(gpui::text!("Conversation history")))
-            .into_any_element()
+        history_header("Conversation history", cx)
     }
 
     pub(super) fn render_history(&self, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
         let has_results =
             self.history.page.hits.as_ref().is_some_and(|hits| hits.as_ref().is_ok_and(|hits| !hits.is_empty()));
         let body =
@@ -194,30 +170,7 @@ impl WorkspaceView {
                     None => div().into_any_element(),
                 }
             };
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .max_w(px(720.))
-            .mx_auto()
-            .px_4()
-            .pt_4()
-            .gap_3()
-            .child(
-                Input::new(&self.history.input)
-                    .cleanable(true)
-                    .prefix(icon(IconName::Search, IconSize::Md).text_color(muted)),
-            )
-            .child(
-                div()
-                    .id("conversation-history-results")
-                    .w_full()
-                    .flex_1()
-                    .min_h_0()
-                    .when(has_results, |list| list.overflow_y_scroll().track_scroll(&self.history.scroll))
-                    .child(body),
-            )
-            .into_any_element()
+        history_page(&self.history.input, "conversation-history-results", &self.history.scroll, has_results, body, cx)
     }
 
     fn render_history_row(&self, thread: &ThreadRef, hit: &Hit, cx: &mut Context<Self>) -> AnyElement {
@@ -323,7 +276,7 @@ impl WorkspaceView {
     }
 }
 
-fn history_empty(glyph: IconName, title: &'static str, hint: &'static str, cx: &App) -> AnyElement {
+pub(super) fn history_empty(glyph: IconName, title: &'static str, hint: &'static str, cx: &App) -> AnyElement {
     div()
         .id("history-empty")
         .role(Role::Label)
@@ -341,4 +294,80 @@ fn marked(text: &str, ranges: &[Range<usize>], cx: &App) -> StyledText {
         ..Default::default()
     };
     StyledText::new(text.to_owned()).with_highlights(ranges.iter().cloned().map(|range| (range, style)))
+}
+
+/// The sidebar's link to a history page, at the foot of its section: a border above, the
+/// Archive icon, "History" and how many are in it.
+pub(super) fn history_link(
+    id: &'static str,
+    selected: bool,
+    count: usize,
+    cx: &mut Context<WorkspaceView>,
+    open: fn(&mut WorkspaceView, &mut Window, &mut Context<WorkspaceView>),
+) -> impl IntoElement + use<> {
+    let theme = cx.theme().clone();
+    let count = count.to_string();
+    div().flex_none().px_1().pt_1().border_t_1().border_color(theme.sidebar_border).child(
+        Button::new(id)
+            .ghost()
+            .w_full()
+            .h_8()
+            .gap_2()
+            .selected(selected)
+            .accessibility_label(format!("History, {count}"))
+            .toggled(selected)
+            .child(icon(IconName::Archive, IconSize::Md).text_color(theme.muted_foreground))
+            .child(div().flex_1().text_left().text(Text::Sm, cx).child("History"))
+            .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(count))
+            .on_click(cx.listener(move |this, _, window, cx| open(this, window, cx))),
+    )
+}
+
+/// The top bar of a history page.
+pub(super) fn history_header(title: &'static str, cx: &App) -> AnyElement {
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .pl_4()
+        .gap_2()
+        .text(Text::Sm, cx)
+        .child(icon(IconName::Archive, IconSize::Sm).text_color(cx.theme().muted_foreground))
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(gpui::text!(title)))
+        .into_any_element()
+}
+
+/// A history page: the search box above the results, which scroll once there are some.
+pub(super) fn history_page(
+    input: &Entity<InputState>,
+    results_id: &'static str,
+    scroll: &ScrollHandle,
+    has_results: bool,
+    body: AnyElement,
+    cx: &App,
+) -> AnyElement {
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .max_w(px(720.))
+        .mx_auto()
+        .px_4()
+        .pt_4()
+        .gap_3()
+        .child(
+            Input::new(input)
+                .cleanable(true)
+                .prefix(icon(IconName::Search, IconSize::Md).text_color(cx.theme().muted_foreground)),
+        )
+        .child(
+            div()
+                .id(results_id)
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .when(has_results, |list| list.overflow_y_scroll().track_scroll(scroll))
+                .child(body),
+        )
+        .into_any_element()
 }

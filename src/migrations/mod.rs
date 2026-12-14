@@ -52,6 +52,8 @@ mod reviews_as_their_own_entities;
 mod reviews_have_reviewers;
 #[path = "2026_12_09_reviews_merge_into_local_branches.rs"]
 mod reviews_merge_into_local_branches;
+#[path = "2026_12_14_reviews_without_filters.rs"]
+mod reviews_without_filters;
 #[path = "2026_12_09_routing_without_kinds.rs"]
 mod routing_without_kinds;
 #[path = "2026_12_14_settings_tab_without_repos.rs"]
@@ -131,6 +133,8 @@ pub const SCRIPTS: &[Script] = &[
     done_ticket_plans_archived::SCRIPT,
     // Raw UI state: after the script that renamed the `projects` tab to `repos`.
     settings_tab_without_repos::SCRIPT,
+    // Raw UI state too.
+    reviews_without_filters::SCRIPT,
     // Last: the agents' sign-ins and MCP status mean nothing to the app's own (`crate::mcp_probe`).
     mcp_sign_in_by_the_app::SCRIPT,
 ];
