@@ -628,13 +628,79 @@ pub fn describe_trigger(trigger: &Trigger, zone: &TimeZone) -> String {
     }
 }
 
+/// A loop or cron trigger in words for the Upcoming list (`Weekdays at
+/// 10:00`, `Every 2 hours`); what has no words, such as a cron shape not
+/// listed here, stays as [`describe_trigger`] writes it.
+pub fn schedule_words(trigger: &Trigger, zone: &TimeZone) -> String {
+    match trigger {
+        Trigger::Every { minutes } if minutes % (60 * 24) == 0 => plural(minutes / (60 * 24), "day"),
+        Trigger::Every { minutes } if minutes % 60 == 0 => plural(minutes / 60, "hour"),
+        Trigger::Every { minutes } => plural(u64::from(*minutes), "minute"),
+        Trigger::Cron { expr } => cron_words(expr).unwrap_or_else(|| describe_trigger(trigger, zone)),
+        _ => describe_trigger(trigger, zone),
+    }
+}
+
+fn plural(count: impl Into<u64>, unit: &str) -> String {
+    match count.into() {
+        1 => format!("Every {unit}"),
+        count => format!("Every {count} {unit}s"),
+    }
+}
+
+const NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const LONG: [&str; 7] = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"];
+
+/// The common cron shapes in words; none for any other.
+fn cron_words(expr: &str) -> Option<String> {
+    let fields: Vec<&str> = expr.split_whitespace().collect();
+    let [minute, hour, day, month, weekday] = fields[..] else { return None };
+    if month != "*" {
+        return None;
+    }
+    let step = |text: &str| text.strip_prefix("*/")?.parse::<u32>().ok().filter(|n| *n > 0);
+    if (hour, day, month, weekday) == ("*", "*", "*", "*") {
+        return step(minute).map(|n| plural(n, "minute"));
+    }
+    if minute == "0" && (day, weekday) == ("*", "*") {
+        return step(hour).map(|n| plural(n, "hour"));
+    }
+    let time = format!(
+        "{:02}:{:02}",
+        hour.parse::<u8>().ok().filter(|h| *h < 24)?,
+        minute.parse::<u8>().ok().filter(|m| *m < 60)?
+    );
+    if day != "*" {
+        let day: u8 = day.parse().ok().filter(|d| (1..=31).contains(d))?;
+        let suffix = match (day % 10, day) {
+            (_, 11..=13) => "th",
+            (1, _) => "st",
+            (2, _) => "nd",
+            (3, _) => "rd",
+            _ => "th",
+        };
+        return (weekday == "*").then(|| format!("Monthly on the {day}{suffix} at {time}"));
+    }
+    let day_of = |text: &str| text.parse::<usize>().ok().filter(|d| *d <= 7).map(|d| d % 7);
+    let days = match weekday {
+        "*" => return Some(format!("Daily at {time}")),
+        "1-5" => return Some(format!("Weekdays at {time}")),
+        list => list.split(',').map(day_of).collect::<Option<Vec<usize>>>()?,
+    };
+    match days[..] {
+        [one] => Some(format!("{} at {time}", LONG[one])),
+        [0, 6] | [6, 0] => Some(format!("Weekends at {time}")),
+        _ => Some(format!("{} at {time}", days.iter().map(|d| NAMES[*d]).collect::<Vec<_>>().join(", "))),
+    }
+}
+
 /// An automation as the Upcoming list shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Upcoming {
     pub automation: Automation,
     /// When it runs next (Unix seconds): a timed one that's on.
     pub next: Option<i64>,
-    /// When it runs, in words: `Today 21:35 · in 3h`, `every 2h · next 18:00`,
+    /// When it runs, in words: `Today 21:35 · in 3h`, `Every 2 hours · next 18:00`,
     /// `When a worker finishes`, `Missed, runs now`.
     pub when: String,
     /// Its time came while the app was closed: it runs on the scheduler's next look.
@@ -658,7 +724,7 @@ pub fn upcoming(automations: impl IntoIterator<Item = Automation>, now: i64, zon
                 Trigger::Once { at } => at_words(*at, now, zone),
                 Trigger::On { event } => event_words(event),
                 trigger => {
-                    let every = describe_trigger(trigger, zone);
+                    let every = schedule_words(trigger, zone);
                     match next {
                         Some(next) => format!("{every} · next {}", next_words(next, now, zone)),
                         None => every,
@@ -891,6 +957,33 @@ mod tests {
     }
 
     #[test]
+    fn schedules_read_in_words() {
+        let words = |trigger: &str| schedule_words(&parse_trigger(trigger, &utc()).unwrap(), &utc());
+        for (spec, expected) in [
+            ("cron 30 9 * * *", "Daily at 09:30"),
+            ("cron 0 10 * * 1-5", "Weekdays at 10:00"),
+            ("cron 0 10 * * 0,6", "Weekends at 10:00"),
+            ("cron 0 10 * * 6,0", "Weekends at 10:00"),
+            ("cron 0 8 * * 1", "Mondays at 08:00"),
+            ("cron 0 8 * * 7", "Sundays at 08:00"),
+            ("cron 0 8 * * 1,3", "Mon, Wed at 08:00"),
+            ("cron 15 7 1 * *", "Monthly on the 1st at 07:15"),
+            ("cron 15 7 22 * *", "Monthly on the 22nd at 07:15"),
+            ("cron 15 7 13 * *", "Monthly on the 13th at 07:15"),
+            ("cron */15 * * * *", "Every 15 minutes"),
+            ("cron 0 */3 * * *", "Every 3 hours"),
+            ("cron 0 9 * 6 *", "cron 0 9 * 6 *"),
+            ("cron 0 9-17 * * 1-5", "cron 0 9-17 * * 1-5"),
+            ("every 2h", "Every 2 hours"),
+            ("every 1h", "Every hour"),
+            ("every 30m", "Every 30 minutes"),
+            ("every 3d", "Every 3 days"),
+        ] {
+            assert_eq!(words(spec), expected, "{spec}");
+        }
+    }
+
+    #[test]
     fn triggers_read_and_write_back() {
         for spec in [
             "every 30m",
@@ -1048,12 +1141,12 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("a3", "every 2h · next 19:00"),
+                ("a3", "Every 2 hours · next 19:00"),
                 ("a2", "Today 21:35 · in 3h"),
                 ("a5", "Tomorrow 09:00 · in 14h"),
                 ("a1", "When a worker finishes"),
                 ("a6", "When a task moves to in review"),
-                ("a4", "Paused · every 30m"),
+                ("a4", "Paused · Every 30 minutes"),
             ]
         );
         assert_eq!(

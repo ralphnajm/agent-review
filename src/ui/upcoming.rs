@@ -3,7 +3,7 @@
 //! and the paused ones muted below. Read live from the data (the `automation`
 //! entities the workspace follows); pausing, resuming, running now and
 //! deleting go through the bot's automation store, as its `automation_*`
-//! tools do. With none to come there's no panel.
+//! tools do (from a row's context menu). With none to come there's no panel.
 
 use std::cell::Cell;
 
@@ -13,8 +13,9 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Confirm, DialogFooter};
+use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use jiff::tz::TimeZone;
 
 use super::chat::ChatView;
@@ -23,7 +24,7 @@ use crate::clock::now;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::resize_handle::{Split, workspace_width};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_store::automations::{Action, Automation, Trigger, Upcoming, upcoming};
+use ar_store::automations::{Action, Automation, Upcoming, upcoming};
 use ar_store::bots::Bot;
 use ar_store::ui_state::Pane;
 
@@ -98,7 +99,7 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// One automation of the list: its mark and name, when it runs and how
+    /// One automation of the list: its name, when it runs and how
     /// many runs it has left, with what it does once opened.
     fn render_upcoming_row(&self, bot: &Bot, index: usize, item: &Upcoming, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
@@ -106,51 +107,9 @@ impl WorkspaceView {
         let key = format!("{}/{}", bot.id, automation.id);
         let open = self.upcoming_open.contains(&key);
         let paused = !automation.enabled;
-        let group = SharedString::from(format!("upcoming-{index}"));
-        let mark = match automation.trigger {
-            Trigger::Once { .. } => IconName::CalendarClock,
-            Trigger::Every { .. } | Trigger::Cron { .. } => IconName::Repeat,
-            Trigger::On { .. } => IconName::Zap,
-        };
-        let action = |id: &'static str, glyph: IconName, tip: &'static str| {
-            Button::new((id, index))
-                .icon(icon(glyph, IconSize::Sm))
-                .ghost()
-                .small()
-                .tooltip(tip)
-                .accessibility_label(tip)
-        };
         let (run, pause, delete) = (automation.clone(), automation.clone(), automation.clone());
         let (run_bot, pause_bot, delete_bot) = (bot.clone(), bot.clone(), bot.clone());
-        let actions = h_flex()
-            .gap_0p5()
-            .flex_none()
-            .when(!open, |this| this.opacity(0.).group_hover(group.clone(), |style| style.opacity(1.)))
-            .when(!paused, |this| {
-                this.child(action("upcoming-run", IconName::FastForward, "Run now").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.run_automation(&run_bot, &run, None, cx);
-                    },
-                )))
-            })
-            .child(
-                action(
-                    "upcoming-pause",
-                    if paused { IconName::Play } else { IconName::Pause },
-                    if paused { "Resume" } else { "Pause" },
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.pause_automation(&pause_bot, &pause.id, pause.enabled, cx);
-                })),
-            )
-            .child(action("upcoming-delete", IconName::Trash, "Delete").on_click(cx.listener(
-                move |_, _, window, cx| {
-                    cx.stop_propagation();
-                    Self::confirm_automation_delete(&delete_bot, &delete, window, cx);
-                },
-            )));
+        let view = cx.weak_entity();
         let when = match automation.runs_left() {
             Some(1) => format!("{} · 1 run left", item.when),
             Some(left) => format!("{} · {left} runs left", item.when),
@@ -161,7 +120,6 @@ impl WorkspaceView {
         v_flex()
             .id(("upcoming-row", index))
             .role(gpui::Role::ListItem)
-            .group(group)
             .px_2()
             .py_1p5()
             .gap_0p5()
@@ -177,22 +135,17 @@ impl WorkspaceView {
                 cx.notify();
             }))
             .child(
-                h_flex()
-                    .gap_2()
-                    .text(Text::Sm, cx)
-                    .child(icon(mark, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
-                    .child(
-                        div()
-                            .id(("upcoming-name", index))
-                            .role(gpui::Role::Label)
-                            .aria_value(automation.name.clone())
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(SharedString::from(automation.name.clone())),
-                    )
-                    .child(actions),
+                h_flex().gap_2().text(Text::Sm, cx).child(
+                    div()
+                        .id(("upcoming-name", index))
+                        .role(gpui::Role::Label)
+                        .aria_value(automation.name.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(SharedString::from(automation.name.clone())),
+                ),
             )
             .child(
                 div()
@@ -201,12 +154,44 @@ impl WorkspaceView {
                     .aria_value(when.clone())
                     // One line, as the name: a long day's words ("Tomorrow") mustn't move the rows.
                     .truncate()
-                    .pl_6()
                     .text(Text::Xs, cx)
                     .text_color(if item.missed { theme.warning } else { theme.muted_foreground })
                     .child(SharedString::from(when)),
             )
             .children(what)
+            .context_menu(move |menu, _, _| {
+                let (run, run_bot, view) = (run.clone(), run_bot.clone(), view.clone());
+                let (pause, pause_bot, pause_view) = (pause.clone(), pause_bot.clone(), view.clone());
+                let (delete, delete_bot, delete_view) = (delete.clone(), delete_bot.clone(), view.clone());
+                menu.when(!paused, |menu| {
+                    menu.item(PopupMenuItem::new("Run now").icon(icon(IconName::FastForward, IconSize::Sm)).on_click(
+                        move |_, _, cx| {
+                            let _ = view.update(cx, |this, cx| this.run_automation(&run_bot, &run, None, cx));
+                        },
+                    ))
+                })
+                .item(
+                    PopupMenuItem::new(if paused { "Resume" } else { "Pause" })
+                        .icon(icon(if paused { IconName::Play } else { IconName::Pause }, IconSize::Sm))
+                        .on_click(move |_, _, cx| {
+                            let _ = pause_view
+                                .update(cx, |this, cx| this.pause_automation(&pause_bot, &pause.id, pause.enabled, cx));
+                        }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new("Delete…").icon(icon(IconName::Trash, IconSize::Sm)).danger().on_click(
+                        move |_, window, cx| {
+                            // Let the menu dismiss and restore focus before opening the dialog.
+                            let (view, bot, delete) = (delete_view.clone(), delete_bot.clone(), delete.clone());
+                            window.defer(cx, move |window, cx| {
+                                let _ =
+                                    view.update(cx, |_, cx| Self::confirm_automation_delete(&bot, &delete, window, cx));
+                            });
+                        },
+                    ),
+                )
+            })
             .into_any_element()
     }
 
