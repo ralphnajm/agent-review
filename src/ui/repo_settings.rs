@@ -65,6 +65,11 @@ impl RepoSettingsView {
         self.embedded = true;
     }
 
+    /// The agent whose setup is shown.
+    pub fn agent_kind(&self) -> Option<ar_agents::AgentKind> {
+        self.agent.as_ref().map(|agent| agent.kind)
+    }
+
     pub fn repo(&self) -> &Path {
         &self.repo
     }

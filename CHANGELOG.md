@@ -152,6 +152,9 @@ same on Linux, macOS and Windows.
 - Bots can report a review's squash merge from a conversation outside its repository.
 - Escape keeps your partial answers to a held question even if you restart Agent Hub before reopening it.
 - An agent switched on in Settings → Agents is offered at once, and the chat composer’s agent picker includes it in a chat already open. It stays available and shows the selected agent’s name when its models are unavailable.
+- File history opens the diff of a file whose name has quotation marks or odd characters (café "notes".txt) instead of falsely reporting unchanged lines.
+- Selecting a saved file tab in Repos shows that file even after you collapsed its repo and restarted with another repo selected.
+- A repo's Settings tab follows the agents you have on: turning Claude Code off shows the setup of the next agent, and the app follows an agent switched on or off in Settings at once.
 - A remote MCP server that failed (an expired sign-in answers 401) offers Sign in in Settings → MCP servers, as one that needs a sign-in does.
 - Claude's sessions keep Claude in Chrome: when Claude Code's own setting turns it on (`claudeInChromeDefaultEnabled` in `~/.claude.json`, or in `CLAUDE_CONFIG_DIR`'s), the browser tools are there in Agent Hub's sessions too. They were lost before.
 - Questions an agent asked before Agent Hub quit are still questions after it starts again: they wait for you with the answers you had picked, and the agent gets your answers instead of asking again. Before, they became a dead "Not answered" card and the agent asked a duplicate that, once skipped to reach the message box, it took as declined. Escape puts such questions away to write a message first; Skip declines them.

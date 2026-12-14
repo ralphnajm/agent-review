@@ -235,11 +235,15 @@ impl Store {
 }
 
 /// Which settings changed between two snapshots read by a live query.
-pub fn changes(before: &Settings, after: &Settings) -> Vec<Change> {
-    let (before, after) = (to_json(before), to_json(after));
+pub fn changes(was: &Settings, now: &Settings) -> Vec<Change> {
+    let (before, after) = (to_json(was), to_json(now));
     schema::defs()
         .iter()
-        .filter(|def| def.stored() && setting(&before, def) != setting(&after, def))
+        .filter(|def| match &def.kind {
+            // The enabled agents are one list, so a switch changes with it.
+            Kind::AgentSwitch(kind) => was.agent_enabled(*kind) != now.agent_enabled(*kind),
+            _ => def.stored() && setting(&before, def) != setting(&after, def),
+        })
         .map(|def| Change::Setting(def.id.clone()))
         .collect()
 }
@@ -319,6 +323,16 @@ mod tests {
 
     use super::super::{OnStart, ThemeMode, WindowGeometry};
     use super::*;
+
+    #[test]
+    fn turning_an_agent_off_is_a_change() {
+        let on =
+            Settings { agents: vec![ar_agents::AgentKind::Claude, ar_agents::AgentKind::Codex], ..Settings::default() };
+        let mut off = on.clone();
+        off.agents.retain(|agent| *agent != ar_agents::AgentKind::Claude);
+        assert_eq!(changes(&on, &off), [Change::Setting("agents.claude.enabled".to_owned())]);
+        assert_eq!(changes(&off, &off), []);
+    }
 
     #[test]
     fn a_new_store_has_the_defaults() {

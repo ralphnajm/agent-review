@@ -61,20 +61,17 @@ impl WorkspaceView {
 
     /// Shows what the tab showing in `repo` is, the file in the viewer, and notes the file open.
     pub(super) fn tab_shown(&mut self, repo: &Path, cx: &mut Context<Self>) {
-        let active = self.active_tab(repo);
-        if let Some(panel) = self.repo_files.get(repo).cloned() {
-            match &active {
-                Some(RepoTab::File { path }) if panel.read(cx).open_path() != Some(path.as_str()) => {
-                    panel.update(cx, |panel, cx| panel.reveal(path.clone(), None, cx));
-                }
-                Some(RepoTab::File { .. }) => {}
-                _ if panel.read(cx).has_open() => panel.update(cx, super::files::FilesPanel::close),
-                _ => {}
+        let file = if let Some(RepoTab::File { path }) = self.active_tab(repo) {
+            let panel = self.repo_panel(repo, cx);
+            if panel.read(cx).open_path() != Some(path.as_str()) {
+                panel.update(cx, |panel, cx| panel.reveal(path.clone(), None, cx));
             }
-        }
-        let file = match active {
-            Some(RepoTab::File { path }) => Some(path),
-            _ => None,
+            Some(path)
+        } else {
+            if let Some(panel) = self.repo_files.get(repo).filter(|panel| panel.read(cx).has_open()) {
+                panel.update(cx, super::files::FilesPanel::close);
+            }
+            None
         };
         self.sidebar.repo_page = Some(RepoPage { repo: repo.to_path_buf(), file });
         cx.notify();
@@ -295,10 +292,15 @@ impl WorkspaceView {
     /// A repo's settings tab: its worktrees and agent setup, and Remove repo.
     fn render_settings_tab(&mut self, repo: &Path, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let view = if let Some(view) = self.repo_settings_tabs.get(repo) {
+        // Follows the agents enabled now: a view made for another agent is made again.
+        let agent = self.agents.first().cloned();
+        let current = self
+            .repo_settings_tabs
+            .get(repo)
+            .filter(|view| view.read(cx).agent_kind() == agent.as_ref().map(|agent| agent.kind));
+        let view = if let Some(view) = current {
             view.clone()
         } else {
-            let agent = self.agents.first().cloned();
             let at = repo.to_path_buf();
             let view = cx.new(|cx| {
                 let mut view = RepoSettingsView::new(at, agent, cx);

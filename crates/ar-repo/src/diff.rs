@@ -492,9 +492,9 @@ fn parse_extended_header(line: &str, file: &mut FileDiff) {
     } else if let Some(mode) = line.strip_prefix("new mode ") {
         file.new_mode = Some(mode.to_owned());
     } else if let Some(path) = line.strip_prefix("rename from ").or_else(|| line.strip_prefix("copy from ")) {
-        file.old_path = Some(unquote(path));
+        file.old_path = Some(unquote_git_path(path));
     } else if let Some(path) = line.strip_prefix("rename to ").or_else(|| line.strip_prefix("copy to ")) {
-        file.new_path = Some(unquote(path));
+        file.new_path = Some(unquote_git_path(path));
     } else if let Some(path) = line.strip_prefix("--- ") {
         if let Some(path) = marker_path(path, "a/") {
             file.old_path = Some(path);
@@ -537,7 +537,7 @@ fn marker_path(raw: &str, prefix: &str) -> Option<String> {
     if raw == "/dev/null" {
         return None;
     }
-    let path = unquote(raw);
+    let path = unquote_git_path(raw);
     Some(path.strip_prefix(prefix).unwrap_or(&path).to_owned())
 }
 
@@ -561,7 +561,7 @@ fn parse_hunk_header(rest: &str) -> ((u32, u32), (u32, u32)) {
 }
 
 /// Removes C-style quoting that git applies to unusual paths.
-fn unquote(raw: &str) -> String {
+pub fn unquote_git_path(raw: &str) -> String {
     if raw.starts_with('"') { take_quoted(raw).0 } else { raw.to_owned() }
 }
 

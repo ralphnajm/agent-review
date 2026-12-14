@@ -325,22 +325,24 @@ impl Repo {
         let (skip, limit) = (format!("--skip={skip}"), format!("--max-count={limit}"));
         let output = self
             .command()
-            .args(["log", "--follow", "--name-only", &skip, &limit])
-            .arg("--format=%x1e%H%x1f%an%x1f%ae%x1f%at%x1f%s")
+            .args(["--literal-pathspecs", "log", "-z", "--follow", "--name-only", &skip, &limit])
+            .arg("--format=%x00%H%x1f%an%x1f%ae%x1f%at%x1f%s")
             .args(["HEAD", "--", path])
             .output()
             .context("Could not run git")?;
         if !output.status.success() {
             bail!("git log failed: {}", String::from_utf8_lossy(&output.stderr).trim());
         }
-        let text = String::from_utf8_lossy(&output.stdout);
-        Ok(text
-            .split('\x1e')
+        // The extra NUL before each commit separates it from the previous
+        // commit's paths. Git inserts one LF before the first path.
+        let fields: Vec<_> = output.stdout.split(|byte| *byte == 0).collect();
+        Ok(fields
+            .split(|field| field.is_empty())
             .filter_map(|record| {
-                let (head, files) = record.split_once('\n').unwrap_or((record, ""));
-                let commit = parse_commit(head.as_bytes())?;
-                let at = files.lines().find(|line| !line.is_empty()).unwrap_or(path).to_owned();
-                Some((commit, at))
+                let (head, files) = record.split_first()?;
+                let commit = parse_commit(head)?;
+                let at = files.first().and_then(|file| file.strip_prefix(b"\n")).unwrap_or(path.as_bytes());
+                Some((commit, String::from_utf8_lossy(at).into_owned()))
             })
             .collect())
     }
@@ -766,6 +768,27 @@ mod tests {
             ]
         );
         assert_eq!(repo.file_log("c.txt", 1, 1).unwrap().len(), 1);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn file_history_keeps_paths_with_quotes_and_newlines() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q", "-b", "main"]);
+        git(root, &["config", "core.quotePath", "true"]);
+        let old = "café \"notes\".txt";
+        let new = "\ncafé notes.txt";
+        std::fs::write(root.join(old), "notes\n").unwrap();
+        git(root, &["add", "--", old]);
+        git(root, &["commit", "-qm", "Start"]);
+        git(root, &["mv", "--", old, new]);
+        git(root, &["commit", "-qm", "Rename"]);
+
+        let repo = Repo::discover(root).unwrap();
+        let history: Vec<_> =
+            repo.file_log(new, 0, 10).unwrap().into_iter().map(|(commit, path)| (commit.subject, path)).collect();
+        assert_eq!(history, [("Rename".to_owned(), new.to_owned()), ("Start".to_owned(), old.to_owned())]);
     }
 
     #[test]

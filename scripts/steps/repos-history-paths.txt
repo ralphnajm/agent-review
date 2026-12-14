@@ -1,0 +1,16 @@
+# Git quotes paths with embedded quotes even when core.quotePath is off.
+# Both those paths and plain non-ASCII paths open their commit diffs.
+# setup: printf 'first\n' > "$REPO/café.txt" && printf 'first\n' > "$REPO/café \"notes\".txt" && git -C "$REPO" add -A && git -C "$REPO" commit -qm 'Add café files'
+click Repos
+click demo · main
+click Show files of demo
+click café.txt
+text History · café.txt
+click Add café files
+textmatch café\.txt @ [0-9a-f]{7}
+textmatch .*Diff.*café\.txt.*
+click café "notes".txt
+text History · café "notes".txt
+click Add café files
+textmatch café "notes"\.txt @ [0-9a-f]{7}
+textmatch .*Diff.*café "notes"\.txt.*

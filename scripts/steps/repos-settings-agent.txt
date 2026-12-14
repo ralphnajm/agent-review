@@ -1,0 +1,19 @@
+# A repo's open Settings tab follows the agents enabled in app Settings.
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
+# setup: mkdir -p "$REPO/.claude/commands" "$REPO/.agents/skills/codex-check" && printf 'Claude setup\n' > "$REPO/.claude/commands/claude-check.md" && printf '%s\n' '---' 'name: codex-check' 'description: Codex setup' '---' > "$REPO/.agents/skills/codex-check/SKILL.md"
+click Repos
+rclick demo · main · Uncommitted changes
+click Settings
+text Clean up now
+mark
+click Demo · Settings
+click Agents settings
+text Full access
+shot agents
+# Claude Code off: the repo's open Settings tab shows Codex's setup, not Claude's.
+click 1109 822
+within 10 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'agents' => ["codex"]
+click Repos
+text Demo · Settings
+within 20 sql SELECT count(*) FROM entities WHERE kind = 'repo_setup' AND id LIKE 'codex:%' => 1
+shot codex

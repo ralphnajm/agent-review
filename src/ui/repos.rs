@@ -84,7 +84,6 @@ impl WorkspaceView {
             self.sidebar.repo_page = None;
             return;
         }
-        self.repo_panel(&page.repo, cx);
         self.restore_tabs(&page.repo, page.file);
         self.tab_shown(&page.repo, cx);
     }
@@ -99,7 +98,7 @@ impl WorkspaceView {
     }
 
     /// The file tree and file view of `repo`, made when first needed, with its folders open as they were.
-    fn repo_panel(&mut self, repo: &Path, cx: &mut Context<Self>) -> Entity<FilesPanel> {
+    pub(super) fn repo_panel(&mut self, repo: &Path, cx: &mut Context<Self>) -> Entity<FilesPanel> {
         if let Some(panel) = self.repo_files.get(repo) {
             return panel.clone();
         }

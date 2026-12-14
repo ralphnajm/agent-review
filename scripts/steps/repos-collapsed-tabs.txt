@@ -1,0 +1,22 @@
+# A saved file tab opens even if its repo's tree is still collapsed after restart.
+# setup: alpha="$(dirname "$REPO")/alpha" && mkdir -p "$alpha" && printf 'alpha\n' > "$alpha/notes.txt" && git -C "$alpha" init -q -b trunk && git -C "$alpha" add -A && git -C "$alpha" commit -qm Start
+# setup: sed -i "s|\"repos\": \[|\"repos\": [\"$(dirname "$REPO")/alpha\", |" "$XDG/config/agent-hub/settings.json"
+click Repos
+click demo · main
+click Show files of demo
+click src
+click main.rs
+text src/main.rs
+click Hide files of demo
+click alpha · trunk
+text History · alpha
+restart
+text History · alpha
+click demo · main
+text History · demo
+text Show files of demo
+text Close main.rs
+click last main.rs
+text src/main.rs
+text History · src/main.rs
+text Show files of demo

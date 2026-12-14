@@ -30,6 +30,14 @@ enum Status {
     Failed(String),
 }
 
+fn file_at_path<'a>(files: &'a [DiffFile], path: &str) -> Option<&'a DiffFile> {
+    let find = |path: &str| files.iter().find(|file| file.path().as_str() == path);
+    // Older history entries and saved commit tabs may still have Git's quotes.
+    find(path).or_else(|| {
+        if path.starts_with('"') && path.ends_with('"') { find(&ar_repo::diff::unquote_git_path(path)) } else { None }
+    })
+}
+
 /// The diff open in a repo's diff tab.
 pub struct RepoDiff {
     root: PathBuf,
@@ -102,7 +110,7 @@ impl RepoDiff {
                 tracing::warn!("Couldn't read a commit's diff: {err}");
                 Vec::new()
             });
-            Some(files.into_iter().filter(|file| *file.path() == name).collect::<Vec<_>>())
+            Some(file_at_path(&files, &name).cloned().into_iter().collect::<Vec<_>>())
         });
         let asked = self.content.read(cx).get().iter().find(|request| request.content == content).cloned();
         let root = self.root.clone();
@@ -159,5 +167,26 @@ impl Render for RepoDiff {
             None if self.status == Status::Ready => body.child(diff_view::view(&self.diff).size_full()),
             None => body,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_same_diff_for_raw_and_saved_quoted_paths() {
+        let patch = r#"diff --git "a/caf\303\251 \"notes\".txt" "b/caf\303\251 \"notes\".txt"
+--- "a/caf\303\251 \"notes\".txt"
++++ "b/caf\303\251 \"notes\".txt"
+@@ -1 +1 @@
+-before
++after
+"#;
+        let files = DiffFile::parse(patch).unwrap();
+        let raw = r#"café "notes".txt"#;
+        let quoted = r#""caf\303\251 \"notes\".txt""#;
+        assert_eq!(file_at_path(&files, raw).unwrap().path().as_str(), raw);
+        assert_eq!(file_at_path(&files, quoted).unwrap().path().as_str(), raw);
     }
 }
