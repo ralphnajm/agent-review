@@ -146,6 +146,8 @@ same on Linux, macOS and Windows.
 
 ### Fixed
 - A ticket a bot made for another bot now shows its thread only under the bot it's assigned to in the sidebar, not under both.
+
+- A bot hears when a ticket is assigned to it, whether it was created for it or reassigned to it (by a bot, you, or a Linear sync): it gets a notice naming who assigned it, the ticket, its status and its priority, unless the bot did it itself. A bot given by name (`bot:Genie`) or by id reaches the same bot.
 - A ticket a bot made for itself by its name (`bot:Genie`) is now the bot's: its worker's plan, questions and permission requests go to the bot, not to you, and the bot's own plan on it is approved as written. Agents may name a bot by its id or its name (a name two bots share is refused, with their ids); a name no bot has is refused. Tickets already assigned by name are fixed when the app starts.
 - Restoring a done ticket's plan keeps it active when Agent Hub restarts.
 - Upcoming lists the actual run times for cron steps with uneven gaps, such as **At :00 and :35 every hour**.

@@ -81,6 +81,7 @@ impl WorkspaceView {
         self.follow_task_parties(cx);
         self.tasks_changed(cx);
         self.notify_task_requests(cx);
+        self.notify_bot_assignments(cx);
         cx.notify();
     }
 

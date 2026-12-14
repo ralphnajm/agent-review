@@ -315,6 +315,31 @@ mod tests {
         hub.read(|read| crate::data::history(read, id)).unwrap()
     }
 
+    /// AH-290: a ticket for `bot:Genie` and one for `bot:flagship-producer` reach the same bot.
+    #[test]
+    fn a_ticket_for_a_bot_by_name_or_id_is_one_assignment_of_that_bot_told_with_who_made_it() {
+        let hub = Hub::in_memory().unwrap();
+        store_bot(&hub, "flagship-producer", "Genie");
+        store_bot(&hub, "hubie", "Hubie");
+        let before = hub.read(crate::data::load).map(|tasks| crate::sync::bot_assignments(&tasks)).unwrap();
+        let hubie = Role::Bot { id: "hubie".into() };
+        let make = |assignee: &str| {
+            let new = NewTask { assignee: Assignee::Bot { id: assignee.into() }, agent: None, ..agent_task("Work") };
+            let create = TaskAction::new(hubie.clone(), Op::Create(new));
+            hub.apply(&crate::data::actor(&hubie), &create).unwrap();
+            create.take().and_then(|(applied, _)| applied.created).unwrap()
+        };
+        let (by_name, by_id) = (make("Genie"), make("flagship-producer"));
+        let tasks = hub.read(crate::data::load).unwrap();
+        let now = crate::sync::bot_assignments(&tasks);
+        let told = crate::sync::new_bot_assignments(&before, &now, |id| {
+            hub.read(|read| crate::data::history(read, id)).unwrap()
+        });
+        let by = Actor::Bot { id: "hubie".into() };
+        let genie = "flagship-producer".to_owned();
+        assert_eq!(told, [(by_name, genie.clone(), by.clone()), (by_id, genie, by)]);
+    }
+
     #[test]
     fn reassigning_a_running_ticket_replaces_its_participant_and_request_recipient() {
         let hub = Hub::in_memory().unwrap();

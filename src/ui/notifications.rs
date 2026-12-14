@@ -10,6 +10,7 @@ use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme as _, WindowExt as _};
 
 use ar_agents::Prompt;
+use ar_agents::delivery::{BotNotice, NoticeKind, Origin};
 use ar_agents::transcript::{Item, ToolStatus};
 use ar_store::threads::Participants;
 use ar_tasks::{Actor, Party, ReviewId, Status, Task, TaskId, Tasks, ThreadRef, sync::ThreadEvent};
@@ -320,6 +321,34 @@ impl WorkspaceView {
                 None => task_reason(task).to_owned(),
             };
             self.desktop_notify(title, reason, Opens::Task(id), cx);
+        }
+    }
+
+    /// Tells each bot of the tickets newly assigned to it by someone else, as
+    /// the operator is of theirs: from what the tasks hold, whichever way
+    /// they came to.
+    pub(super) fn notify_bot_assignments(&mut self, cx: &mut Context<Self>) {
+        let now = ar_tasks::sync::bot_assignments(self.tasks.tasks());
+        if now == self.bot_assignments {
+            return;
+        }
+        let new = ar_tasks::sync::new_bot_assignments(&self.bot_assignments, &now, |id| self.tasks.history(id));
+        self.bot_assignments = now;
+        for (id, bot, by) in new {
+            let Some(task) = self.tasks.tasks().get(id) else { continue };
+            let by = match &by {
+                Actor::Bot { id } => self.bot_name(id),
+                Actor::Operator => "the operator".to_owned(),
+                Actor::Person { id } => self.party_name(&Party::Person { id: id.clone() }),
+                Actor::Agent { thread } => format!("the agent of thread {}", thread.id),
+                Actor::App => "Agent Hub".to_owned(),
+                Actor::Host { host } => host.label().to_owned(),
+            };
+            let text = ar_tasks::sync::assigned_notice(task, &by);
+            let card = self.task_card(id, text.clone());
+            let notice =
+                BotNotice { group: id.to_string(), origin: Origin::Task, card, kind: NoticeKind::Assigned(text) };
+            self.queue_bot_notice(&bot, notice, cx);
         }
     }
 

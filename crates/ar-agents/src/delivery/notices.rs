@@ -30,10 +30,18 @@ pub struct BotNotice {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NoticeKind {
     Message(String),
+    /// A ticket was assigned to the bot.
+    Assigned(String),
     Comment,
     ReviewComment,
-    Status { path: Vec<String>, outcome: Option<String> },
-    Request { text: String, pending: Option<WorkerRequest> },
+    Status {
+        path: Vec<String>,
+        outcome: Option<String>,
+    },
+    Request {
+        text: String,
+        pending: Option<WorkerRequest>,
+    },
     Pause(PauseNotice),
 }
 
@@ -72,6 +80,9 @@ impl NoticeBatch {
                 }) =>
             {
                 return;
+            }
+            NoticeKind::Assigned(_) => {
+                self.entries.retain(|entry| !(entry.group == notice.group && matches!(entry.kind, NoticeKind::Assigned(_))));
             }
             NoticeKind::Pause(pause) => {
                 if let Some(index) = self.entries.iter().position(|entry| {
@@ -150,7 +161,7 @@ impl NoticeBatch {
         for entry in &self.entries {
             let mut card = entry.card.clone();
             let text = match &entry.kind {
-                NoticeKind::Message(text) => text.clone(),
+                NoticeKind::Message(text) | NoticeKind::Assigned(text) => text.clone(),
                 NoticeKind::Request { text, pending } => {
                     if pending.as_ref().zip(request_waits).is_some_and(|(request, waits)| !waits(request)) {
                         continue;
@@ -423,6 +434,18 @@ mod tests {
         assert_eq!(
             batch.render(None, None).unwrap().text,
             "Updates\n\nt14\n- Check the index\n- t14: in development → in review → done"
+        );
+    }
+
+    #[test]
+    fn an_assignment_is_told_once_per_ticket_in_a_batch() {
+        let assigned = |text: &str| notice("t15", text, NoticeKind::Assigned(text.to_owned()));
+        let mut batch = NoticeBatch::new("batch".into(), 0, assigned("Genie assigned t15 to you."));
+        batch.push(1, assigned("Genie assigned t15 to you."));
+        batch.push(2, notice("t16", "", NoticeKind::Assigned("Genie assigned t16 to you.".into())));
+        assert_eq!(
+            batch.render(None, None).unwrap().text,
+            "Updates\n\nt15\n- Genie assigned t15 to you.\n\nt16\n- Genie assigned t16 to you."
         );
     }
 }

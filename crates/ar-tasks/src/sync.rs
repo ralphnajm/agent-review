@@ -14,12 +14,13 @@
 //! it stopped with nothing running, the task is marked idle and whoever runs
 //! it hears ([`Effect::Stalled`]).
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::files::FileStore;
-use crate::history::{Cause, Change, Entry, PlanEvent};
-use crate::model::{Actor, ReviewChange, ReviewRequest, Status, Task, TaskId, ThreadRef};
+use crate::history::{Cause, Change, Entry, Field, PlanEvent};
+use crate::model::{Actor, Assignee, Priority, ReviewChange, ReviewRequest, Status, Task, TaskId, ThreadRef};
 use crate::plan::{PlanState, PlanVersion};
 use crate::review::{ReviewId, ReviewNews};
 use crate::tasks::{Applied, Op, Tasks};
@@ -689,6 +690,66 @@ fn agent_of(thread: &ThreadRef) -> Actor {
     Actor::Agent { thread: thread.clone() }
 }
 
+/// The open tickets assigned to a bot, by the bot's id.
+pub fn bot_assignments(tasks: &Tasks) -> BTreeMap<TaskId, String> {
+    tasks
+        .all()
+        .filter(|task| task.is_open() && !task.deleted)
+        .filter_map(|task| match &task.assignee {
+            Assignee::Bot { id } => Some((task.id, id.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Who made `history`'s ticket the assignee's: whoever created it or last
+/// changed its assignee. A ticket restored since wasn't assigned by that.
+pub fn assigner(history: &[Entry]) -> Option<&Actor> {
+    history
+        .iter()
+        .rev()
+        .find(|entry| {
+            matches!(entry.change, Change::Created | Change::Restored)
+                || matches!(entry.change, Change::Set { field: Field::Assignee, .. })
+        })
+        .filter(|entry| !matches!(entry.change, Change::Restored))
+        .map(|entry| &entry.actor)
+}
+
+/// The tickets `now` assigns to a bot that `before` didn't, with the bot's id
+/// and who assigned it: not a bot to itself, which needs no telling.
+pub fn new_bot_assignments(
+    before: &BTreeMap<TaskId, String>,
+    now: &BTreeMap<TaskId, String>,
+    history_of: impl Fn(TaskId) -> Vec<Entry>,
+) -> Vec<(TaskId, String, Actor)> {
+    now.iter()
+        .filter(|(id, bot)| before.get(id) != Some(bot))
+        .filter_map(|(id, bot)| {
+            let history = history_of(*id);
+            let by = assigner(&history)?.clone();
+            (by != Actor::Bot { id: bot.clone() }).then(|| (*id, bot.clone(), by))
+        })
+        .collect()
+}
+
+/// What a bot hears of a ticket assigned to it by `by` (named as people know them).
+pub fn assigned_notice(task: &Task, by: &str) -> String {
+    let priority = match task.priority {
+        Priority::Urgent => "urgent",
+        Priority::High => "high",
+        Priority::Normal => "normal",
+        Priority::Low => "low",
+    };
+    format!(
+        "{} assigned {} ({}) to you. Status: {}, priority: {priority}.",
+        capitalised(by),
+        task.id,
+        task.title,
+        task.status.label()
+    )
+}
+
 fn actor_name(actor: &Actor) -> String {
     match actor {
         Actor::Operator => "the operator".into(),
@@ -948,6 +1009,84 @@ mod tests {
 
     fn effects_of(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
         effects(tasks, applied)
+    }
+
+    fn log_of(log: &mut Vec<Entry>, applied: &Applied) {
+        log.extend(applied.entries.iter().map(|(_, entry)| entry.clone()));
+    }
+
+    fn for_bot(id: &str) -> NewTask {
+        NewTask { assignee: Assignee::Bot { id: id.into() }, agent: None, ..new("Work") }
+    }
+
+    fn assign(id: TaskId, bot: &str) -> Op {
+        Op::Assign { id, assignee: Some(Assignee::Bot { id: bot.into() }), agent: AgentChange::Keep }
+    }
+
+    #[test]
+    fn a_bot_is_told_of_a_ticket_made_for_it_by_another_but_not_by_itself() {
+        let mut tasks = Tasks::default();
+        let before = bot_assignments(&tasks);
+        let (mut theirs, mut own) = (Vec::new(), Vec::new());
+        let genie = Role::Bot { id: "genie".into() };
+        let made = tasks.apply(&genie, Op::Create(for_bot("hubie")), 1).unwrap();
+        log_of(&mut theirs, &made);
+        let mine = tasks.apply(&genie, Op::Create(for_bot("genie")), 2).unwrap();
+        log_of(&mut own, &mine);
+        let (theirs_id, own_id) = (made.created.unwrap(), mine.created.unwrap());
+        let now = bot_assignments(&tasks);
+        let told = new_bot_assignments(&before, &now, |id| if id == own_id { own.clone() } else { theirs.clone() });
+        assert_eq!(told, [(theirs_id, "hubie".to_owned(), Actor::Bot { id: "genie".into() })]);
+        // Nothing changed since: nothing is new.
+        let unchanged = new_bot_assignments(&now, &bot_assignments(&tasks), |_| theirs.clone());
+        assert_eq!(unchanged.len(), 0);
+    }
+
+    #[test]
+    fn a_bot_is_told_of_a_ticket_reassigned_to_it_by_someone_else_but_not_by_itself() {
+        let mut tasks = Tasks::default();
+        let id = tasks.apply(&Role::Operator, Op::Create(new("Work")), 1).unwrap().created.unwrap();
+        let mut log = Vec::new();
+        let before = bot_assignments(&tasks);
+        let by_operator = tasks.apply(&Role::Operator, assign(id, "hubie"), 2).unwrap();
+        log_of(&mut log, &by_operator);
+        let after = bot_assignments(&tasks);
+        let told = new_bot_assignments(&before, &after, |_| log.clone());
+        assert_eq!(told, [(id, "hubie".to_owned(), Actor::Operator)]);
+        // Genie takes it for itself.
+        let genie = Role::Bot { id: "genie".into() };
+        let by_itself = tasks.apply(&genie, assign(id, "genie"), 3).unwrap();
+        log_of(&mut log, &by_itself);
+        let taken = bot_assignments(&tasks);
+        assert_eq!(new_bot_assignments(&after, &taken, |_| log.clone()), []);
+        // Genie hands it back to Hubie: news to Hubie.
+        let handed = tasks.apply(&genie, assign(id, "hubie"), 4).unwrap();
+        log_of(&mut log, &handed);
+        let told = new_bot_assignments(&taken, &bot_assignments(&tasks), |_| log.clone());
+        assert_eq!(told, [(id, "hubie".to_owned(), Actor::Bot { id: "genie".into() })]);
+    }
+
+    #[test]
+    fn a_ticket_done_or_restored_isnt_an_assignment() {
+        let mut tasks = Tasks::default();
+        let made = tasks.apply(&Role::Operator, Op::Create(for_bot("hubie")), 1).unwrap();
+        let id = made.created.unwrap();
+        assert_eq!(bot_assignments(&tasks).len(), 1);
+        tasks.apply(&Role::Operator, Op::SetStatus { id, status: Status::Cancelled, comment: None }, 2).unwrap();
+        assert!(bot_assignments(&tasks).is_empty());
+        let mut log = Vec::new();
+        log_of(&mut log, &made);
+        log.push(Entry { at: 3, actor: Actor::Operator, change: Change::Restored });
+        assert_eq!(assigner(&log), None);
+    }
+
+    #[test]
+    fn the_assigned_notice_names_who_assigned_it_the_ticket_its_status_and_priority() {
+        let mut tasks = Tasks::default();
+        let id = tasks.apply(&Role::Operator, Op::Create(new("Fix it")), 1).unwrap().created.unwrap();
+        let text = assigned_notice(tasks.get(id).unwrap(), "Genie");
+        assert!(text.starts_with(&format!("Genie assigned {id} (Fix it) to you. Status: ")), "{text}");
+        assert!(text.ends_with(", priority: normal."), "{text}");
     }
 
     #[test]
