@@ -1,13 +1,17 @@
 # The global search, Ctrl+P from any screen: a file found by a few letters opens
 # in the open chat's file viewer, the tabs switch with Tab and a click, a ticket
-# found by its title opens its page, and Escape closes it.
+# found by its title opens its page, and Escape closes it. Files are searched in
+# every repo at once, each result says its repo, Enter opens it in its own repo,
+# and the repo chip narrows the search to one.
 # setup: mkdir -p "$XDG/data/agent-hub/tasks" && printf '%s\n' '{"version":2,"next":2,"tasks":[{"id":"t1","title":"Tune the palette ranking","purpose":"Rank what is typed the way an editor does.","status":"to_do","created_by":{"type":"operator"},"created":1,"updated":2}]}' > "$XDG/data/agent-hub/tasks/index.json"
-# From Conversations: files first, the first match chosen.
+# setup: site="$(dirname "$REPO")/site" && mkdir -p "$site" && printf '# Site\n' > "$site/README.md" && git -C "$site" init -q -b site-main && git -C "$site" add -A && git -C "$site" commit -qm "Start the site" && sed -i "s|\"repos\": \[\"$REPO\"\]|\"repos\": [\"$REPO\", \"$site\"]|" "$XDG/config/agent-hub/settings.json"
+# From Conversations: files of every repo, the open chat's repo first and chosen.
 key ctrl+p
 text Search Files
 shot open
 type READ
-text README.md
+text README.md · demo
+text README.md · site
 shot files
 key Return
 notext Search Files
@@ -27,18 +31,25 @@ shot ticket
 # From a screen with no chat, a file opens in Repos, in its repo.
 key ctrl+p
 type main
-text main.rs
+text main.rs · demo
 key Return
 notext Search Files
 text src/main.rs
 shot repo-file
-# Tabs wrap, clicking one switches, and Escape closes.
+# The same name in two repos: both show with their repo, and the one clicked opens in its own.
 key ctrl+p
-key shift+Tab
-text No conversations
-click Search Reviews
-text No reviews
-shot reviews
-key Escape
+type README
+text README.md · demo
+text README.md · site
+click README.md · site
 notext Search Files
-notext No reviews
+shot site-file
+# The repo chip narrows the results to one repo.
+key ctrl+p
+click All repos
+text site
+click site
+type README
+text README.md · site
+notext README.md · demo
+shot narrowed

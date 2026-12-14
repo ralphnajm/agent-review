@@ -67,8 +67,8 @@ pub enum Target {
     Document(DocId),
     Review(ReviewId),
     Conversation(ThreadRef),
-    /// Not an item: the repo the files are searched in, picked from the repo chip.
-    Repo(PathBuf),
+    /// Not an item: the repo the files are narrowed to, picked from the repo chip; none for all repos.
+    Repo(Option<PathBuf>),
 }
 
 /// One thing the search can find.
@@ -79,8 +79,10 @@ pub struct Row {
     pub key: Option<String>,
     /// A file's name, or the title of anything else.
     pub title: String,
-    /// What's muted beside the title: a file's folder, a review's repo and state.
+    /// What's muted beside the title: a file's folder, a review's state.
     pub detail: String,
+    /// The repo it belongs to, muted before the detail; none for an item without one.
+    pub repo: Option<String>,
     /// Its assignee or who it waits on, for the row's end.
     pub badge: Option<String>,
     /// A ticket's status, drawn as its icon.
@@ -98,6 +100,7 @@ impl Row {
             key: None,
             title: title.into(),
             detail: String::new(),
+            repo: None,
             badge: None,
             status: None,
             host: None,
@@ -114,6 +117,12 @@ impl Row {
     #[must_use]
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = detail.into();
+        self
+    }
+
+    #[must_use]
+    pub fn repo(mut self, repo: impl Into<String>) -> Self {
+        self.repo = Some(repo.into());
         self
     }
 
@@ -152,42 +161,78 @@ pub struct Hit {
     pub detail_marks: Vec<usize>,
 }
 
-/// A tab's rows with the text each is matched against, made once so every
-/// keystroke only ranks.
+/// Rows with the text each is matched against, made once so every keystroke
+/// only ranks.
+#[derive(Debug, Default)]
+struct Part {
+    rows: Vec<Row>,
+    texts: Vec<String>,
+}
+
+/// A tab's rows, in one part or several shared ones (the files of each repo,
+/// kept by the repo and borrowed by the index of all of them).
 #[derive(Debug, Clone, Default)]
 pub struct Index {
     files: bool,
-    rows: Vec<Row>,
-    texts: Vec<String>,
+    parts: Vec<Arc<Part>>,
 }
 
 impl Index {
     pub fn new(tab: Tab, rows: Vec<Row>) -> Self {
         let files = tab == Tab::Files;
         let texts = rows.iter().map(|row| text_of(row, files)).collect();
-        Self { files, rows, texts }
+        Self { files, parts: vec![Arc::new(Part { rows, texts })] }
     }
 
-    pub fn rows(&self) -> &[Row] {
-        &self.rows
+    /// The rows of `indexes` one after the other, sharing their rows and texts.
+    pub fn merge<'a>(indexes: impl IntoIterator<Item = &'a Self>) -> Self {
+        let mut merged = Self::default();
+        for index in indexes {
+            merged.files = index.files;
+            merged.parts.extend(index.parts.iter().cloned());
+        }
+        merged
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
+    pub fn rows(&self) -> impl Iterator<Item = &Row> {
+        self.parts.iter().flat_map(|part| part.rows.iter())
+    }
+
+    /// The row at `index`, counted over all the parts.
+    pub fn row(&self, mut index: usize) -> Option<&Row> {
+        for part in &self.parts {
+            if index < part.rows.len() {
+                return part.rows.get(index);
+            }
+            index -= part.rows.len();
+        }
+        None
     }
 
     /// The rows `query` matches, best first, at most `limit`. Without a query,
     /// the first rows in the order they were given. Tickets are also found by
     /// the words of their purpose, after those found by key and title.
     pub fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
-        let mut hits: Vec<Hit> = fuzzy::rank(query, &self.texts, limit)
+        let mut found = Vec::new();
+        let mut offset = 0;
+        for part in &self.parts {
+            for mut ranked in fuzzy::rank(query, &part.texts, limit) {
+                ranked.index += offset;
+                found.push(ranked);
+            }
+            offset += part.rows.len();
+        }
+        // Stable, so equal scores keep the parts' order.
+        found.sort_by_key(|ranked| std::cmp::Reverse(ranked.score));
+        found.truncate(limit);
+        let mut hits: Vec<Hit> = found
             .into_iter()
-            .map(|found| self.split(found.index, &found.positions))
+            .filter_map(|found| Some(self.split(found.index, self.row(found.index)?, &found.positions)))
             .collect();
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         if hits.len() < limit && !words.is_empty() {
             let found: HashSet<usize> = hits.iter().map(|hit| hit.index).collect();
-            let by_purpose = self.rows.iter().enumerate().filter(|(index, row)| {
+            let by_purpose = self.rows().enumerate().filter(|(index, row)| {
                 !found.contains(index) && {
                     let purpose = row.purpose.to_lowercase();
                     !purpose.is_empty() && words.iter().all(|word| purpose.contains(word))
@@ -198,9 +243,8 @@ impl Index {
         hits
     }
 
-    /// Where the matched letters of row `index`'s text (`positions`) fall in its parts.
-    fn split(&self, index: usize, positions: &[usize]) -> Hit {
-        let row = &self.rows[index];
+    /// Where the matched letters of `row`'s text (`positions`) fall in its parts.
+    fn split(&self, index: usize, row: &Row, positions: &[usize]) -> Hit {
         let mut hit = Hit { index, ..Hit::default() };
         if self.files {
             // `folder/name`: the folder's letters, a slash, then the name's.
@@ -245,7 +289,7 @@ fn text_of(row: &Row, file: bool) -> String {
 
 /// A row for each file of `entries`, those in `changed` first: with nothing
 /// typed, the files being worked on are what's offered.
-pub fn file_rows(folder: &Arc<Path>, entries: &[Entry], changed: &[String]) -> Vec<Row> {
+pub fn file_rows(folder: &Arc<Path>, repo: Option<&str>, entries: &[Entry], changed: &[String]) -> Vec<Row> {
     let files: HashSet<&str> = entries.iter().filter(|entry| !entry.is_dir).map(|entry| entry.path.as_str()).collect();
     let first = changed.iter().map(String::as_str).filter(|path| files.contains(path));
     let first: Vec<&str> = {
@@ -257,12 +301,38 @@ pub fn file_rows(folder: &Arc<Path>, entries: &[Entry], changed: &[String]) -> V
         .iter()
         .filter(|entry| !entry.is_dir && !already.contains(entry.path.as_str()))
         .map(|entry| entry.path.as_str());
-    first.iter().copied().chain(rest).map(|path| file_row(folder, path)).collect()
+    first.iter().copied().chain(rest).map(|path| file_row(folder, repo, path)).collect()
 }
 
-fn file_row(folder: &Arc<Path>, path: &str) -> Row {
+fn file_row(folder: &Arc<Path>, repo: Option<&str>, path: &str) -> Row {
     let (detail, name) = path.rsplit_once('/').unwrap_or(("", path));
-    Row::new(Target::File { folder: folder.clone(), path: path.to_owned() }, name).detail(detail)
+    let row = Row::new(Target::File { folder: folder.clone(), path: path.to_owned() }, name).detail(detail);
+    match repo {
+        Some(repo) => row.repo(repo),
+        None => row,
+    }
+}
+
+/// The folder's own name.
+fn folder_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
+}
+
+/// What each of `paths` is called in the search: its folder's name, with the
+/// parent folder's before it (`work/demo`) when another has the same name.
+pub fn repo_labels(paths: &[PathBuf]) -> Vec<String> {
+    let names: Vec<String> = paths.iter().map(|path| folder_name(path)).collect();
+    paths
+        .iter()
+        .zip(&names)
+        .map(|(path, name)| {
+            let same = names.iter().filter(|other| *other == name).count() > 1;
+            match path.parent().filter(|_| same) {
+                Some(parent) => format!("{}/{name}", folder_name(parent)),
+                None => name.clone(),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -280,7 +350,7 @@ mod tests {
     fn files(paths: &[&str], changed: &[&str]) -> Index {
         let entries: Vec<Entry> = paths.iter().map(|path| entry(path)).collect();
         let changed: Vec<String> = changed.iter().map(|path| (*path).to_owned()).collect();
-        Index::new(Tab::Files, file_rows(&folder(), &entries, &changed))
+        Index::new(Tab::Files, file_rows(&folder(), None, &entries, &changed))
     }
 
     fn ticket(id: u64, title: &str, purpose: &str) -> Row {
@@ -290,7 +360,7 @@ mod tests {
     #[test]
     fn a_file_is_its_name_with_its_folder() {
         let index = files(&["src/ui/chat.rs", "README.md"], &[]);
-        let rows = index.rows();
+        let rows: Vec<&Row> = index.rows().collect();
         assert_eq!((rows[0].title.as_str(), rows[0].detail.as_str()), ("chat.rs", "src/ui"));
         assert_eq!((rows[1].title.as_str(), rows[1].detail.as_str()), ("README.md", ""));
         assert_eq!(rows[0].target, Target::File { folder: folder(), path: "src/ui/chat.rs".into() });
@@ -312,20 +382,21 @@ mod tests {
     fn the_name_beats_a_folder_match() {
         let index = files(&["chat/other.rs", "src/chat.rs"], &[]);
         let hits = index.search("chat", 10);
-        assert_eq!(index.rows()[hits[0].index].title, "chat.rs");
+        assert_eq!(index.row(hits[0].index).unwrap().title, "chat.rs");
     }
 
     #[test]
     fn no_query_keeps_the_order_with_changed_files_first() {
         let index = files(&["a.rs", "b.rs", "c/d.rs"], &["c/d.rs", "gone.rs", "c/d.rs"]);
-        let order: Vec<&str> = index.search("", 10).iter().map(|hit| index.rows()[hit.index].title.as_str()).collect();
+        let order: Vec<&str> =
+            index.search("", 10).iter().map(|hit| index.row(hit.index).unwrap().title.as_str()).collect();
         assert_eq!(order, ["d.rs", "a.rs", "b.rs"]);
     }
 
     #[test]
     fn folders_are_not_files() {
         let entries = vec![Entry { name: "src".into(), path: "src".into(), is_dir: true }, entry("src/main.rs")];
-        let rows = file_rows(&folder(), &entries, &[]);
+        let rows = file_rows(&folder(), None, &entries, &[]);
         assert_eq!(rows.len(), 1);
     }
 
@@ -378,7 +449,55 @@ mod tests {
         let rows = vec![Row::new(Target::Review(ReviewId(3)), "Fix it").key("CR-3").host(Host::Github)];
         let index = Index::new(Tab::Reviews, rows);
         let hit = &index.search("fix", 10)[0];
-        assert_eq!(index.rows()[hit.index].host, Some(Host::Github));
+        assert_eq!(index.row(hit.index).unwrap().host, Some(Host::Github));
+    }
+
+    #[test]
+    fn a_file_carries_its_repo() {
+        let entries = vec![entry("src/a.rs")];
+        let rows = file_rows(&folder(), Some("demo"), &entries, &[]);
+        assert_eq!(rows[0].repo.as_deref(), Some("demo"));
+        assert_eq!(rows[0].detail, "src");
+    }
+
+    fn repo_files(repo: &str, paths: &[&str]) -> Index {
+        let folder: Arc<Path> = Arc::from(Path::new("/").join(repo));
+        let entries: Vec<Entry> = paths.iter().map(|path| entry(path)).collect();
+        Index::new(Tab::Files, file_rows(&folder, Some(repo), &entries, &[]))
+    }
+
+    fn repo_of(index: &Index, hit: &Hit) -> String {
+        index.row(hit.index).unwrap().repo.clone().unwrap()
+    }
+
+    #[test]
+    fn repos_merge_in_order_and_rank_together() {
+        let demo = repo_files("demo", &["README.md", "src/main.rs"]);
+        let site = repo_files("site", &["README.md", "src/readme_more.rs"]);
+        let all = Index::merge([&demo, &site]);
+        let order: Vec<String> = all.search("", 10).iter().map(|hit| repo_of(&all, hit)).collect();
+        assert_eq!(order, ["demo", "demo", "site", "site"]);
+        let hits = all.search("README.md", 10);
+        assert_eq!(repo_of(&all, &hits[0]), "demo");
+        assert_eq!(repo_of(&all, &hits[1]), "site", "equal scores keep the repos' order");
+        assert_eq!(hits[1].title_marks, vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(all.row(3).unwrap().title, "readme_more.rs");
+        assert!(all.row(4).is_none());
+    }
+
+    #[test]
+    fn merged_results_stay_within_the_limit() {
+        let paths: Vec<String> = (0..300).map(|n| format!("dir/file{n}.rs")).collect();
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let all = Index::merge([&repo_files("a", &paths), &repo_files("b", &paths)]);
+        assert_eq!(all.search("", LIMIT).len(), LIMIT);
+        assert_eq!(all.search("file", LIMIT).len(), LIMIT);
+    }
+
+    #[test]
+    fn repos_with_one_name_are_told_apart_by_their_parent() {
+        let paths: Vec<PathBuf> = ["/a/demo", "/b/demo", "/c/site"].map(PathBuf::from).to_vec();
+        assert_eq!(repo_labels(&paths), ["a/demo", "b/demo", "site"]);
     }
 
     #[test]

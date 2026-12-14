@@ -36,20 +36,31 @@ const WIDTH: f32 = 640.;
 pub enum QuickOpenEvent {
     /// Open what the row chosen stands for.
     Open(Target),
-    /// Search the files of this repo instead.
-    Repo(PathBuf),
 }
 
 impl EventEmitter<QuickOpenEvent> for QuickOpen {}
 
-/// What the tabs other than Files find, and the repos the files can be of.
+/// What the tabs other than Files find.
 #[derive(Default)]
 pub struct Sources {
     pub tickets: Vec<Row>,
     pub documents: Vec<Row>,
     pub reviews: Vec<Row>,
     pub conversations: Vec<Row>,
-    pub repos: Vec<PathBuf>,
+}
+
+/// One repo's files: followed while the palette is open, an index of its own
+/// that the index of all the repos borrows.
+struct RepoFiles {
+    path: PathBuf,
+    /// What its files' rows call it.
+    label: String,
+    folder: Entity<Folder>,
+    /// The entries the rows were made of, or are being made of.
+    entries: Option<Arc<[Entry]>>,
+    index: Option<Arc<Index>>,
+    building: Option<Task<()>>,
+    watch: Option<Subscription>,
 }
 
 pub struct QuickOpen {
@@ -58,14 +69,12 @@ pub struct QuickOpen {
     input: Entity<InputState>,
     /// Each tab's rows, ready to rank. Files stay from one showing to the next.
     indexes: HashMap<Tab, Arc<Index>>,
-    /// Where the files are, while the palette is open they're followed.
-    folder: Option<Entity<Folder>>,
-    folder_watch: Option<Subscription>,
-    /// The entries the files' rows were made of, or are being made of.
-    entries: Option<Arc<[Entry]>>,
-    building: Option<Task<()>>,
-    /// The repos the repo chip offers, as rows to search.
-    repos: Arc<Index>,
+    /// Every repo's files, the repo shown first at the top. While the palette is open they're followed.
+    repos: Vec<RepoFiles>,
+    /// The one repo the files are narrowed to; none for all of them.
+    filter: Option<PathBuf>,
+    /// What the repo chip offers, as rows to search: all repos, then each.
+    choices: Arc<Index>,
     choosing_repo: bool,
     hits: Vec<Hit>,
     selected: usize,
@@ -88,11 +97,9 @@ impl QuickOpen {
             tab: Tab::Files,
             input,
             indexes: HashMap::new(),
-            folder: None,
-            folder_watch: None,
-            entries: None,
-            building: None,
-            repos: Arc::default(),
+            repos: Vec::new(),
+            filter: None,
+            choices: Arc::default(),
             choosing_repo: false,
             hits: Vec::new(),
             selected: 0,
@@ -107,12 +114,14 @@ impl QuickOpen {
         self.shown
     }
 
-    /// Opens on Files with nothing typed. The files last read show at once
-    /// while they're read again in the background.
+    /// Opens on Files with nothing typed, in every repo. The files last read
+    /// show at once while they're read again in the background. `primary` is
+    /// the folder whose files come first.
     pub fn show(
         &mut self,
         sources: Sources,
-        folder: Option<Entity<Folder>>,
+        repos: Vec<(PathBuf, Entity<Folder>)>,
+        primary: Option<Entity<Folder>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -120,71 +129,115 @@ impl QuickOpen {
         self.shown = true;
         self.tab = Tab::Files;
         self.choosing_repo = false;
+        self.filter = None;
         self.indexes.insert(Tab::Tickets, Arc::new(Index::new(Tab::Tickets, sources.tickets)));
         self.indexes.insert(Tab::Documents, Arc::new(Index::new(Tab::Documents, sources.documents)));
         self.indexes.insert(Tab::Reviews, Arc::new(Index::new(Tab::Reviews, sources.reviews)));
         self.indexes.insert(Tab::Conversations, Arc::new(Index::new(Tab::Conversations, sources.conversations)));
-        let repos = sources
-            .repos
+        let paths: Vec<PathBuf> = repos.iter().map(|(path, _)| path.clone()).collect();
+        let labels = crate::quick_open::repo_labels(&paths);
+        let mut entries: Vec<(PathBuf, String, Entity<Folder>)> =
+            repos.into_iter().zip(labels).map(|((path, folder), label)| (path, label, folder)).collect();
+        if let Some(primary) = primary {
+            let path = primary.read(cx).path().to_path_buf();
+            match entries.iter().position(|(repo, ..)| *repo == path) {
+                Some(at) => {
+                    let first = entries.remove(at);
+                    entries.insert(0, first);
+                }
+                None => entries.insert(0, (path.clone(), path_name(&path), primary)),
+            }
+        }
+        let mut before = std::mem::take(&mut self.repos);
+        self.repos = entries
             .into_iter()
-            .map(|repo| {
-                let name = path_name(&repo);
-                let detail = repo.parent().map_or_default(|parent| parent.display().to_string());
-                Row::new(Target::Repo(repo), name).detail(detail)
+            .map(|(path, label, folder)| {
+                // What was read of it before stays until it's read again.
+                let had = before.iter().position(|repo| repo.path == path && repo.folder == folder);
+                let kept = had.map(|at| before.swap_remove(at)).filter(|repo| repo.label == label);
+                let (entries, index) = kept.map_or((None, None), |repo| (repo.entries, repo.index));
+                RepoFiles { path, label, folder, entries, index, building: None, watch: None }
             })
             .collect();
-        self.repos = Arc::new(Index::new(Tab::Conversations, repos));
+        let mut choices = vec![Row::new(Target::Repo(None), "All repos")];
+        choices.extend(self.repos.iter().map(|repo| {
+            let detail = repo.path.parent().map_or_default(|parent| parent.display().to_string());
+            Row::new(Target::Repo(Some(repo.path.clone())), path_name(&repo.path)).detail(detail)
+        }));
+        self.choices = Arc::new(Index::new(Tab::Conversations, choices));
         self.input.update(cx, |input, cx| {
             input.set_value("", window, cx);
             input.focus(window, cx);
         });
-        self.follow(folder, cx);
+        for at in 0..self.repos.len() {
+            let path = self.repos[at].path.clone();
+            let folder = self.repos[at].folder.clone();
+            let watched = path.clone();
+            self.repos[at].watch = Some(cx.observe(&folder, move |this, _, cx| this.read_files(&watched, cx)));
+            self.read_files(&path, cx);
+        }
+        self.merge_files();
         self.hits.clear();
         self.selected = 0;
         self.search(cx);
         cx.notify();
     }
 
-    /// Searches the files of `folder`, the index it last had shown until its own is ready.
-    pub fn follow(&mut self, folder: Option<Entity<Folder>>, cx: &mut Context<Self>) {
-        let same = self.folder.as_ref().map(Entity::entity_id) == folder.as_ref().map(Entity::entity_id);
-        if !same {
-            self.indexes.remove(&Tab::Files);
-            self.entries = None;
-            self.building = None;
-        }
-        self.folder_watch = folder.as_ref().map(|folder| cx.observe(folder, |this, _, cx| this.read_files(cx)));
-        self.folder = folder;
-        self.read_files(cx);
-    }
-
-    /// Makes the files' rows again if the folder's index is another than they were made of.
-    fn read_files(&mut self, cx: &mut Context<Self>) {
-        let Some(folder) = self.folder.clone() else { return };
+    /// Makes `path`'s files' rows again if the repo's index is another than they were made of.
+    fn read_files(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(repo) = self.repos.iter_mut().find(|repo| repo.path == path) else { return };
+        let folder = repo.folder.clone();
         let Some(entries) = folder.update(cx, Folder::index) else { return };
-        if self.entries.as_ref().is_some_and(|have| Arc::ptr_eq(have, &entries)) {
+        if repo.entries.as_ref().is_some_and(|have| Arc::ptr_eq(have, &entries)) {
             return;
         }
-        self.entries = Some(entries.clone());
-        let path: Arc<Path> = Arc::from(folder.read(cx).path());
+        repo.entries = Some(entries.clone());
+        let root: Arc<Path> = Arc::from(folder.read(cx).path());
+        let label = repo.label.clone();
         let changed: Vec<String> = folder.read(cx).changes.files.iter().map(|file| file.path.clone()).collect();
         let work = cx.background_spawn(async move {
-            Index::new(Tab::Files, crate::quick_open::file_rows(&path, &entries, &changed))
+            Index::new(Tab::Files, crate::quick_open::file_rows(&root, Some(&label), &entries, &changed))
         });
-        self.building = Some(cx.spawn(async move |this, cx| {
+        let path = path.to_path_buf();
+        let own = path.clone();
+        let task = cx.spawn(async move |this, cx| {
             let index = work.await;
             let _ = this.update(cx, |this, cx| {
-                this.indexes.insert(Tab::Files, Arc::new(index));
-                this.building = None;
+                if let Some(repo) = this.repos.iter_mut().find(|repo| repo.path == own) {
+                    repo.index = Some(Arc::new(index));
+                    repo.building = None;
+                }
+                this.merge_files();
                 if this.tab == Tab::Files {
                     this.search(cx);
                 }
             });
-        }));
+        });
+        if let Some(repo) = self.repos.iter_mut().find(|repo| repo.path == path) {
+            repo.building = Some(task);
+        }
+    }
+
+    /// The index of every repo's files, from the repos read so far; each
+    /// repo's rows are shared with it, not copied.
+    fn merge_files(&mut self) {
+        let parts: Vec<&Index> = self.repos.iter().filter_map(|repo| repo.index.as_deref()).collect();
+        if parts.is_empty() {
+            self.indexes.remove(&Tab::Files);
+        } else {
+            let merged = Index::merge(parts);
+            self.indexes.insert(Tab::Files, Arc::new(merged));
+        }
     }
 
     fn active_index(&self) -> Option<Arc<Index>> {
-        if self.choosing_repo { Some(self.repos.clone()) } else { self.indexes.get(&self.tab).cloned() }
+        if self.choosing_repo {
+            return Some(self.choices.clone());
+        }
+        match (&self.filter, self.tab) {
+            (Some(path), Tab::Files) => self.repos.iter().find(|repo| repo.path == *path)?.index.clone(),
+            _ => self.indexes.get(&self.tab).cloned(),
+        }
     }
 
     /// Ranks the rows for what's typed, in the background; a search not done is dropped.
@@ -253,7 +306,9 @@ impl QuickOpen {
         self.choosing_repo = false;
         self.searching = None;
         // Not followed while closed: nothing reads the files again for it.
-        self.folder_watch = None;
+        for repo in &mut self.repos {
+            repo.watch = None;
+        }
         if let Some(focus) = self.previous_focus.take().filter(|focus| focus.is_rendered(window)) {
             focus.focus(window, cx);
         } else {
@@ -276,13 +331,15 @@ impl QuickOpen {
 
     fn open_at(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.active_index() else { return };
-        let Some(row) = self.hits.get(at).and_then(|hit| index.rows().get(hit.index)) else { return };
+        let Some(row) = self.hits.get(at).and_then(|hit| index.row(hit.index)) else { return };
         match row.target.clone() {
             Target::Repo(repo) => {
+                self.filter = repo;
                 self.choosing_repo = false;
                 self.input.update(cx, |input, cx| input.set_value("", window, cx));
                 self.hits.clear();
-                cx.emit(QuickOpenEvent::Repo(repo));
+                self.search(cx);
+                cx.notify();
             }
             target => {
                 self.close(window, cx);
@@ -332,9 +389,15 @@ impl QuickOpen {
         h_flex()
             .id(("quick-open-row", at))
             .role(gpui::Role::ListItem)
-            .aria_label(SharedString::from(match &row.key {
-                Some(key) => format!("{key} {}", row.title),
-                None => row.title.clone(),
+            .aria_label(SharedString::from({
+                let name = match &row.key {
+                    Some(key) => format!("{key} {}", row.title),
+                    None => row.title.clone(),
+                };
+                match &row.repo {
+                    Some(repo) => format!("{name} · {repo}"),
+                    None => name,
+                }
             }))
             .h(px(ROW_HEIGHT))
             .flex_none()
@@ -362,18 +425,27 @@ impl QuickOpen {
                     .child(marked(key, &hit.key_marks, cx))
             }))
             .child(div().flex_none().max_w_2_3().truncate().child(marked(&row.title, &hit.title_marks, cx)))
-            .when(!row.detail.is_empty(), |this| {
-                this.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text(Text::Sm, cx)
-                        .text_color(theme.muted_foreground)
-                        .child(marked(&row.detail, &hit.detail_marks, cx)),
-                )
-            })
-            .when(row.detail.is_empty(), |this| this.child(div().flex_1()))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .text(Text::Sm, cx)
+                    .text_color(theme.muted_foreground)
+                    .children(
+                        row.repo.as_ref().map(|repo| {
+                            div().flex_none().max_w_1_3().truncate().child(SharedString::from(repo.clone()))
+                        }),
+                    )
+                    .when(row.repo.is_some() && !row.detail.is_empty(), |this| this.child(div().flex_none().child("·")))
+                    .when(!row.detail.is_empty(), |this| {
+                        this.child(div().flex_1().min_w_0().truncate().child(marked(
+                            &row.detail,
+                            &hit.detail_marks,
+                            cx,
+                        )))
+                    }),
+            )
             .children(row.badge.as_ref().map(|badge| {
                 div()
                     .flex_none()
@@ -393,7 +465,7 @@ impl QuickOpen {
                 .hits
                 .iter()
                 .enumerate()
-                .filter_map(|(at, hit)| Some(self.render_row(at, hit, index.rows().get(hit.index)?, cx)))
+                .filter_map(|(at, hit)| Some(self.render_row(at, hit, index.row(hit.index)?, cx)))
                 .collect(),
             None => Vec::new(),
         };
@@ -434,10 +506,13 @@ impl QuickOpen {
         }
     }
 
-    /// The repo the files are of, to change: its slot is there on every tab.
+    /// The repo the files are narrowed to, to change: its slot is there on every tab.
     fn render_repo_chip(&self, cx: &mut Context<Self>) -> AnyElement {
-        let name = self.folder.as_ref().map(|folder| path_name(folder.read(cx).path()));
-        let chip = name.filter(|_| self.tab == Tab::Files && !self.repos.is_empty()).map(|name| {
+        let name = match &self.filter {
+            Some(path) => self.repos.iter().find(|repo| repo.path == *path).map(|repo| repo.label.clone()),
+            None => Some("All repos".to_owned()),
+        };
+        let chip = name.filter(|_| self.tab == Tab::Files && self.repos.len() > 1).map(|name| {
             Button::new("quick-open-repo")
                 .ghost()
                 .small()
@@ -555,8 +630,10 @@ impl WorkspaceView {
             return;
         }
         let sources = self.quick_sources(cx);
-        let folder = self.quick_folder(cx);
-        self.quick_open.update(cx, |palette, cx| palette.show(sources, folder, window, cx));
+        let primary = self.quick_folder(cx);
+        let repos: Vec<(PathBuf, Entity<Folder>)> =
+            self.quick_repos().into_iter().map(|repo| (repo.clone(), self.folder(&repo, cx))).collect();
+        self.quick_open.update(cx, |palette, cx| palette.show(sources, repos, primary, window, cx));
     }
 
     /// The folder whose files are searched first: the open chat's workspace, else the repo
@@ -587,9 +664,21 @@ impl WorkspaceView {
         Some(self.folder(&path, cx))
     }
 
+    /// The repos whose files are searched, by name.
+    fn quick_repos(&self) -> Vec<PathBuf> {
+        let mut repos: Vec<PathBuf> =
+            self.workspace.repos().iter().filter(|repo| repo_of(Some(repo)).is_some()).cloned().collect();
+        repos.sort_by_key(|repo| path_name(repo).to_lowercase());
+        repos
+    }
+
     /// What the tabs but Files find, from what's loaded: nothing is read from elsewhere.
     fn quick_sources(&self, cx: &App) -> Sources {
         let tasks = self.tasks.tasks();
+        let repos = self.quick_repos();
+        let labels: HashMap<PathBuf, String> =
+            repos.iter().cloned().zip(crate::quick_open::repo_labels(&repos)).collect();
+        let label = |repo: &Path| labels.get(repo).cloned().unwrap_or_else(|| path_name(repo));
         let mut open: Vec<&ar_tasks::Task> = tasks.all().filter(|task| task.is_open()).collect();
         let mut closed: Vec<&ar_tasks::Task> = tasks.all().filter(|task| !task.is_open()).collect();
         open.sort_by_key(|task| std::cmp::Reverse(task.updated));
@@ -613,7 +702,7 @@ impl WorkspaceView {
                     row = row.badge(self.party_name(&party));
                 }
                 if let Some(repo) = &task.repo {
-                    row = row.detail(path_name(repo));
+                    row = row.repo(label(repo));
                 }
                 row
             })
@@ -636,10 +725,12 @@ impl WorkspaceView {
             reviews.iter().map(move |review| super::review_row::ReviewRow::new(review, tasks, section, None))
         })
         .map(|review| {
-            let detail = [review.repo.clone(), Some(review.state.label())].into_iter().flatten().collect::<Vec<_>>();
             let mut row = Row::new(Target::Review(review.id), review.title.clone())
                 .key(review.key.clone())
-                .detail(detail.join(" · "));
+                .detail(review.state.label());
+            if let Some(repo) = &review.repo {
+                row = row.repo(repo.clone());
+            }
             if let Some(host) = review.host {
                 row = row.host(host);
             }
@@ -652,31 +743,24 @@ impl WorkspaceView {
             .chain(finished)
             .filter_map(|(repo, id, done)| {
                 let title = self.workspace.thread(&repo, &id)?.title.clone();
-                let mut row = Row::new(Target::Conversation(ar_tasks::ThreadRef { repo: repo.clone(), id }), title)
-                    .detail(path_name(&repo));
+                let in_repo = repo_of(Some(&repo)).is_some();
+                let mut row = Row::new(Target::Conversation(ar_tasks::ThreadRef { repo: repo.clone(), id }), title);
+                if in_repo {
+                    row = row.repo(label(&repo));
+                }
                 if done {
                     row = row.badge("Done");
                 }
                 Some(row)
             })
             .collect();
-        let repos = self.workspace.repos().iter().filter(|repo| repo_of(Some(repo)).is_some()).cloned();
-        let mut repos: Vec<PathBuf> = repos.collect();
-        repos.sort_by_key(|repo| path_name(repo).to_lowercase());
-        Sources { tickets, documents, reviews, conversations, repos }
+        Sources { tickets, documents, reviews, conversations }
     }
 
     /// Does what Enter on a row of the search means.
     pub(super) fn open_found(&mut self, event: &QuickOpenEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let target = match event {
-            QuickOpenEvent::Repo(repo) => {
-                let folder = self.folder(repo, cx);
-                self.quick_open.update(cx, |palette, cx| palette.follow(Some(folder), cx));
-                return;
-            }
-            QuickOpenEvent::Open(target) => target.clone(),
-        };
-        match target {
+        let QuickOpenEvent::Open(target) = event;
+        match target.clone() {
             Target::Ticket(id) => self.select_task(id, window, cx),
             Target::Document(id) => self.show_document(id, cx),
             Target::Review(id) => {
