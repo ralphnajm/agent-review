@@ -350,9 +350,11 @@ impl WorkspaceView {
         // The bots and their automations, as the data layer has them: the bot
         // list, its settings, the Workers and automations views follow.
         let bots = Live::new(&[<Bot as ar_data::Entity>::KIND], ar_store::bots::all, cx);
+        crate::bot_keys::sync(&ar_store::bots::in_use(bots.read(cx).get()));
         cx.observe(&bots, |this: &mut Self, bots, cx| {
             let all = bots.read(cx).get();
             this.bots = ar_store::bots::in_use(all);
+            crate::bot_keys::sync(&this.bots);
             this.deleted_bots = ar_store::bots::in_trash(all);
             this.bots_changed(cx);
         })
@@ -626,7 +628,18 @@ impl WorkspaceView {
         };
         self.app_socket = Some((path, listener));
         cx.spawn(async move |this, cx| {
-            while let Ok((request, answer)) = requests.recv().await {
+            while let Ok((envelope, answer)) = requests.recv().await {
+                // A request with a bot's key is that bot's, in its own thread, whatever it says.
+                let settled = this
+                    .update(cx, |this, cx| this.settle_caller(envelope, cx))
+                    .unwrap_or_else(|_| Err("Agent Hub is closing".into()));
+                let request = match settled {
+                    Ok(request) => request,
+                    Err(message) => {
+                        let _ = answer.send(ipc::Response::Error { message }).await;
+                        continue;
+                    }
+                };
                 let response = if let ipc::Request::Activate { repo } = request {
                     Some(cx.update(|cx| Self::activate(&this, repo, cx)))
                 } else if let ipc::Request::McpToken { server, rejected } = request {
@@ -656,6 +669,19 @@ impl WorkspaceView {
             }
         })
         .detach();
+    }
+
+    /// Settles who the request in `envelope` is from (see [`crate::bot_keys`]): with a bot's key it
+    /// runs as that bot, in the bot's own thread, which is made ready for it; without one it's as
+    /// the tool servers the app starts itself send it. What's refused says why.
+    fn settle_caller(&mut self, envelope: ipc::Envelope, cx: &mut Context<Self>) -> Result<ipc::Request, String> {
+        let resolved = crate::bot_keys::resolve(envelope, |id| {
+            self.bots.iter().find(|bot| bot.id == id).map(|bot| bot.thread.clone())
+        })?;
+        if let Some(bot) = resolved.bot.and_then(|id| self.bots.iter().find(|bot| bot.id == id).cloned()) {
+            self.bot_runner(&bot, cx);
+        }
+        Ok(resolved.request)
     }
 
     /// Another launch of the app: brings the window to the front, opening `repo` in it.
@@ -715,6 +741,25 @@ impl WorkspaceView {
                 }
                 None => ipc::Response::Error { message: "The thread isn't open in Agent Hub".into() },
             },
+            ipc::Request::Notify { thread, text, from } => {
+                let Some(bot) = self.bot_of_thread(&thread).map(|bot| bot.id.clone()) else {
+                    return Some(ipc::Response::Error { message: "Only a bot hears a notice".into() });
+                };
+                let name = ar_tools::keys::script_name(from.as_deref());
+                let card = ar_agents::delivery::MessageCard {
+                    title: ar_tools::keys::script_title(from.as_deref()),
+                    text: text.clone(),
+                    source: None,
+                };
+                let notice = ar_agents::delivery::BotNotice {
+                    group: format!("script: {name}"),
+                    origin: ar_agents::delivery::Origin::App,
+                    card,
+                    kind: ar_agents::delivery::NoticeKind::Message(text),
+                };
+                self.queue_bot_notice(&bot, notice, cx);
+                ipc::Response::Text { text: "Noted: your bot hears it with its next notices.".into() }
+            }
             ipc::Request::Activate { .. } | ipc::Request::Task { .. } | ipc::Request::McpToken { .. } => {
                 ipc::Response::Done
             }

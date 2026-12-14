@@ -733,6 +733,9 @@ pub struct StartOptions {
     /// A folder, the user's alone, for what a session's launch needs in a
     /// file; each file is removed with its session.
     pub runtime_dir: Option<PathBuf>,
+    /// Variables the agent's process gets besides the app's own and its MCP servers': a bot's key,
+    /// so its shell can call the app (never a worker's).
+    pub env: Vec<(String, mcp::Secret)>,
     /// Tools the session may use without asking, by the agent's names.
     pub allowed_tools: Vec<String>,
     /// Added to the agent's own system prompt: what the app tells every session.
@@ -847,6 +850,7 @@ impl Session {
         command
             .args(protocol.args(options))
             .envs(protocol.env(options).iter().map(|(name, value)| (name, value.expose())))
+            .envs(options.env.iter().map(|(name, value)| (name, value.expose())))
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

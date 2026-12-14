@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::documents;
 use crate::ipc::{self, Request, Response};
+use crate::keys::Key;
 use crate::projects;
 use crate::tasks::{self as task_tools, ToolRole};
 use crate::usage;
@@ -224,18 +225,25 @@ pub trait Host {
     fn task(&self, tool: &str, arguments: Value) -> Result<String>;
     /// Every agent's plan usage, as the app last saved it.
     fn usage(&self) -> Vec<ar_agents::usage::UsageStatus>;
+    /// A script's note to its bot (`agent-hub notify`), from the script `from`.
+    fn notify(&self, _text: &str, _from: Option<&str>) -> Result<String> {
+        bail!("Only a bot's scripts can send notices")
+    }
 }
 
 /// The running app, over its socket.
 pub struct AppHost {
     pub socket: Option<PathBuf>,
     pub thread: String,
+    /// The key of the bot whose script calls: the app then takes the call as that bot's, whatever
+    /// thread this says.
+    pub key: Option<Key>,
 }
 
 impl Host for AppHost {
     fn workspace(&self) -> Option<PathBuf> {
         let socket = self.socket.as_deref()?;
-        match ipc::ask(socket, &Request::Workspace { thread: self.thread.clone() }) {
+        match ipc::ask_as(socket, self.key.as_ref(), &Request::Workspace { thread: self.thread.clone() }) {
             Ok(Response::Workspace { folder }) => Some(folder),
             _ => None,
         }
@@ -251,6 +259,12 @@ impl Host for AppHost {
 
     fn task(&self, tool: &str, arguments: Value) -> Result<String> {
         let request = Request::Task { thread: self.thread.clone(), tool: tool.to_owned(), arguments };
+        self.ask(&request).map(Option::unwrap_or_default)
+    }
+
+    fn notify(&self, text: &str, from: Option<&str>) -> Result<String> {
+        let request =
+            Request::Notify { thread: self.thread.clone(), text: text.to_owned(), from: from.map(str::to_owned) };
         self.ask(&request).map(Option::unwrap_or_default)
     }
 
@@ -274,7 +288,7 @@ impl AppHost {
     /// Asks the app; its text answer, if it gave one.
     fn ask(&self, request: &Request) -> Result<Option<String>> {
         let socket = self.socket.as_deref().context("Agent Hub isn't running")?;
-        match ipc::ask(socket, request).context("Agent Hub isn't reachable")? {
+        match ipc::ask_as(socket, self.key.as_ref(), request).context("Agent Hub isn't reachable")? {
             Response::Done | Response::Workspace { .. } | Response::Token { .. } | Response::NeedsSignIn => Ok(None),
             Response::Text { text } => Ok(Some(text)),
             Response::Error { message } => bail!(message),
@@ -314,7 +328,7 @@ pub fn parse_args(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(Pat
         }
     }
     let workspace = workspace.context("--workspace is missing")?;
-    Ok((workspace, role, AppHost { socket, thread: thread.unwrap_or_default() }))
+    Ok((workspace, role, AppHost { socket, thread: thread.unwrap_or_default(), key: None }))
 }
 
 /// The server as a session is started with it: this app run again as the
@@ -342,6 +356,37 @@ pub fn server_command(
     SessionServer { name: SERVER_NAME.to_owned(), transport, trusted: true }
 }
 
+/// Every tool a session of `role` has, as the tool server lists them: name, description and input schema.
+pub fn definitions(role: ToolRole) -> Value {
+    let mut tools = tools();
+    if let Value::Array(list) = &mut tools {
+        list.extend(task_tools::definitions(role));
+        list.extend(documents::definitions());
+        list.extend(projects::definitions());
+    }
+    tools
+}
+
+/// What a tool answered: its text, and whether that's an error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    pub text: String,
+    pub is_error: bool,
+    /// The raw result, as the tool server answers a `tools/call`.
+    pub raw: Value,
+}
+
+/// Calls `tool` with `arguments` as a session of `role` would, working in `workspace`
+/// (`agent-hub call` runs this with the bot's key on `host`).
+pub fn call(host: impl Host, workspace: PathBuf, role: ToolRole, tool: &str, arguments: &Value) -> Outcome {
+    let server = Server { workspace, role, host, version: String::new() };
+    let raw = server.call_tool(&json!({ "name": tool, "arguments": arguments }));
+    let text = raw["content"]
+        .as_array()
+        .map_or_default(|parts| parts.iter().filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n"));
+    Outcome { text, is_error: raw["isError"].as_bool().unwrap_or(false), raw }
+}
+
 struct Server<H> {
     /// The folder the thread started in.
     workspace: PathBuf,
@@ -366,15 +411,7 @@ impl<H: Host> Server<H> {
         let result = match message.get("method").and_then(Value::as_str) {
             Some("initialize") => initialize(&params, &self.version),
             Some("ping") => json!({}),
-            Some("tools/list") => {
-                let mut tools = tools();
-                if let Value::Array(list) = &mut tools {
-                    list.extend(task_tools::definitions(self.role));
-                    list.extend(documents::definitions());
-                    list.extend(projects::definitions());
-                }
-                json!({ "tools": tools })
-            }
+            Some("tools/list") => json!({ "tools": definitions(self.role) }),
             Some("tools/call") => self.call_tool(&params),
             Some(method) => return Some(error(&id, -32601, &format!("Unknown method {method}")).to_string()),
             None => return Some(error(&id, -32600, "Invalid request").to_string()),
@@ -712,8 +749,8 @@ mod tests {
         let app_hub = hub.clone();
         let app_repo = repo.clone();
         std::thread::spawn(move || {
-            while let Ok((request, answer)) = requests.recv_blocking() {
-                let response = match request {
+            while let Ok((envelope, answer)) = requests.recv_blocking() {
+                let response = match envelope.request {
                     Request::Workspace { .. } => Response::Workspace { folder: app_repo.clone() },
                     Request::Task { thread, tool, arguments } => {
                         let caller = ThreadRef { repo: app_repo.clone(), id: thread };
@@ -738,7 +775,7 @@ mod tests {
         let server = Server {
             workspace: repo.clone(),
             role: ToolRole::Agent,
-            host: AppHost { socket: Some(socket), thread: session.id.clone() },
+            host: AppHost { socket: Some(socket), thread: session.id.clone(), key: None },
             version: "1.0".into(),
         };
         // Its own task, without an id.

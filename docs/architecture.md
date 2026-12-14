@@ -867,6 +867,34 @@ with open blockers. Whoever plans the work hears when a task is done and
 decides when to start other tasks. Tickets from the older Blocked column (no
 `unblocks_to`) moved to To do and kept their stored reasons as comments.
 
+### Bot scripts
+
+A bot can call the app from its own shell and scripts, with no turn and no tool call
+(design: DOC-64).
+
+- **Keys.** The app makes a random key (32 bytes, hex) for each bot, in memory only
+  (`ar_tools::keys`, held by `src/bot_keys.rs`, kept in step with the bot list). A key ends
+  when its bot is deleted or the app quits; a pause will end it too. Nothing writes a key to
+  disk, a log or a message, and its `Debug` output hides it.
+- **Identity.** Every socket request is an `ipc::Envelope`: the request, plus an optional `key`
+  (without one it's the same JSON as before, for the tool servers the app starts itself).
+  `keys::resolve` settles the caller before the app looks at the request: a known key runs the
+  request as that bot, with its thread put in place of whatever thread the request named, so the
+  call has the bot's role and tools (never a worker's, never another bot's). An unknown or ended
+  key is refused, and a key can't ask for tokens or the window (`McpToken`, `Activate`).
+- **CLI.** `agent-hub call <tool> '<json>'` (`--json` for the raw result, `--list` for the tools
+  and their schemas) runs the bot's tools through the tool server's own code
+  (`ar_tools::mcp::call`) and exits 1 on a tool error, 2 on wrong use. `agent-hub notify '<text>'`
+  queues a notice for the bot's thread, marked "From `AGENT_HUB_RUN`" or "From a script"; it
+  joins the bot's next batch of notices like any other. Both read `AGENT_HUB_KEY` and
+  `AGENT_HUB_APP_SOCKET` (`ar_tools::cli`).
+- **Shim.** At every start the app writes `<data>/bin/agent-hub` (`ar_store::shim`), which runs
+  the binary that's running now, since an AppImage mounts somewhere new each time. That folder
+  goes first on `PATH` in the bot's own session.
+- **Environment.** Only a bot's own agent session gets `AGENT_HUB_KEY`, `AGENT_HUB_APP_SOCKET`
+  and `AGENT_HUB_BOT` (`StartOptions::env`, set in `ThreadRunner::start_session` when the thread
+  is the bot's). Worker threads, chats and the user's terminals never do.
+
 ### Plans
 
 A ticket has at most one Plan: a Markdown document with versions, kept in `hub.db` as a

@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use crate::keys::Key;
+
 /// An access token on its way between the app and the gateway: its `Debug`
 /// output hides it, so no log line can carry it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +42,46 @@ pub enum Request {
     McpToken { server: String, rejected: Option<Token> },
     /// Another launch of the app: come to the front, opening `repo` if it names one.
     Activate { repo: Option<PathBuf> },
+    /// A script's note to its bot (`agent-hub notify`), from the script `from` if it says which.
+    Notify { thread: String, text: String, from: Option<String> },
+}
+
+impl Request {
+    /// The thread the request is about, if it names one.
+    pub fn thread(&self) -> Option<&str> {
+        match self {
+            Self::Workspace { thread }
+            | Self::Reveal { thread, .. }
+            | Self::Plan { thread, .. }
+            | Self::Task { thread, .. }
+            | Self::Notify { thread, .. } => Some(thread),
+            Self::McpToken { .. } | Self::Activate { .. } => None,
+        }
+    }
+
+    /// The same request, about `to` instead.
+    #[must_use]
+    pub fn with_thread(mut self, to: String) -> Self {
+        if let Self::Workspace { thread }
+        | Self::Reveal { thread, .. }
+        | Self::Plan { thread, .. }
+        | Self::Task { thread, .. }
+        | Self::Notify { thread, .. } = &mut self
+        {
+            *thread = to;
+        }
+        self
+    }
+}
+
+/// A request as it travels: with the key of the bot whose script sends it, if
+/// any (see [`crate::keys`]). Without one it's the same JSON as a bare request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Envelope {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<Key>,
+    #[serde(flatten)]
+    pub request: Request,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,7 +125,7 @@ pub fn socket_path_of(pid: u32) -> PathBuf {
 }
 
 /// A request the app received, with where its answer goes.
-pub type Incoming = (Request, async_channel::Sender<Response>);
+pub type Incoming = (Envelope, async_channel::Sender<Response>);
 
 /// Listens on `path` until dropped, removing the socket then.
 pub struct Listener {
@@ -107,10 +149,10 @@ fn answer<S: Read + Write>(stream: S, sender: &async_channel::Sender<Incoming>) 
     if reader.read_line(&mut line).is_err() {
         return;
     }
-    let response = match serde_json::from_str::<Request>(&line) {
-        Ok(request) => {
+    let response = match serde_json::from_str::<Envelope>(&line) {
+        Ok(envelope) => {
             let (answer, answered) = async_channel::bounded(1);
-            if sender.send_blocking((request, answer)).is_err() {
+            if sender.send_blocking((envelope, answer)).is_err() {
                 return;
             }
             answered.recv_blocking().unwrap_or(Response::Error { message: "The app didn't answer".into() })
@@ -121,7 +163,7 @@ fn answer<S: Read + Write>(stream: S, sender: &async_channel::Sender<Incoming>) 
 }
 
 /// Sends `request` over `stream` and reads the answer.
-fn exchange<S: Read + Write>(mut stream: S, request: &Request) -> Result<Response> {
+fn exchange<S: Read + Write>(mut stream: S, request: &Envelope) -> Result<Response> {
     writeln!(stream, "{}", serde_json::to_string(request)?)?;
     stream.flush()?;
     let mut line = String::new();
@@ -175,17 +217,15 @@ pub fn listen(_path: &Path) -> Result<(Listener, async_channel::Receiver<Incomin
     anyhow::bail!("The agents' tools can't reach the app on this system")
 }
 
-/// Asks the app listening on `path`.
 #[cfg(unix)]
-pub fn ask(path: &Path, request: &Request) -> Result<Response> {
+fn send(path: &Path, request: &Envelope) -> Result<Response> {
     let stream = std::os::unix::net::UnixStream::connect(path)?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     exchange(stream, request)
 }
 
-/// Asks the app listening on the named pipe `path`.
 #[cfg(windows)]
-pub fn ask(path: &Path, request: &Request) -> Result<Response> {
+fn send(path: &Path, request: &Envelope) -> Result<Response> {
     use interprocess::local_socket::GenericFilePath;
     use interprocess::local_socket::prelude::*;
 
@@ -195,8 +235,18 @@ pub fn ask(path: &Path, request: &Request) -> Result<Response> {
 }
 
 #[cfg(not(any(unix, windows)))]
-pub fn ask(_path: &Path, _request: &Request) -> Result<Response> {
+fn send(_path: &Path, _request: &Envelope) -> Result<Response> {
     anyhow::bail!("The app can't be reached on this system")
+}
+
+/// Asks the app listening on `path`.
+pub fn ask(path: &Path, request: &Request) -> Result<Response> {
+    send(path, &Envelope { key: None, request: request.clone() })
+}
+
+/// Asks the app listening on `path`, as the bot `key` belongs to when there's one.
+pub fn ask_as(path: &Path, key: Option<&Key>, request: &Request) -> Result<Response> {
+    send(path, &Envelope { key: key.cloned(), request: request.clone() })
 }
 
 #[cfg(test)]
@@ -213,12 +263,13 @@ mod tests {
         };
         let (listener, requests) = listen(&path).unwrap();
         std::thread::spawn(move || {
-            while let Ok((request, answer)) = requests.recv_blocking() {
+            while let Ok((Envelope { key, request }, answer)) = requests.recv_blocking() {
                 let response = match request {
                     Request::Workspace { thread } => {
                         Response::Workspace { folder: PathBuf::from(format!("/w/{thread}")) }
                     }
                     Request::Reveal { .. } | Request::Plan { .. } | Request::Activate { .. } => Response::Done,
+                    Request::Notify { text, .. } => Response::Text { text: format!("{text} {}", key.is_some()) },
                     Request::McpToken { server, .. } => Response::Token { token: Token(server) },
                     Request::Task { tool, .. } => Response::Text { text: tool },
                 };
@@ -233,6 +284,13 @@ mod tests {
         assert_eq!(ask(&path, &task).unwrap(), Response::Text { text: "task_get".into() });
         let activate = Request::Activate { repo: Some("/p".into()) };
         assert_eq!(ask(&path, &activate).unwrap(), Response::Done);
+        // A key travels beside the request; without one the JSON is a bare request.
+        let notify = Request::Notify { thread: "t1".into(), text: "hi".into(), from: None };
+        assert_eq!(ask(&path, &notify).unwrap(), Response::Text { text: "hi false".into() });
+        let key = Key::new("k");
+        assert_eq!(ask_as(&path, Some(&key), &notify).unwrap(), Response::Text { text: "hi true".into() });
+        assert!(!serde_json::to_string(&Envelope { key: None, request: notify.clone() }).unwrap().contains("key"));
+        assert!(serde_json::from_str::<Envelope>(r#"{"op":"workspace","thread":"t"}"#).unwrap().key.is_none());
         drop(listener);
         // A socket goes with its listener; a named pipe with the process.
         if cfg!(unix) {

@@ -2230,6 +2230,9 @@ impl ThreadRunner {
                 bot_prompt.map_or(context.clone(), |bot| format!("{context}\n\n{bot}"))
             }),
             // A bot keeps its memory in its home, without asking each time.
+            // The bot's own session, and no other (never a worker's or a chat's), gets the bot's key
+            // and the shim on its PATH, to call the app from its shell (`agent-hub call`).
+            env: crate::bot_keys::session_env(self.bot.as_ref().map(|bot| bot.id.as_str()), self.app_socket.as_deref()),
             extra_dirs: std::iter::once(scratch).chain(self.bot.as_ref().map(|bot| bot.store.home(&bot.id))).collect(),
             worktree: (self.in_worktree && self.transcript.session_id.is_none())
                 .then(|| worktree_name(&self.id, message)),

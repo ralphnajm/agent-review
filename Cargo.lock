@@ -483,6 +483,7 @@ dependencies = [
  "ar-store",
  "ar-tasks",
  "async-channel",
+ "getrandom 0.3.4",
  "interprocess",
  "jiff",
  "serde",

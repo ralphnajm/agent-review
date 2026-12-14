@@ -2,10 +2,12 @@
 //! (`agent-hub --mcp-tools`), and how it reaches the running app; and the
 //! gateway to the user's own MCP servers (`agent-hub --mcp-gateway`).
 
+pub mod cli;
 pub mod conversation;
 mod documents;
 pub mod gateway;
 pub mod ipc;
+pub mod keys;
 pub mod mcp;
 pub mod processes;
 mod projects;

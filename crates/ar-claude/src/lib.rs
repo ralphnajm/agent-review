@@ -1442,6 +1442,7 @@ mod tests {
             without_own_mcp: true,
             mcp_launcher: None,
             runtime_dir: None,
+            env: Vec::new(),
             allowed_tools: vec!["mcp__tools__a".into(), "mcp__tools__b".into()],
             system_prompt: Some("You're in Agent Hub.".into()),
             extra_dirs: vec![PathBuf::from("/scratch/t1")],

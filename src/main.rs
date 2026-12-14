@@ -2,6 +2,7 @@
 //! installed on the machine, to chat with them and review their work.
 
 mod agents;
+mod bot_keys;
 mod clock;
 mod config;
 mod connectors;
@@ -41,6 +42,13 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+    // `agent-hub call …` and `agent-hub notify …` are for a bot's scripts and shell: they call the
+    // running app as the bot whose key the environment holds; no window.
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "call" || arg == "notify") {
+        let args: Vec<String> = std::env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
+        let code = ar_tools::cli::run(&args, &mut std::io::stdout(), &mut std::io::stderr());
+        return ExitCode::from(code);
     }
     // `agent-hub --mcp-gateway <servers>` is the one server a session gets in place of the
     // user's MCP servers, which are behind it (`ar_tools::gateway`); no window.
@@ -104,6 +112,12 @@ fn main() -> ExitCode {
         tracing::error!("Could not open the app's data: {err}");
         ui::run_data_error(&err);
         return ExitCode::FAILURE;
+    }
+    // The `agent-hub` bots' scripts find first on their PATH, running this binary: from where it is
+    // now, which an AppImage changes at every start.
+    match std::env::current_exe().and_then(|exe| ar_store::shim::write(&ar_store::shim::bin_dir(), &exe)) {
+        Ok(shim) => tracing::info!(shim = %shim.display(), "Wrote the agent-hub shim"),
+        Err(err) => tracing::warn!("Could not write the agent-hub shim: {err}"),
     }
     let detected = agents::with_settings_paths(ar_agents::detect(), &data::settings().settings());
     ui::run(detected, repo);

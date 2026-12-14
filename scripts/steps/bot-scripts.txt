@@ -1,0 +1,27 @@
+# A bot's own shell calls the app with its key: `agent-hub call` runs its tools as the bot, `agent-hub
+# notify` lands in its next notice batch marked as from the script, and a wrong key is refused. The
+# shim is first on PATH and runs the app's binary.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click 25 65
+text Start a chat
+click Watcher
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
+text Message Claude Code
+click 835 444
+type hello watcher
+key Return
+item OK: hello watcher
+sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0' => idle
+# The session's shell has the shim first, and the key, socket and bot.
+sh python3 scripts/bot-shell.py watcher 'test "$(command -v agent-hub)" = "$XDG_DATA_HOME/agent-hub/bin/agent-hub" && test "$AGENT_HUB_BOT" = watcher && test -n "$AGENT_HUB_KEY" && test -S "$AGENT_HUB_APP_SOCKET"'
+# A tool runs as the bot; the answer is printed; an unknown tool fails.
+sh python3 scripts/bot-shell.py watcher 'agent-hub call task_list "{}" | grep -q .'
+sh python3 scripts/bot-shell.py watcher 'agent-hub call --json task_list | grep -q "\"content\""'
+sh python3 scripts/bot-shell.py watcher 'agent-hub call --list | grep -q "^task_list$"'
+sh python3 scripts/bot-shell.py watcher '! agent-hub call no_such_tool "{}"'
+# A key the app doesn't know is refused, and the key never shows in the message.
+sh python3 scripts/bot-shell.py watcher 'out=$(AGENT_HUB_KEY=not-the-key agent-hub call task_list "{}" 2>&1); status=$?; test $status -ne 0 && echo "$out" | grep -q key && ! echo "$out" | grep -q not-the-key'
+# Notices from scripts reach the bot as one batch, each marked with its script.
+sh python3 scripts/bot-shell.py watcher 'agent-hub notify hi'
+sh python3 scripts/bot-shell.py watcher 'AGENT_HUB_RUN=scripts/disk.sh agent-hub notify disk is full'
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'app' AND json_extract(body, '$.text') LIKE '%From a script%hi%' AND json_extract(body, '$.text') LIKE '%From scripts/disk.sh%disk is full%' => 1
