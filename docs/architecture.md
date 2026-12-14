@@ -813,9 +813,10 @@ app's scheduler (`src/ui/automations.rs`) runs them while it's open, looking eve
 20 seconds; a timed run whose time came while the app was closed runs on its first
 look, once however many it missed, and its message says when it was set for
 (`Automation::late`). The bot's thread lists them in its Upcoming panel
-(`src/ui/upcoming.rs`), read live from the `automation` entities; its pause,
-resume, run now and delete go through the same `AutomationStore` calls as the
-tools. Automations are a bot's only: other threads have no such tools. A bot's
+(`src/ui/upcoming.rs`), read live from the `automation` entities; a row's
+popover adds its latest runs, from the `automation_run` sequences the workspace
+follows (`automations::recent_runs`). Its pause, resume, run now and delete go
+through the same `AutomationStore` calls as the tools. Automations are a bot's only: other threads have no such tools. A bot's
 thread (its runner has a `BotLink`) starts its sessions with `--role bot` and the
 bot's instructions and memory index in the system prompt; other threads use the
 agent role. The app derives the caller's role from the thread for each task request.

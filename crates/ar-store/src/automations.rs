@@ -18,6 +18,7 @@
 //! `on worker finished`, `on task done`, `on review answered`,
 //! `on files changed <repo folder> <glob>`.
 
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -175,6 +176,27 @@ pub const KINDS: &[&str] = &[StoredAutomation::KIND, <Run as SeqItem>::KIND];
 /// Every bot's automations.
 pub fn all(read: &Reader<'_>) -> Result<Vec<StoredAutomation>, ar_data::Error> {
     read.all::<StoredAutomation>()
+}
+
+/// How many of a bot's latest runs [`recent_runs`] looks through.
+const RECENT_RUNS: usize = 200;
+
+/// The newest runs of every automation, newest first and at most `per` each,
+/// keyed as their [`StoredAutomation`] (`<bot>/<id>`): from each bot's
+/// latest runs, so an automation that hasn't run in a long while may have none.
+pub fn recent_runs(read: &Reader<'_>, per: usize) -> Result<HashMap<String, Vec<Run>>, ar_data::Error> {
+    let bots: BTreeSet<String> = all(read)?.into_iter().map(|stored| stored.bot).collect();
+    let mut recent: HashMap<String, Vec<Run>> = HashMap::new();
+    for bot in bots {
+        let len = read.seq_len::<Run>(&bot)?;
+        for (_, run) in read.seq_range::<Run>(&bot, len.saturating_sub(RECENT_RUNS)..len)?.into_iter().rev() {
+            let runs = recent.entry(format!("{bot}/{}", run.automation)).or_default();
+            if runs.len() < per {
+                runs.push(run);
+            }
+        }
+    }
+    Ok(recent)
 }
 
 /// The automations of bot `bot`, by id.
@@ -1055,6 +1077,24 @@ mod tests {
         assert!(!store.get(&once.id).unwrap().due(start + 3600, &utc()));
         assert!(store.remove(&once.id).unwrap());
         assert_eq!(store.list().len(), 1);
+    }
+
+    #[test]
+    fn recent_runs_are_the_newest_of_each_automation() {
+        let hub = Arc::new(Hub::in_memory().unwrap());
+        let store = AutomationStore::new(hub.clone(), "keeper");
+        let message = || Action::Message { text: "Hi".into() };
+        let one = store.add("one", Trigger::Every { minutes: 60 }, message(), None, 0).unwrap();
+        let two = store.add("two", Trigger::Every { minutes: 60 }, message(), None, 0).unwrap();
+        for at in 1..=5 {
+            store.record_run(&one.id, at * 100, "Sent").unwrap();
+        }
+        store.record_run(&two.id, 50, "Sent, late").unwrap();
+        let recent = hub.read(|read| recent_runs(read, 3)).unwrap();
+        let ats = |key: &str| recent[key].iter().map(|run| run.at).collect::<Vec<_>>();
+        assert_eq!(ats(&format!("keeper/{}", one.id)), [500, 400, 300]);
+        assert_eq!(ats(&format!("keeper/{}", two.id)), [50]);
+        assert_eq!(recent[&format!("keeper/{}", two.id)][0].outcome, "Sent, late");
     }
 
     #[test]

@@ -3,30 +3,39 @@
 //! and the paused ones muted below. Read live from the data (the `automation`
 //! entities the workspace follows); pausing, resuming, running now and
 //! deleting go through the bot's automation store, as its `automation_*`
-//! tools do (from a row's context menu). With none to come there's no panel.
+//! tools do (from a row's context menu). A click on a row opens its details
+//! in a popover: what it does, its schedule, its next run and its latest
+//! runs (which the workspace follows too). With none to come there's no panel.
 
 use std::cell::Cell;
+use std::fmt::Write as _;
 
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
+    AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Confirm, DialogFooter};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_component::popover::Popover;
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Selectable, WindowExt as _, h_flex, v_flex};
 use jiff::tz::TimeZone;
 
 use super::chat::ChatView;
+use super::repo_settings::badge;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::resize_handle::{Split, workspace_width};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_store::automations::{Automation, Upcoming, upcoming};
+use ar_store::automations::{Action, Automation, Run, Trigger, Upcoming, event_words, schedule_words, upcoming};
 use ar_store::bots::Bot;
+use ar_store::threads::relative_time;
 use ar_store::ui_state::Pane;
+
+/// How many of an automation's latest runs its details list.
+pub(super) const RECENT_RUNS: usize = 3;
 
 impl WorkspaceView {
     /// What bot `bot` has coming, as its Upcoming lists it.
@@ -55,9 +64,9 @@ impl WorkspaceView {
             return thread.into_any_element();
         }
         let theme = cx.theme().clone();
-        let split = Split::panel(Pane::BotUpcoming, gpui::px(300.), workspace_width(window, cx), window, cx);
+        let split = Split::panel(Pane::BotUpcoming, px(300.), workspace_width(window, cx), window, cx);
         let rows: Vec<AnyElement> =
-            list.iter().enumerate().map(|(index, item)| Self::render_upcoming_row(bot, index, item, cx)).collect();
+            list.iter().enumerate().map(|(index, item)| self.render_upcoming_row(bot, index, item, cx)).collect();
         h_flex()
             .relative()
             .flex_1()
@@ -99,11 +108,13 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// One automation of the list: its name, when it runs and how
-    /// many runs it has left. Its right-click menu acts on it.
-    fn render_upcoming_row(bot: &Bot, index: usize, item: &Upcoming, cx: &mut Context<Self>) -> AnyElement {
+    /// One automation of the list: its name, when it runs and how many runs
+    /// it has left. A click opens its details; its right-click menu acts on it.
+    fn render_upcoming_row(&self, bot: &Bot, index: usize, item: &Upcoming, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let automation = &item.automation;
+        let key = format!("{}/{}", bot.id, automation.id);
+        let open = self.upcoming_popover.as_ref() == Some(&key);
         let paused = !automation.enabled;
         let (run, pause, delete) = (automation.clone(), automation.clone(), automation.clone());
         let (run_bot, pause_bot, delete_bot) = (bot.clone(), bot.clone(), bot.clone());
@@ -113,14 +124,17 @@ impl WorkspaceView {
             Some(left) => format!("{} · {left} runs left", item.when),
             None => item.when.clone(),
         };
-        v_flex()
+        let row = v_flex()
             .id(("upcoming-row", index))
             .role(gpui::Role::ListItem)
+            .w_full()
             .px_2()
             .py_1p5()
             .gap_0p5()
             .rounded(theme.radius)
+            .cursor_pointer()
             .hover(|style| style.bg(theme.secondary))
+            .when(open, |this| this.bg(theme.secondary))
             .when(paused, |this| this.opacity(0.6))
             .child(
                 h_flex().gap_2().text(Text::Sm, cx).child(
@@ -145,7 +159,32 @@ impl WorkspaceView {
                     .text(Text::Xs, cx)
                     .text_color(if item.missed { theme.warning } else { theme.muted_foreground })
                     .child(SharedString::from(when)),
-            )
+            );
+        let (toggled, details) = (cx.entity(), cx.entity());
+        let (details_bot, details_id) = (bot.id.clone(), automation.id.clone());
+        let popover = Popover::new(("upcoming-popover", index))
+            .anchor(gpui::Anchor::TopRight)
+            .open(open)
+            .trigger_style(gpui::StyleRefinement::default().w_full())
+            .on_open_change(move |opened, _, cx| {
+                let key = key.clone();
+                toggled.update(cx, |this, cx| {
+                    if *opened {
+                        this.upcoming_popover = Some(key);
+                    } else if this.upcoming_popover.as_ref() == Some(&key) {
+                        this.upcoming_popover = None;
+                    }
+                    cx.notify();
+                });
+            })
+            .trigger(RowTrigger(row.into_any_element()))
+            .content(move |_, window, cx| {
+                details.read(cx).render_upcoming_details(&details_bot, &details_id, window, cx)
+            });
+        div()
+            .id(("upcoming-item", index))
+            .w_full()
+            .child(popover)
             .context_menu(move |menu, _, _| {
                 let (run, run_bot, view) = (run.clone(), run_bot.clone(), view.clone());
                 let (pause, pause_bot, pause_view) = (pause.clone(), pause_bot.clone(), view.clone());
@@ -178,6 +217,115 @@ impl WorkspaceView {
                         },
                     ),
                 )
+            })
+            .into_any_element()
+    }
+
+    /// The details of automation `id` of bot `bot`, in its row's popover: what
+    /// it does, its schedule, its next run, its runs so far and its latest ones.
+    fn render_upcoming_details(&self, bot: &str, id: &str, window: &Window, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let Some(item) = self.upcoming_of(bot, cx).into_iter().find(|item| item.automation.id == id) else {
+            return div().into_any_element();
+        };
+        let automation = &item.automation;
+        let now = now();
+        let runs = self.automation_runs.read(cx).get().get(&format!("{bot}/{id}")).cloned().unwrap_or_default();
+        let (doing, what, purpose) = match &automation.action {
+            Action::Message { text } => ("Sends the bot:", text.clone(), None),
+            Action::CreateTask { title, purpose, .. } => {
+                ("Makes a task:", title.clone(), Some(purpose.clone()).filter(|purpose| !purpose.is_empty()))
+            }
+        };
+        let schedule = match &automation.trigger {
+            Trigger::On { event } => event_words(event),
+            // A one-off reads `at 2026-12-14 17:20`, as written.
+            Trigger::Once { .. } => {
+                let words = schedule_words(&automation.trigger, &TimeZone::system());
+                words.strip_prefix("at ").map_or(words.clone(), |at| format!("At {at}"))
+            }
+            trigger => schedule_words(trigger, &TimeZone::system()),
+        };
+        // A timed one that's on runs next as its row says; a paused one doesn't.
+        let next = (automation.enabled && !matches!(automation.trigger, Trigger::On { .. }))
+            .then(|| (item.when.clone(), item.missed));
+        let mut so_far = format!("{} so far", automation.runs);
+        if let Some(left) = automation.runs_left() {
+            let _ = write!(so_far, " · {left} left");
+        }
+        if let Some(last) = automation.last_run {
+            let _ = write!(so_far, " · last {}", ago(now, last));
+        }
+        let field = |name: &'static str, value: AnyElement| {
+            v_flex()
+                .gap_0p5()
+                .child(
+                    div()
+                        .id(name)
+                        .role(gpui::Role::Label)
+                        .aria_value(name)
+                        .text(Text::Xs, cx)
+                        .text_color(theme.muted_foreground)
+                        .child(name),
+                )
+                .child(value)
+                .into_any_element()
+        };
+        let value = |id: &'static str, text: String, color: gpui::Hsla| {
+            div()
+                .id(id)
+                .role(gpui::Role::Label)
+                .aria_value(text.clone())
+                .text_color(color)
+                .child(SharedString::from(text))
+                .into_any_element()
+        };
+        let what = v_flex()
+            .gap_0p5()
+            .child(value("upcoming-detail-what", what, theme.foreground))
+            .when_some(purpose, |this, purpose| {
+                this.child(
+                    div()
+                        .id("upcoming-detail-purpose")
+                        .role(gpui::Role::Label)
+                        .aria_value(purpose.clone())
+                        .line_clamp(4)
+                        .text_color(theme.muted_foreground)
+                        .child(SharedString::from(purpose)),
+                )
+            })
+            .into_any_element();
+        let history: Vec<AnyElement> =
+            runs.iter().enumerate().map(|(index, run)| render_run(index, run, now, cx)).collect();
+        v_flex()
+            .id("upcoming-details")
+            .w(px(320.).min(window.viewport_size().width - px(32.)))
+            .gap_3()
+            .text(Text::Sm, cx)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("upcoming-detail-name")
+                            .role(gpui::Role::Heading)
+                            .aria_label(automation.name.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(SharedString::from(automation.name.clone())),
+                    )
+                    .when(!automation.enabled, |this| this.child(badge("Paused", cx))),
+            )
+            .child(field(doing, what))
+            .child(field("Schedule", value("upcoming-detail-schedule", schedule, theme.foreground)))
+            .when_some(next, |this, (when, missed)| {
+                let color = if missed { theme.warning } else { theme.foreground };
+                this.child(field("Next run", value("upcoming-detail-next", when, color)))
+            })
+            .child(field("Runs", value("upcoming-detail-runs", so_far, theme.foreground)))
+            .when(!history.is_empty(), |this| {
+                this.child(field("Recent runs", v_flex().gap_0p5().children(history).into_any_element()))
             })
             .into_any_element()
     }
@@ -236,5 +384,48 @@ impl WorkspaceView {
                         )),
                 )
         });
+    }
+}
+
+/// One of an automation's latest runs: how long ago, and what happened.
+fn render_run(index: usize, run: &Run, now: i64, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let when = ago(now, run.at);
+    h_flex()
+        .id(("upcoming-detail-run", index))
+        .role(gpui::Role::Label)
+        .aria_value(format!("{when}: {}", run.outcome))
+        .gap_2()
+        .child(div().w(px(64.)).flex_none().text_color(theme.muted_foreground).child(SharedString::from(when)))
+        .child(div().flex_1().min_w_0().text_color(theme.foreground).child(SharedString::from(run.outcome.clone())))
+        .into_any_element()
+}
+
+/// How long ago `then` was: `now`, `5m ago`.
+fn ago(now: i64, then: i64) -> String {
+    match relative_time(now, then) {
+        just if just == "now" => just,
+        ago => format!("{ago} ago"),
+    }
+}
+
+/// A row as a popover's trigger: the row shows itself open, so the
+/// popover's open mark on its trigger changes nothing.
+#[derive(IntoElement)]
+struct RowTrigger(AnyElement);
+
+impl RenderOnce for RowTrigger {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        self.0
+    }
+}
+
+impl Selectable for RowTrigger {
+    fn selected(self, _: bool) -> Self {
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        false
     }
 }

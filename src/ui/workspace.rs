@@ -163,7 +163,10 @@ pub struct WorkspaceView {
     _threads: Entity<Live<ThreadsSnapshot>>,
     _bots: Entity<Live<Vec<Bot>>>,
     pub(super) automations: Entity<Live<Vec<ar_store::automations::StoredAutomation>>>,
-    /// The rows opened in a bot's Upcoming, as `<bot>/<automation>`.
+    /// The latest runs of each automation, as `<bot>/<automation>`, for its details.
+    pub(super) automation_runs: Entity<Live<HashMap<String, Vec<ar_store::automations::Run>>>>,
+    /// The row of a bot's Upcoming whose details are open, as `<bot>/<automation>`.
+    pub(super) upcoming_popover: Option<String>,
     /// The reviews among them, as the chats show them.
     pub(super) reviews: Entity<Reviews>,
     _review_feedback: Entity<Live<Vec<ar_tasks::review_delivery::Incoming>>>,
@@ -351,6 +354,12 @@ impl WorkspaceView {
         let automations = Live::new(ar_store::automations::KINDS, ar_store::automations::all, cx);
         let people = follow_people(cx);
         cx.observe(&automations, |this: &mut Self, _, cx| this.bots_changed(cx)).detach();
+        let automation_runs = Live::new(
+            ar_store::automations::KINDS,
+            |read| ar_store::automations::recent_runs(read, crate::ui::upcoming::RECENT_RUNS),
+            cx,
+        );
+        cx.observe(&automation_runs, |_: &mut Self, _, cx| cx.notify()).detach();
         cx.observe(&threads, |this: &mut Self, threads, cx| {
             let (seq, threads) = threads.read(cx).get().clone();
             // A read from before a change made here doesn't take its place.
@@ -451,6 +460,8 @@ impl WorkspaceView {
             _threads: threads,
             _bots: bots,
             automations,
+            automation_runs,
+            upcoming_popover: None,
             reviews,
             _review_feedback: review_feedback.clone(),
             review_git,

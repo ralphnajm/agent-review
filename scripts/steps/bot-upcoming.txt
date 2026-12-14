@@ -21,10 +21,20 @@ shot missed
 within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%Automation a5 (Standup notes): Write the standup notes%Scheduled for %, ran at %' => 1
 sql SELECT json_extract(body, '$.outcome') FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' => Sent, late
 notext Standup notes
-# Clicking a row doesn't open it: what it sends stays out of the list.
+# Clicking a row opens its details in a popover; Escape closes it.
 click Release check
+text Check the release notes and tag 1.4
+text Next run
+shot upcoming-popover
+key Escape
 notext Check the release notes and tag 1.4
 shot upcoming
+# A loop's details count its runs.
+click Check in
+textmatch 2 so far · 4 left · last 3[0-9]m ago
+text Look over the open tasks
+key Escape
+notext Look over the open tasks
 # Pausing the loop moves it below, muted; resuming brings it back.
 rclick Check in
 click Pause
