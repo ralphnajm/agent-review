@@ -83,20 +83,20 @@ impl WorkspaceView {
             .map_or_else(|| self.actor_name(&review.created_by), |meta| meta.title.clone())
     }
 
-    fn listed_review(&self, review: &ar_tasks::CodeReview, section: Section) -> ReviewRow {
-        ReviewRow::new(review, self.tasks.tasks(), section, Some(self.review_requester(review)))
+    fn listed_review(&self, review: &ar_tasks::CodeReview) -> ReviewRow {
+        ReviewRow::new(review, self.tasks.tasks(), Some(self.review_requester(review)))
     }
 
     /// The open reviews, by who they wait on.
     fn review_listing(&self) -> Listing {
         let inbox = self.tasks.tasks().review_inbox();
-        let rows = |reviews: &[&ar_tasks::CodeReview], section| {
-            reviews.iter().map(|review| self.listed_review(review, section)).collect::<Vec<_>>()
+        let rows = |reviews: &[&ar_tasks::CodeReview]| {
+            reviews.iter().map(|review| self.listed_review(review)).collect::<Vec<_>>()
         };
         Listing {
             sections: [
-                (Section::WaitingOnYou, rows(&inbox.waiting_on_you, Section::WaitingOnYou)),
-                (Section::WaitingOnOthers, rows(&inbox.waiting_on_others, Section::WaitingOnOthers)),
+                (Section::WaitingOnYou, rows(&inbox.waiting_on_you)),
+                (Section::WaitingOnOthers, rows(&inbox.waiting_on_others)),
             ],
         }
     }
@@ -108,7 +108,7 @@ impl WorkspaceView {
         inbox
             .done
             .iter()
-            .map(|review| self.listed_review(review, Section::Done))
+            .map(|review| self.listed_review(review))
             .filter(|row| query.is_empty() || row.matches(&query))
             .collect()
     }
@@ -274,7 +274,7 @@ impl WorkspaceView {
             }
             let label = match section {
                 Section::WaitingOnYou => "Waiting on you",
-                Section::WaitingOnOthers | Section::Done => "Waiting on others",
+                Section::WaitingOnOthers => "Waiting on others",
             };
             let heading = SharedString::from(format!("{label} · {}", rows.len()));
             list.push(

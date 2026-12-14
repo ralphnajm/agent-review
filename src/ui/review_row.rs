@@ -22,7 +22,6 @@ use ar_tasks::{CodeReview, Host, ReviewId, Tasks, review_activity};
 pub enum Section {
     WaitingOnYou,
     WaitingOnOthers,
-    Done,
 }
 
 /// What a row shows of a review.
@@ -44,11 +43,10 @@ pub struct ReviewRow {
     pub open_threads: usize,
     /// When it last moved, in Unix seconds.
     pub activity: i64,
-    pub section: Section,
 }
 
 impl ReviewRow {
-    pub fn new(review: &CodeReview, tasks: &Tasks, section: Section, requester: Option<String>) -> Self {
+    pub fn new(review: &CodeReview, tasks: &Tasks, requester: Option<String>) -> Self {
         Self {
             id: review.id,
             key: review.key(),
@@ -60,7 +58,6 @@ impl ReviewRow {
             state: review.state(),
             open_threads: review.request.open_threads().count(),
             activity: review_activity(review),
-            section,
         }
     }
 
@@ -78,28 +75,26 @@ impl ReviewRow {
         crate::ui::sidebar::matches_query(query, &fields)
     }
 
-    /// What the second line says: where, whose and how it stands.
-    fn details(&self) -> String {
-        let ticket = self.ticket_key.clone();
-        [self.repo.clone(), ticket, self.requester.clone(), Some(self.state.label())]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · ")
+    /// What the second line says: its key, when it last moved, then where, whose and how it stands.
+    fn meta(&self, time: String) -> String {
+        [
+            Some(self.key.clone()),
+            Some(time),
+            self.repo.clone(),
+            self.ticket_key.clone(),
+            self.requester.clone(),
+            Some(self.state.label()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
     }
 
     /// The row, for the caller to add its click to. `selected` marks the review open, `cursor` the
     /// one the keys are on; neither changes its size.
     pub fn render(&self, selected: bool, cursor: bool, now: i64, cx: &App) -> Stateful<gpui::Div> {
         let theme = cx.theme();
-        let (glyph, color) = match &self.state {
-            ReviewState::WaitingOnReviewer if self.section == Section::WaitingOnYou => (IconName::Eye, theme.warning),
-            ReviewState::WaitingOnReviewer => (IconName::Eye, theme.muted_foreground),
-            ReviewState::ChangesRequested => (IconName::CircleDot, theme.primary),
-            ReviewState::Approved | ReviewState::Chose(_) => (IconName::CircleCheck, theme.success),
-            ReviewState::Merged => (IconName::GitMerge, theme.success),
-            ReviewState::Cancelled | ReviewState::Closed => (IconName::CircleX, theme.muted_foreground),
-        };
         let time = ar_store::threads::relative_time(now, self.activity);
         let threads = (self.open_threads > 0).then(|| {
             h_flex()
@@ -108,15 +103,14 @@ impl ReviewRow {
                 .child(icon(IconName::MessageSquare, IconSize::Sm))
                 .child(SharedString::from(self.open_threads.to_string()))
         });
-        h_flex()
+        v_flex()
             .id(SharedString::from(format!("review-row-{}", self.id.0)))
             .role(gpui::Role::ListItem)
             .aria_label(SharedString::from(format!("{} {}", self.key, self.title)))
             .mx_1()
             .px_2()
             .py_1p5()
-            .gap_2()
-            .items_start()
+            .min_w_0()
             .rounded_md()
             .border_1()
             .border_color(if cursor { theme.ring } else { gpui::transparent_black() })
@@ -125,51 +119,59 @@ impl ReviewRow {
             .when(selected, |row| row.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
             .hover(|style| style.bg(theme.sidebar_accent))
             .focus_visible(|style| style.border_color(theme.ring))
-            .child(div().flex_none().pt_0p5().child(icon(glyph, IconSize::Md).text_color(color)))
             .child(
-                v_flex()
-                    .flex_1()
+                div()
+                    .w_full()
                     .min_w_0()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                h_flex()
-                                    .flex_none()
-                                    .gap_1()
-                                    .text(Text::Xs, cx)
-                                    .text_color(theme.muted_foreground)
-                                    .children(self.host.map(|host| host_mark(host, cx)))
-                                    .child(SharedString::from(self.key.clone())),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .when(selected, |title| title.font_weight(FontWeight::SEMIBOLD))
-                                    .child(SharedString::from(self.title.clone())),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text(Text::Xs, cx)
-                                    .text_color(theme.muted_foreground)
-                                    .child(SharedString::from(time)),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .text(Text::Xs, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(self.details())))
-                            .children(threads),
-                    ),
+                    .truncate()
+                    .when(selected, |title| title.font_weight(FontWeight::SEMIBOLD))
+                    .child(SharedString::from(self.title.clone())),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_1()
+                    .text(Text::Xs, cx)
+                    .text_color(theme.muted_foreground)
+                    .children(self.host.map(|host| div().flex_none().child(host_mark(host, cx))))
+                    .child(div().flex_1().min_w_0().truncate().child(SharedString::from(self.meta(time))))
+                    .children(threads),
             )
     }
 }
 
 fn folder_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(repo: Option<&str>, ticket: Option<&str>, requester: Option<&str>) -> ReviewRow {
+        ReviewRow {
+            id: ReviewId(21),
+            key: "CR-21".into(),
+            title: "Review list rows".into(),
+            host: None,
+            repo: repo.map(Into::into),
+            ticket_key: ticket.map(Into::into),
+            requester: requester.map(Into::into),
+            state: ReviewState::WaitingOnReviewer,
+            open_threads: 0,
+            activity: 0,
+        }
+    }
+
+    #[test]
+    fn second_line_leads_with_key_and_time() {
+        let state = ReviewState::WaitingOnReviewer.label();
+        let full = row(Some("wg"), Some("AH-291"), Some("Do you have linear access?"));
+        assert_eq!(
+            full.meta("now".into()),
+            format!("CR-21 · now · wg · AH-291 · Do you have linear access? · {state}")
+        );
+        assert_eq!(row(None, None, None).meta("2h ago".into()), format!("CR-21 · 2h ago · {state}"));
+    }
 }

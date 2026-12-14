@@ -718,28 +718,22 @@ impl WorkspaceView {
             })
             .collect();
         let inbox = tasks.review_inbox();
-        let reviews = [
-            (super::review_row::Section::WaitingOnYou, &inbox.waiting_on_you),
-            (super::review_row::Section::WaitingOnOthers, &inbox.waiting_on_others),
-            (super::review_row::Section::Done, &inbox.done),
-        ]
-        .into_iter()
-        .flat_map(|(section, reviews)| {
-            reviews.iter().map(move |review| super::review_row::ReviewRow::new(review, tasks, section, None))
-        })
-        .map(|review| {
-            let mut row = Row::new(Target::Review(review.id), review.title.clone())
-                .key(review.key.clone())
-                .detail(review.state.label());
-            if let Some(repo) = &review.repo {
-                row = row.repo(repo.clone());
-            }
-            if let Some(host) = review.host {
-                row = row.host(host);
-            }
-            row
-        })
-        .collect();
+        let reviews = [&inbox.waiting_on_you, &inbox.waiting_on_others, &inbox.done]
+            .into_iter()
+            .flat_map(|reviews| reviews.iter().map(|review| super::review_row::ReviewRow::new(review, tasks, None)))
+            .map(|review| {
+                let mut row = Row::new(Target::Review(review.id), review.title.clone())
+                    .key(review.key.clone())
+                    .detail(review.state.label());
+                if let Some(repo) = &review.repo {
+                    row = row.repo(repo.clone());
+                }
+                if let Some(host) = review.host {
+                    row = row.host(host);
+                }
+                row
+            })
+            .collect();
         let active = self.chat_order(cx).into_iter().map(|(repo, id)| (repo, id, false));
         let finished = self.done_conversations(cx).into_iter().map(|(thread, _)| (thread.repo, thread.id, true));
         let conversations = active
