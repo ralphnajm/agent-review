@@ -349,7 +349,6 @@ impl ChatView {
         Capabilities {
             commands: other.commands.iter().filter(|c| c.source != Source::Project).cloned().collect(),
             subagents: other.subagents.iter().filter(|a| a.source != Source::Project).cloned().collect(),
-            mcp_servers: Vec::new(),
         }
     }
 

@@ -1,9 +1,13 @@
-# A remote MCP server that needs a sign-in says so in Settings, from a short
-# session of the agent, and Sign in goes through the agent: a session given
-# the server signs the user in (in their browser, where one is needed), the
-# sign-in is recorded done, and the agent's next answer has the server
-# connected. The stand-in agent's server with `oauth` in its name needs a
-# sign-in until it's asked to authenticate.
+# A remote MCP server that needs a sign-in says so, and Sign in is Agent Hub's
+# own: it finds the server's authorization endpoints, registers itself, opens
+# the browser (a stand-in that follows the redirects to the app's loopback
+# address) and takes the tokens, once for every agent. The row turns
+# Connected with its tool count without the screen being reopened. The tokens
+# are kept apart (a private file here; the keyring on a desktop): in no
+# database, no log, no agent file.
+# setup: nohup timeout 600 python3 "$ROOT/scripts/fake-mcp.py" --http 47812 --oauth --log "$XDG/oauth.log" > /dev/null 2>&1 < /dev/null & echo $! > "$XDG/fake.pid"
+# setup: ln -s "$ROOT/scripts/fake-browser.sh" "$XDG/../bin/fake-browser"
+# env: AR_TEST_BROWSER=$REPO/../bin/fake-browser
 text Message Claude Code
 click Demo · Settings
 text Search settings
@@ -14,17 +18,25 @@ click Add
 text Command, or URL
 type oauth-docs
 key Tab
-type https://docs.example.com/mcp
+type http://127.0.0.1:47812/mcp
 click Add
 entity mcp_server name=oauth-docs transport.type=remote
-within 30 sql SELECT json_extract(body, '$.capabilities.mcp_servers[0].status') FROM entities WHERE kind = 'repo_offer' => needs_sign_in
-text oauth-docs · Needs sign-in
+within 30 textmatch oauth-docs · Needs sign-in.*
 shot needs
 click Sign in
-within 30 entity mcp_sign_in agent=claude status=done
-within 30 sql SELECT json_extract(body, '$.capabilities.mcp_servers[0].status') FROM entities WHERE kind = 'repo_offer' => connected
-text oauth-docs · Connected
+within 30 textmatch oauth-docs · Connected
+sql SELECT json_extract(body, '$.tools') FROM entities WHERE kind = 'mcp_state' => 2
 notext Sign in
 shot signed-in
+# The server saw one registration and one code exchange.
+sh test "$(cat "$XDG/oauth.log")" = "$(printf 'register\ngrant=authorization_code')"
+sql SELECT json_extract(body, '$.health') FROM entities WHERE kind = 'mcp_state' => connected
+# The tokens are in the private file, and nowhere else.
+sh test "$(stat -c %a "$XDG/data/agent-hub/mcp-tokens.json")" = 600
+sh grep -q at-2 "$XDG/data/agent-hub/mcp-tokens.json"
+sh ! grep -a -q -e at-2 -e rt-2 "$HUB"
+nolog at-2
+nolog rt-2
 # Nothing of it is in the agent's own files.
 sh test ! -e "$HOME/.claude.json" && test ! -e "$REPO/.mcp.json"
+sh kill "$(cat "$XDG/fake.pid")" || true

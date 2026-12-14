@@ -23,8 +23,8 @@ use ar_agents::delivery::Steering;
 use ar_agents::policy::AllowRule;
 use ar_agents::{Adapter, AgentKind, DetectedAgent, PermissionMode, PlanStep, Readiness, StepStatus, parse_version};
 use ar_agents::{
-    Attachment, Capabilities, Compaction, ContextCategory, ContextKind, ContextUsage, Decoded, Event, McpServer,
-    McpStatus, ModelOption, PermissionRequest, Protocol, SlashCommand, Source, StartOptions, Subagent, ToolKind,
+    Attachment, Capabilities, Compaction, ContextCategory, ContextKind, ContextUsage, Decoded, Event, ModelOption,
+    PermissionRequest, Protocol, SlashCommand, Source, StartOptions, Subagent, ToolKind,
 };
 use ar_agents::{Choice, FileEdit, Prompt, PromptAnswer, Question, ToolCall};
 
@@ -99,16 +99,6 @@ impl Adapter for ClaudeAdapter {
 
     fn mcp_config_files(&self, repo: Option<&Path>, home: &Path) -> Vec<PathBuf> {
         config::mcp_files(repo, home)
-    }
-
-    fn sign_in_mcp(
-        &self,
-        agent: &DetectedAgent,
-        repo: &Path,
-        server: &str,
-        options: &StartOptions,
-    ) -> anyhow::Result<()> {
-        mcp::sign_in(agent, repo, server, options)
     }
 
     fn usage(&self, agent: &DetectedAgent) -> anyhow::Result<Option<ar_agents::usage::UsageUpdate>> {
@@ -470,10 +460,6 @@ impl Protocol for Claude {
         vec![control_request(CONTEXT, &json!({"subtype": "get_context_usage", "detail": "summary"}))]
     }
 
-    fn request_mcp_status(&mut self) -> Vec<String> {
-        vec![control_request(MCP_STATUS, &json!({"subtype": "mcp_status"}))]
-    }
-
     fn decode(&mut self, line: &str) -> Decoded {
         let Ok(message) = serde_json::from_str::<Message>(line) else {
             tracing::debug!(line, "Claude Code wrote a line the adapter can't read");
@@ -578,14 +564,6 @@ impl Protocol for Claude {
                         && let Some(id) = self.steered.remove(uuid)
                     {
                         decoded.events.push(Event::Steered { id, taken: false });
-                    }
-                    return decoded;
-                }
-                // How the MCP servers are doing now, as asked.
-                if answer.response.request_id == MCP_STATUS {
-                    if answer.response.subtype == "success" {
-                        self.offers.mcp_status(read(answer.response.response));
-                        decoded.events.push(Event::Capabilities(self.offers.capabilities()));
                     }
                     return decoded;
                 }
@@ -822,7 +800,6 @@ struct Offers {
     skills: Vec<String>,
     subagent_names: Vec<String>,
     tools: Vec<String>,
-    mcp_servers: Vec<wire::McpServer>,
     commands: Vec<wire::Command>,
     subagents: Vec<wire::Agent>,
 }
@@ -833,32 +810,6 @@ impl Offers {
         self.skills.clone_from(&system.skills);
         self.subagent_names.clone_from(&system.agents);
         self.tools.clone_from(&system.tools);
-        self.mcp_servers = system
-            .mcp_servers
-            .iter()
-            .map(|server| wire::McpServer {
-                name: server.name.clone(),
-                status: server.status.clone(),
-                source: server.source.clone(),
-                error: server.error.clone(),
-            })
-            .collect();
-    }
-
-    /// Takes how the MCP servers are doing now, and their tools, from the answer to `mcp_status`.
-    fn mcp_status(&mut self, status: wire::McpStatus) {
-        self.tools.retain(|tool| !tool.starts_with("mcp__"));
-        self.mcp_servers.clear();
-        for server in status.mcp_servers {
-            let prefix = format!("mcp__{}__", mcp_tool_server(&server.name));
-            self.tools.extend(server.tools.iter().map(|tool| format!("{prefix}{}", tool.name)));
-            self.mcp_servers.push(wire::McpServer {
-                name: server.name,
-                status: server.status,
-                source: server.source,
-                error: server.error,
-            });
-        }
     }
 
     fn describe_commands(&mut self, commands: Vec<wire::Command>) {
@@ -918,33 +869,7 @@ impl Offers {
                 });
             }
         }
-        let mcp_servers = self
-            .mcp_servers
-            .iter()
-            .map(|server| {
-                let prefix = format!("mcp__{}__", mcp_tool_server(&server.name));
-                McpServer {
-                    name: server.name.clone(),
-                    status: match server.status.as_str() {
-                        "connected" => McpStatus::Connected,
-                        "needs-auth" => McpStatus::NeedsSignIn,
-                        "failed" => McpStatus::Failed,
-                        "disabled" => McpStatus::Disabled,
-                        _ => McpStatus::Pending,
-                    },
-                    source: match server.source.as_str() {
-                        "project" | "local" => Source::Project,
-                        "user" => Source::User,
-                        "plugin" => Source::Plugin,
-                        "claudeai" => Source::Account,
-                        _ => Source::Unknown,
-                    },
-                    tools: self.tools.iter().filter_map(|tool| tool.strip_prefix(&prefix)).map(str::to_owned).collect(),
-                    error: server.error.clone().filter(|error| !error.is_empty()),
-                }
-            })
-            .collect();
-        Capabilities { commands, subagents, mcp_servers }
+        Capabilities { commands, subagents }
     }
 }
 
@@ -1088,7 +1013,6 @@ const SET_EFFORT: &str = "set-effort";
 /// Answered with the mode, then a `status` message that reports it.
 const SET_PERMISSION_MODE: &str = "set-permission-mode";
 const CONTEXT: &str = "context";
-const MCP_STATUS: &str = "mcp-status";
 const INTERRUPT: &str = "interrupt";
 /// Asking back a message sent into the turn, followed by its uuid.
 const RECALL: &str = "recall-";
@@ -1457,47 +1381,6 @@ mod tests {
     fn asks_to_stop_the_turn() {
         let line: Value = serde_json::from_str(&Claude::default().interrupt()[0]).unwrap();
         assert_eq!(line["request"]["subtype"], "interrupt");
-    }
-
-    #[test]
-    fn says_how_the_mcp_servers_are_doing_when_asked() {
-        let mut claude = Claude::default();
-        let asked: Value = serde_json::from_str(&claude.request_mcp_status()[0]).unwrap();
-        assert_eq!(asked["request"]["subtype"], "mcp_status");
-        // As Claude Code 2.1.335 answers.
-        let answer = json!({"type": "control_response", "response": {
-        "subtype": "success", "request_id": asked["request_id"],
-        "response": {"mcpServers": [
-            {"name": "docs", "status": "connected", "transport": "stdio", "scope": "dynamic",
-             "source": "dynamic", "tools": [{"name": "search"}, {"name": "read"}]},
-            {"name": "issues", "status": "needs-auth", "transport": "http", "source": "dynamic"},
-            {"name": "files", "status": "pending", "source": "dynamic"},
-            {"name": "broken", "status": "failed", "source": "dynamic", "error": "Connection refused"},
-        ]}}});
-        let [Event::Capabilities(offered)] = &claude.decode(&answer.to_string()).events[..] else {
-            panic!("expected what it offers")
-        };
-        let servers: Vec<_> = offered
-            .mcp_servers
-            .iter()
-            .map(|server| (server.name.as_str(), server.status, server.tools.len()))
-            .collect();
-        assert_eq!(
-            servers,
-            [
-                ("docs", McpStatus::Connected, 2),
-                ("issues", McpStatus::NeedsSignIn, 0),
-                ("files", McpStatus::Pending, 0),
-                ("broken", McpStatus::Failed, 0)
-            ]
-        );
-        // Why one failed, as it says.
-        assert_eq!(offered.mcp_servers[3].error.as_deref(), Some("Connection refused"));
-        assert_eq!(offered.mcp_servers[0].error, None);
-        // A CLI that doesn't know the request says nothing.
-        let unknown = json!({"type": "control_response", "response": {
-            "subtype": "error", "request_id": asked["request_id"], "error": "Unsupported control request subtype"}});
-        assert_eq!(claude.decode(&unknown.to_string()).events, []);
     }
 
     #[test]

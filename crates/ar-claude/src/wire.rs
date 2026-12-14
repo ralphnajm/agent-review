@@ -169,8 +169,6 @@ pub struct System {
     pub agents: Vec<String>,
     #[serde(default)]
     pub tools: Vec<String>,
-    #[serde(default)]
-    pub mcp_servers: Vec<McpServer>,
     /// `commands_changed`: the commands, described.
     #[serde(default)]
     pub commands: Vec<Command>,
@@ -191,44 +189,6 @@ pub struct System {
 #[derive(Debug, Deserialize)]
 pub struct TaskPatch {
     pub status: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct McpServer {
-    pub name: String,
-    #[serde(default)]
-    pub status: String,
-    #[serde(default)]
-    pub source: String,
-    #[serde(default)]
-    pub error: Option<String>,
-}
-
-/// The answer to `mcp_status`: how each of the session's servers is doing now.
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpStatus {
-    #[serde(default)]
-    pub mcp_servers: Vec<McpServerStatus>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct McpServerStatus {
-    pub name: String,
-    #[serde(default)]
-    pub status: String,
-    #[serde(default)]
-    pub source: String,
-    #[serde(default)]
-    pub tools: Vec<McpTool>,
-    /// Why it failed.
-    #[serde(default)]
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct McpTool {
-    pub name: String,
 }
 
 #[derive(Debug, Deserialize)]

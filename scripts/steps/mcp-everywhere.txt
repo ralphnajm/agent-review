@@ -7,6 +7,8 @@
 # Settings, a new session hasn't it.
 # The stand-in agent says which servers it was started with (`whichservers`),
 # and whether it loaded its account's connectors and its own files' servers.
+# The server is scripts/fake-mcp.py; the app checks it itself.
+# setup: cp "$ROOT/scripts/fake-mcp.py" "$XDG/../home/fake-mcp.py"
 text Message Claude Code
 click Demo · Settings
 text Search settings
@@ -17,22 +19,22 @@ click Add
 text Command, or URL
 type docs
 key Tab
-type npx -y docs-mcp
+type python3 ${HOME}/fake-mcp.py
 click Variable
 type TOKEN
 key Tab
 type s3cret-value
 shot form
 click Add
-entity mcp_server name=docs transport.type=stdio transport.command=npx transport.env.0=TOKEN enabled=true
+entity mcp_server name=docs transport.type=stdio transport.command=python3 transport.env.0=TOKEN enabled=true
 sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' AND json_type(body, '$.scope') IS NOT NULL => 0
 # The value is in the private file, and nowhere in the app's data.
 file data/agent-hub/mcp-secrets.json s3cret-value
 sh test "$(stat -c %a "$XDG/data/agent-hub/mcp-secrets.json")" = 600
 sh ! grep -a -q s3cret-value "$HUB"
-# A short session of the agent says how it's doing, without the account's connector.
-within 30 text docs · Connected
-sql SELECT count(*) FROM entities WHERE kind = 'repo_offer' AND instr(body, '"name":"claude.ai Demo"') > 0 => 0
+# The app's own check says how it's doing, the same for every agent.
+within 30 textmatch docs · Connected
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'mcp_state' AND json_extract(body, '$.tools') = 2 => 1
 shot added
 # The repo's settings have no MCP servers of their own.
 click Repos

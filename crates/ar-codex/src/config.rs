@@ -1,19 +1,17 @@
 //! Codex settings declared on disk, read-only: nothing here writes to
 //! Codex's files. Its MCP servers are read whole ([`own_servers`]) to import
 //! them into the app's own list, which is what its sessions are given
-//! (`crate::mcp`). Live connection status comes from the session.
+//! (`crate::mcp`).
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
-use std::io::{Read, Seek};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
 use ar_agents::config::{Hook, RepoConfig, Scope};
-use ar_agents::mcp::{Found, Plan, Planned, PlannedTransport, RemoteKind, Secret, Server, Transport};
-use ar_agents::{DetectedAgent, SlashCommand, Source};
+use ar_agents::mcp::{Found, RemoteKind, Secret, Transport};
+use ar_agents::{SlashCommand, Source};
 use serde_json::Value as Json;
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
@@ -226,42 +224,6 @@ pub(crate) fn server_name(name: &str) -> String {
     name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
 }
 
-/// The arguments that have Codex sign in to `server`, which only its command
-/// line names: `-c` settings for this run, then `mcp login`.
-fn sign_in_args(server: &Planned) -> Result<Vec<String>> {
-    let PlannedTransport::Remote { url, headers, .. } = &server.transport else {
-        bail!("Only a server at a URL signs in.");
-    };
-    let name = server_name(&server.name);
-    let quoted = |text: &str| Value::from(text).to_string();
-    let mut args = vec!["-c".to_owned(), format!("mcp_servers.{name}.url={}", quoted(url))];
-    // A setting's path is split at its dots, as written: a header's name goes in as it is.
-    for (header, variable) in headers.iter().filter(|(header, _)| server_name(header) == *header) {
-        let setting = format!("mcp_servers.{name}.env_http_headers.{header}={}", quoted(variable));
-        args.extend(["-c".to_owned(), setting]);
-    }
-    args.extend(["-c".to_owned(), format!("mcp_servers.{name}.enabled=true")]);
-    args.extend(["mcp", "login", "--"].map(str::to_owned));
-    args.push(name);
-    Ok(args)
-}
-
-/// Signs the user in to `server` (in their browser, which Codex opens), a
-/// server the app gives Codex's sessions and its own files don't name.
-/// Codex keeps the sign-in with its own, for every later session given it.
-pub fn sign_in_mcp(agent: &DetectedAgent, repo: &Path, server: &Server) -> Result<()> {
-    let plan = Plan::from_env(std::slice::from_ref(server));
-    let args = sign_in_args(&plan.servers[0])?;
-    let mut help = Command::new(&agent.path);
-    help.args(["mcp", "login", "--help"]).current_dir(repo);
-    if run_mcp(&mut help, Duration::from_secs(5), "Codex MCP login availability check").is_err() {
-        bail!("This Codex CLI doesn't support MCP sign-in with `codex mcp login`.");
-    }
-    let mut command = Command::new(&agent.path);
-    command.args(args).envs(plan.env.iter().map(|(name, value)| (name, value.expose()))).current_dir(repo);
-    run_mcp(&mut command, Duration::from_mins(5), "MCP sign-in")
-}
-
 fn file_hooks(path: &Path, scope: Scope) -> Vec<Hook> {
     let Ok(bytes) = fs::read(path) else { return Vec::new() };
     let Ok(file) = serde_json::from_slice::<Json>(&bytes) else { return Vec::new() };
@@ -405,35 +367,6 @@ fn read_document(path: &Path) -> Result<DocumentMut> {
     };
     // TOML parser diagnostics can quote the source, including configuration values.
     text.parse().map_err(|_| anyhow::anyhow!("{} isn't valid TOML", path.display()))
-}
-
-fn run_mcp(command: &mut Command, timeout: Duration, operation: &str) -> Result<()> {
-    let mut errors = tempfile::tempfile()?;
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(errors.try_clone()?)
-        .spawn()
-        .with_context(|| format!("Couldn't start Codex for {operation}"))?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Some(status) = child.try_wait()? {
-            if status.success() {
-                return Ok(());
-            }
-            errors.rewind()?;
-            let mut bytes = Vec::new();
-            errors.take(8192).read_to_end(&mut bytes)?;
-            let message = String::from_utf8_lossy(&bytes);
-            bail!("{operation} failed ({status}). {}", message.trim());
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("{operation} timed out.");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
 }
 
 #[cfg(test)]
@@ -581,38 +514,5 @@ mod tests {
         assert_eq!(server_names(&[&repo], &codex), ["catalog", "indexer", "reader", "worksheet"]);
         let after: Vec<_> = files.iter().map(|file| fs::read_to_string(file).unwrap()).collect();
         assert_eq!(before, after);
-    }
-
-    #[test]
-    fn signing_in_gives_codex_the_server_on_its_command_line() {
-        let plan = Plan::new(
-            &[Server {
-                name: "catalog".into(),
-                transport: Transport::Remote {
-                    kind: RemoteKind::Http,
-                    url: "https://catalog.example.invalid/mcp?a=\"b\"".into(),
-                    headers: vec![("X-Example".into(), Secret::new("h-secret"))],
-                },
-                trusted: false,
-            }],
-            &|_| None,
-        );
-        let args = sign_in_args(&plan.servers[0]).unwrap();
-        assert_eq!(
-            args,
-            [
-                "-c",
-                "mcp_servers.catalog.url='https://catalog.example.invalid/mcp?a=\"b\"'",
-                "-c",
-                "mcp_servers.catalog.env_http_headers.X-Example=\"AGENT_HUB_MCP_SECRET_0\"",
-                "-c",
-                "mcp_servers.catalog.enabled=true",
-                "mcp",
-                "login",
-                "--",
-                "catalog"
-            ]
-        );
-        assert!(!args.iter().any(|arg| arg.contains("h-secret")));
     }
 }

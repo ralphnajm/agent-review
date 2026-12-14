@@ -19,6 +19,8 @@
 
 mod client;
 
+pub use client::Ask;
+
 use std::io::{BufRead as _, Write as _};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -26,7 +28,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
 
-use ar_agents::mcp::{GATEWAY, GATEWAY_CALL, GATEWAY_SEARCH, Planned, gateway_servers};
+use ar_agents::mcp::{
+    GATEWAY, GATEWAY_APP_SOCKET as APP_SOCKET_VARIABLE, GATEWAY_CALL, GATEWAY_SEARCH, Planned, PlannedTransport,
+    gateway_servers,
+};
 
 use client::{Client, Failure, Tool};
 
@@ -42,12 +47,18 @@ const ALSO: usize = 15;
 /// How much of a tool's description a list of names shows.
 const BRIEF: usize = 120;
 
+/// What the user does about a server that needs a sign-in.
+const SIGN_IN_HINT: &str = "it needs a sign-in: Settings → MCP servers → Sign in";
+
 const PROTOCOL_VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 
 /// Runs the gateway over stdio for the servers in `argument`, until its input closes.
 pub fn serve(argument: &str, version: &str) -> Result<()> {
     let servers = gateway_servers(argument).map_err(|err| anyhow!(err))?;
-    let gateway = Arc::new(Gateway::new(servers, version, |name| std::env::var(name).ok()));
+    let asker = std::env::var_os(APP_SOCKET_VARIABLE).map(|socket| app_tokens(std::path::PathBuf::from(socket)));
+    let mut gateway = Gateway::new(servers, version, |name| std::env::var(name).ok());
+    gateway.asker = asker;
+    let gateway = Arc::new(gateway);
     let stdout = Arc::new(Mutex::new(std::io::stdout()));
     let answer = |stdout: &Mutex<std::io::Stdout>, line: &str| {
         let mut stdout = stdout.lock().unwrap_or_else(PoisonError::into_inner);
@@ -78,12 +89,29 @@ pub fn serve(argument: &str, version: &str) -> Result<()> {
 }
 
 type Lookup = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
+/// Where a server's token is asked for, by the server's name and the value it refused.
+type Asker = Arc<dyn Fn(&str, Option<&str>) -> Option<String> + Send + Sync>;
+
+/// Asks the app on `socket` for the tokens of the user's sign-ins (it refreshes them).
+fn app_tokens(socket: std::path::PathBuf) -> Asker {
+    use crate::ipc::{Request, Response, Token, ask};
+
+    Arc::new(move |server, rejected| {
+        let rejected = rejected.map(|value| Token(value.strip_prefix("Bearer ").unwrap_or(value).to_owned()));
+        match ask(&socket, &Request::McpToken { server: server.to_owned(), rejected }) {
+            Ok(Response::Token { token }) => Some(format!("Bearer {}", token.0)),
+            _ => None,
+        }
+    })
+}
 
 struct Gateway {
     backends: Vec<Backend>,
     version: String,
     /// The values of the variables the servers' environments and headers name.
     lookup: Lookup,
+    /// Where a token the servers refused is replaced, if the app can be reached.
+    asker: Option<Asker>,
 }
 
 /// A server behind the gateway.
@@ -113,6 +141,43 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Why a server failed, as the user and the agent are told.
+fn reason_of(failure: &Failure) -> String {
+    match failure {
+        Failure::Unauthorized { .. } => SIGN_IN_HINT.to_owned(),
+        other => other.message().to_owned(),
+    }
+}
+
+/// Why the app's own client couldn't reach a server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbeError {
+    /// The server wants a sign-in the app doesn't have (or has lost).
+    /// `metadata` is the `resource_metadata` URL it named, if it did.
+    SignIn {
+        metadata: Option<String>,
+    },
+    Failed(String),
+}
+
+/// Connects to the server `transport` says, greets it and lists its tools:
+/// how many it has. The app's probe (Settings, and the sign-in) is the
+/// gateway's own client, so its answer is the gateway's. `ask` replaces a
+/// token the server refuses.
+pub fn probe(
+    transport: &PlannedTransport,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    version: &str,
+    ask: Option<Ask>,
+) -> Result<usize, ProbeError> {
+    let probed = Client::connect(transport, lookup, version, ask).and_then(|mut client| client.tools());
+    match probed {
+        Ok(tools) => Ok(tools.len()),
+        Err(Failure::Unauthorized { metadata, .. }) => Err(ProbeError::SignIn { metadata }),
+        Err(failure) => Err(ProbeError::Failed(failure.message().to_owned())),
+    }
+}
+
 impl Backend {
     /// What the server has, starting it if it isn't up (or failed a while ago).
     fn listing(&self, gateway: &Gateway) -> Listing {
@@ -133,7 +198,11 @@ impl Backend {
         if link.is_some() {
             return;
         }
-        let connected = Client::connect(&self.server.transport, &gateway.lookup, &gateway.version)
+        let ask: Option<Ask> = gateway.asker.clone().map(|asker| {
+            let name = self.server.name.clone();
+            Arc::new(move |rejected: Option<&str>| asker(&name, rejected)) as Ask
+        });
+        let connected = Client::connect(&self.server.transport, &gateway.lookup, &gateway.version, ask)
             .and_then(|mut client| client.tools().map(|tools| (client, tools)));
         *locked(&self.listing) = match connected {
             Ok((client, tools)) => {
@@ -141,7 +210,7 @@ impl Backend {
                 *link = Some(client);
                 Listing::Known { instructions, tools }
             }
-            Err(failure) => Listing::Failed { reason: failure.message().to_owned(), at: Instant::now() },
+            Err(failure) => Listing::Failed { reason: reason_of(&failure), at: Instant::now() },
         };
     }
 
@@ -159,11 +228,11 @@ impl Backend {
         match client.call(tool, arguments, CALL) {
             Ok(answer) => Ok(answer),
             Err(Failure::Answer(message)) => Err(message),
-            Err(Failure::Link(message)) => {
+            Err(failure @ (Failure::Link(_) | Failure::Unauthorized { .. })) => {
                 // Started again at its next use.
                 *link = None;
                 *locked(&self.listing) = Listing::Unknown;
-                Err(format!("The MCP server {} failed: {message}", self.server.name))
+                Err(format!("The MCP server {} failed: {}", self.server.name, reason_of(&failure)))
             }
         }
     }
@@ -179,7 +248,7 @@ impl Gateway {
             .into_iter()
             .map(|server| Backend { server, link: Mutex::new(None), listing: Mutex::new(Listing::Unknown) })
             .collect();
-        Self { backends, version: version.to_owned(), lookup: Box::new(lookup) }
+        Self { backends, version: version.to_owned(), lookup: Box::new(lookup), asker: None }
     }
 
     /// Stops the servers that aren't in the middle of a call (those end with the gateway).

@@ -1,8 +1,12 @@
-# The MCP servers screen says how each server is doing now, from what the
-# agent's session says: a server that failed says why (the stand-in's server
-# with `broken` in its name fails with "Connection refused"), one that needs a
-# sign-in turns Connected after Sign in without the screen being reopened, and
-# leaving the screen and coming back asks the agent again.
+# The MCP servers screen says how each server is doing now, from the app's
+# own check (an initialize and a tool list, through the same client the
+# gateway uses), the same for every agent: a server that needs a sign-in says
+# so, one that can't be reached says why, and a local one shows its tools.
+# Turned off, a server says so, and on again it's checked anew.
+# The servers are scripts/fake-mcp.py: one that needs OAuth, and a local one;
+# nothing listens at the third's address.
+# setup: cp "$ROOT/scripts/fake-mcp.py" "$XDG/../home/fake-mcp.py"
+# setup: nohup timeout 600 python3 "$ROOT/scripts/fake-mcp.py" --http 47811 --oauth > /dev/null 2>&1 < /dev/null & echo $! > "$XDG/fake.pid"
 text Message Claude Code
 click Demo · Settings
 text Search settings
@@ -13,40 +17,41 @@ click Add
 text Command, or URL
 type oauth-docs
 key Tab
-type https://docs.example.com/mcp
+type http://127.0.0.1:47811/mcp
 click Add
 entity mcp_server name=oauth-docs transport.type=remote
 click Add
 text Command, or URL
 type broken-tracker
 key Tab
-type https://tracker.example.com/mcp
+type http://127.0.0.1:47819/mcp
 click Add
 entity mcp_server name=broken-tracker transport.type=remote
-within 30 textmatch oauth-docs · Needs sign-in
-# The reason shows in the row's name, and in the status' tooltip.
-within 30 textmatch broken-tracker · Failed · Claude Code: Connection refused
-shot failed
-# The reason is stored with what the agent said.
-within 30 sql SELECT json_extract(s.value, '$.error') FROM entities, json_each(body, '$.capabilities.mcp_servers') AS s WHERE kind = 'repo_offer' AND json_extract(s.value, '$.name') = 'broken-tracker' => Connection refused
-# A failed remote server offers Sign in too (an expired token fails it): off for now, so one Sign in shows.
-click Use broken-tracker
-text broken-tracker · Off
-click Sign in
-within 30 entity mcp_sign_in agent=claude status=done
-# Connected without reopening the screen.
-within 30 textmatch oauth-docs · Connected
-notext Sign in
-shot signed-in
-click Use broken-tracker
-# Turned off, a server says so, and on again, it's asked about anew.
-click Use oauth-docs
-text oauth-docs · Off
-click Use oauth-docs
-within 30 textmatch oauth-docs · Connected
-# The screen opened anew (another tab and back) asks again.
+click Add
+text Command, or URL
+type notes
+key Tab
+type python3 ${HOME}/fake-mcp.py
+click Add
+entity mcp_server name=notes transport.type=stdio
+within 30 textmatch oauth-docs · Needs sign-in.*
+# The reason shows in the row's name (and the status' tooltip), and is stored.
+within 30 textmatch broken-tracker · Failed · .+
+within 30 textmatch notes · Connected
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'mcp_state' AND json_extract(body, '$.tools') = 2 => 1
+shot checked
+sql SELECT count(*) FROM entities WHERE kind = 'mcp_state' AND json_extract(body, '$.health') = 'failed' AND length(json_extract(body, '$.error')) > 0 => 1
+sql SELECT count(*) FROM entities WHERE kind = 'mcp_state' => 3
+# Turned off, a server says so; on again, it's checked anew.
+click Use notes
+text notes · Off
+click Use notes
+within 30 textmatch notes · Connected
+# The screen opened anew (another tab and back) checks again.
 click General settings
 click Agents settings
 scroll 800 500 30
-within 30 textmatch broken-tracker · Failed · Claude Code: Connection refused
-within 30 textmatch oauth-docs · Connected
+within 30 textmatch oauth-docs · Needs sign-in.*
+within 30 textmatch broken-tracker · Failed · .+
+within 30 textmatch notes · Connected
+sh kill "$(cat "$XDG/fake.pid")" || true

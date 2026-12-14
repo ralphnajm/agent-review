@@ -1,29 +1,17 @@
 //! The MCP servers a Claude Code session is started with: the configuration
 //! it's given (`--mcp-config`, a file of the session's own, with
 //! `--strict-mcp-config` so nothing else loads: not Claude Code's own files,
-//! its plugins' servers or the claude.ai account's connectors), and signing in
-//! to one.
+//! its plugins' servers or the claude.ai account's connectors).
 //!
 //! The configuration holds no secret: the value of each environment variable
 //! and header is `${VARIABLE}`, which Claude Code fills in from its own
 //! process's variables, set as the app starts it ([`ar_agents::mcp::Plan`]).
 
-use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, bail};
 use serde_json::{Map, Value, json};
 
-use ar_agents::mcp::{Plan, PlannedTransport, Transport, launcher_args};
-use ar_agents::{DetectedAgent, StartOptions};
-
-/// How long the user has to sign in, in their browser.
-const SIGN_IN: Duration = Duration::from_mins(5);
-/// How long Claude Code has to answer a request of the app's.
-const ANSWER: Duration = Duration::from_secs(30);
+use ar_agents::mcp::{Plan, PlannedTransport, launcher_args};
 
 /// What `--mcp-config` takes for `plan`. A server with a working folder is
 /// started through `launcher`, since Claude Code's configuration has no
@@ -62,136 +50,11 @@ pub fn config(plan: &Plan, launcher: Option<&Path>) -> Value {
     json!({ "mcpServers": servers })
 }
 
-/// Signs the user in to the remote server `name`, one of `options`'s: in a
-/// short session given it, Claude Code is asked for the sign-in page, which
-/// opens in the user's browser, and takes the sign-in back itself. Waits
-/// until the server is connected. Claude Code keeps the sign-in with its
-/// own, for every later session given the same server.
-pub fn sign_in(agent: &DetectedAgent, repo: &Path, name: &str, options: &StartOptions) -> anyhow::Result<()> {
-    let Some(server) = options.mcp_servers.iter().find(|server| server.name == name) else {
-        bail!("There's no MCP server named {name}.");
-    };
-    if !matches!(server.transport, Transport::Remote { .. }) {
-        bail!("Only a server at a URL signs in.");
-    }
-    let plan = Plan::from_env(std::slice::from_ref(server));
-    let config = config(&plan, options.mcp_launcher.as_deref());
-    let file = match &options.runtime_dir {
-        Some(dir) => {
-            Some(ar_agents::mcp::write_private(&dir.join("mcp"), "claude-sign-in", config.to_string().as_bytes())?)
-        }
-        None => None,
-    };
-    let given = file.as_ref().map_or_else(|| config.to_string().into(), |file| file.clone().into_os_string());
-    let mut command = Command::new(&agent.path);
-    command
-        .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
-        .arg("--mcp-config")
-        .arg(given)
-        .arg("--strict-mcp-config")
-        .envs(plan.env.iter().map(|(name, value)| (name, value.expose())))
-        .current_dir(repo)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let result = command.spawn().context("Couldn't start Claude Code to sign in").and_then(|mut child| {
-        let result = converse(&mut child, name);
-        let _ = child.kill();
-        let _ = child.wait();
-        result
-    });
-    if let Some(file) = file {
-        let _ = std::fs::remove_file(file);
-    }
-    result
-}
-
-/// Asks the session `child` to sign in to `name` and waits for it to connect.
-fn converse(child: &mut std::process::Child, name: &str) -> anyhow::Result<()> {
-    let mut stdin = child.stdin.take().context("Claude Code has no input")?;
-    let stdout = child.stdout.take().context("Claude Code has no output")?;
-    let (sender, lines) = mpsc::channel::<Value>();
-    std::thread::Builder::new().name("mcp-sign-in".into()).spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if let Ok(message) = serde_json::from_str(&line)
-                && sender.send(message).is_err()
-            {
-                break;
-            }
-        }
-    })?;
-    let mut ask = |id: &str, request: Value| -> anyhow::Result<()> {
-        let line = json!({"type": "control_request", "request_id": id, "request": request});
-        writeln!(stdin, "{line}").and_then(|()| stdin.flush()).context("Couldn't talk to Claude Code")
-    };
-    // The answer to the request `id`, or why it was refused.
-    let answer = |id: &str, within: Duration| -> anyhow::Result<Value> {
-        let deadline = Instant::now() + within;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let message = lines.recv_timeout(left).map_err(|_| anyhow::anyhow!("Claude Code didn't answer."))?;
-            let response = &message["response"];
-            if message["type"] != "control_response" || response["request_id"] != id {
-                continue;
-            }
-            if response["subtype"] == "success" {
-                return Ok(response["response"].clone());
-            }
-            bail!("{}", response["error"].as_str().unwrap_or("Claude Code refused the sign-in."));
-        }
-    };
-    ask("initialize", json!({"subtype": "initialize"}))?;
-    answer("initialize", ANSWER)?;
-    ask("sign-in", json!({"subtype": "mcp_authenticate", "serverName": name}))?;
-    let started = answer("sign-in", ANSWER)?;
-    match started["authUrl"].as_str() {
-        Some(url) => open_in_browser(url)?,
-        // Signed in already.
-        None => return Ok(()),
-    }
-    // Claude Code hears the browser come back; the server connects once it has.
-    let deadline = Instant::now() + SIGN_IN;
-    let mut asked = 0;
-    while Instant::now() < deadline {
-        std::thread::sleep(Duration::from_secs(1));
-        asked += 1;
-        let id = format!("status-{asked}");
-        ask(&id, json!({"subtype": "mcp_status"}))?;
-        let status = answer(&id, ANSWER)?;
-        let server = status["mcpServers"].as_array().and_then(|servers| servers.iter().find(|s| s["name"] == name));
-        if server.is_some_and(|server| server["status"] == "connected") {
-            return Ok(());
-        }
-    }
-    bail!("The sign-in took too long.")
-}
-
-/// Opens `url` in the user's browser.
-fn open_in_browser(url: &str) -> anyhow::Result<()> {
-    let mut command = if cfg!(target_os = "macos") {
-        Command::new("open")
-    } else if cfg!(windows) {
-        let mut command = Command::new("rundll32");
-        command.arg("url.dll,FileProtocolHandler");
-        command
-    } else {
-        Command::new("xdg-open")
-    };
-    command
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("Couldn't open the sign-in page in a browser")?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
-    use ar_agents::mcp::{RemoteKind, Secret, Server};
+    use ar_agents::mcp::{RemoteKind, Secret, Server, Transport};
 
     use super::*;
 
@@ -256,15 +119,5 @@ mod tests {
         // The values are the process's variables.
         let env: Vec<_> = plan.env.iter().map(|(name, value)| (name.as_str(), value.expose())).collect();
         assert_eq!(env, [("AGENT_HUB_MCP_SECRET_0", "d-secret-1"), ("AGENT_HUB_MCP_SECRET_1", "Bearer s-secret-2")]);
-    }
-
-    #[test]
-    fn only_a_remote_server_of_the_sessions_signs_in() {
-        let agent =
-            DetectedAgent { kind: ar_agents::AgentKind::Claude, path: "/nonexistent/claude".into(), version: None };
-        let options = StartOptions { mcp_servers: servers(), ..StartOptions::default() };
-        let dir = Path::new(".");
-        assert!(sign_in(&agent, dir, "nowhere", &options).unwrap_err().to_string().contains("no MCP server"));
-        assert!(sign_in(&agent, dir, "docs", &options).unwrap_err().to_string().contains("at a URL"));
     }
 }

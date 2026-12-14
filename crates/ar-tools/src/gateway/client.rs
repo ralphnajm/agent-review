@@ -11,6 +11,7 @@
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read as _, Write as _};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -30,15 +31,22 @@ pub(crate) enum Failure {
     Answer(String),
     /// The link is gone, or never was: the server is started again at its next use.
     Link(String),
+    /// The server wants a sign-in the app can't give it (none, or one that ran out).
+    /// `metadata` is the `resource_metadata` URL it named, if it did.
+    Unauthorized { message: String, metadata: Option<String> },
 }
 
 impl Failure {
     pub(crate) fn message(&self) -> &str {
         match self {
-            Self::Answer(message) | Self::Link(message) => message,
+            Self::Answer(message) | Self::Link(message) | Self::Unauthorized { message, .. } => message,
         }
     }
 }
+
+/// Asks where a server's token is now, given the `Authorization` value it
+/// just refused (none if it was sent none): the value to send instead.
+pub type Ask = Arc<dyn Fn(Option<&str>) -> Option<String> + Send + Sync>;
 
 /// A tool as its server lists it.
 #[derive(Debug, Clone, PartialEq)]
@@ -76,6 +84,7 @@ impl Client {
         transport: &PlannedTransport,
         lookup: &dyn Fn(&str) -> Option<String>,
         version: &str,
+        ask: Option<Ask>,
     ) -> Result<Self, Failure> {
         let valued = |pairs: &[(String, String)]| -> Vec<(String, String)> {
             pairs.iter().filter_map(|(name, variable)| Some((name.clone(), lookup(variable)?))).collect()
@@ -85,10 +94,30 @@ impl Client {
                 Link::Stdio(Process::start(command, args, &valued(env), cwd.as_deref())?)
             }
             PlannedTransport::Remote { kind: RemoteKind::Http, url, headers } => {
-                Link::Http(Http { url: url.clone(), headers: valued(headers), session: None, protocol: None })
+                Link::Http(Http { url: url.clone(), headers: valued(headers), session: None, protocol: None, ask })
             }
             PlannedTransport::Remote { kind: RemoteKind::Sse, url, headers } => {
-                Link::Sse(Stream::open(url, valued(headers))?)
+                let headers = valued(headers);
+                let opened = Stream::open(url, headers.clone()).map_err(unauthorized_if_refused);
+                match (opened, &ask) {
+                    // A token that ran out is replaced once, as a streamable server's is.
+                    (Err(Failure::Unauthorized { .. }), Some(ask)) => {
+                        let rejected = headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("authorization"));
+                        let new = ask(rejected.map(|(_, value)| value.as_str()))
+                            .filter(|new| rejected.is_none_or(|(_, value)| value != new));
+                        let Some(new) = new else {
+                            return Err(Failure::Unauthorized {
+                                message: "The server asks for a sign-in".into(),
+                                metadata: None,
+                            });
+                        };
+                        let mut headers = headers;
+                        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
+                        headers.push(("Authorization".to_owned(), new));
+                        Link::Sse(Stream::open(url, headers).map_err(unauthorized_if_refused)?)
+                    }
+                    (opened, _) => Link::Sse(opened?),
+                }
             }
         };
         let mut client = Self { link, next: 0, instructions: None };
@@ -343,6 +372,8 @@ struct Head {
     status: u16,
     content_type: String,
     session: Option<String>,
+    /// The `resource_metadata` of a `WWW-Authenticate` challenge.
+    resource_metadata: Option<String>,
 }
 
 /// Reads a response's status line and headers from `reader`, which is left
@@ -363,6 +394,7 @@ fn read_head(reader: &mut impl BufRead) -> Option<Head> {
             match name.trim().to_ascii_lowercase().as_str() {
                 "content-type" => head.content_type = value.trim().to_ascii_lowercase(),
                 "mcp-session-id" => head.session = Some(value.trim().to_owned()),
+                "www-authenticate" => head.resource_metadata = resource_metadata(value),
                 _ => {}
             }
         }
@@ -370,6 +402,26 @@ fn read_head(reader: &mut impl BufRead) -> Option<Head> {
             return Some(head);
         }
     }
+}
+
+/// A stream that `curl --fail` couldn't open because the server answered 401 or 403 is a refused sign-in.
+fn unauthorized_if_refused(failure: Failure) -> Failure {
+    match failure {
+        Failure::Link(message) if message.contains("error: 401") || message.contains("error: 403") => {
+            Failure::Unauthorized { message: "The server asks for a sign-in".into(), metadata: None }
+        }
+        other => other,
+    }
+}
+
+/// The `resource_metadata` URL in a `WWW-Authenticate` challenge's parameters.
+fn resource_metadata(challenge: &str) -> Option<String> {
+    let rest = &challenge[challenge.find("resource_metadata=")? + "resource_metadata=".len()..];
+    let value = match rest.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next()?,
+        None => rest.split([',', ' ']).next()?,
+    };
+    Some(value.trim().to_owned()).filter(|value| !value.is_empty())
 }
 
 /// The events of a `text/event-stream` body: each one's name (`message`
@@ -421,11 +473,36 @@ struct Http {
     session: Option<String>,
     /// The protocol version agreed on, sent with each request after the first.
     protocol: Option<String>,
+    /// Where a token that was refused is replaced.
+    ask: Option<Ask>,
 }
 
 impl Http {
-    /// Sends `message`; the answer to the request `id`, if it's one.
+    /// Sends `message`; the answer to the request `id`, if it's one. A server
+    /// that refuses the token is asked once more with the app's newer one.
     fn post(&mut self, message: &Value, id: Option<u64>, within: Duration) -> Result<Option<Value>, Failure> {
+        match self.post_once(message, id, within) {
+            Err(Failure::Unauthorized { message: refused, metadata }) => {
+                let Some(ask) = self.ask.clone() else {
+                    return Err(Failure::Unauthorized { message: refused, metadata });
+                };
+                let rejected = self
+                    .headers
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+                    .map(|(_, value)| value.clone());
+                let Some(new) = ask(rejected.as_deref()).filter(|new| rejected.as_ref() != Some(new)) else {
+                    return Err(Failure::Unauthorized { message: refused, metadata });
+                };
+                self.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
+                self.headers.push(("Authorization".to_owned(), new));
+                self.post_once(message, id, within)
+            }
+            other => other,
+        }
+    }
+
+    fn post_once(&mut self, message: &Value, id: Option<u64>, within: Duration) -> Result<Option<Value>, Failure> {
         let mut headers = vec![
             ("Content-Type".to_owned(), "application/json".to_owned()),
             ("Accept".to_owned(), "application/json, text/event-stream".to_owned()),
@@ -443,11 +520,10 @@ impl Http {
             self.session = Some(session);
         }
         let answer = match (head.status, id) {
-            (401 | 403, _) => Err(Failure::Link(format!(
-                "The server asks for a sign-in (HTTP {}). Give it a header with a token in Agent Hub's settings, \
-                 or sign in to it there.",
-                head.status
-            ))),
+            (401 | 403, _) => Err(Failure::Unauthorized {
+                message: format!("The server asks for a sign-in (HTTP {})", head.status),
+                metadata: head.resource_metadata,
+            }),
             (status, _) if !(200..300).contains(&status) => {
                 let mut body = String::new();
                 let _ = reader.take(400).read_to_string(&mut body);
@@ -573,7 +649,12 @@ mod tests {
         let head = read_head(&mut reader).unwrap();
         assert_eq!(
             head,
-            Head { status: 200, content_type: "text/event-stream; charset=utf-8".into(), session: Some("s-1".into()) }
+            Head {
+                status: 200,
+                content_type: "text/event-stream; charset=utf-8".into(),
+                session: Some("s-1".into()),
+                resource_metadata: None,
+            }
         );
         // The body is what's left.
         assert_eq!(Events { reader }.collect::<Vec<_>>(), [("message".to_owned(), "{\"id\":1}".to_owned())]);
@@ -635,5 +716,142 @@ mod tests {
     #[test]
     fn curls_configuration_quotes_what_it_holds() {
         assert_eq!(config_escape("a \"b\"\\\n"), "a \\\"b\\\"\\\\\\n");
+    }
+
+    #[test]
+    fn a_challenge_names_where_the_servers_sign_in_is_described() {
+        let quoted = r#"Bearer realm="mcp", resource_metadata="https://mcp.test/.well-known/oauth-protected-resource""#;
+        assert_eq!(resource_metadata(quoted).as_deref(), Some("https://mcp.test/.well-known/oauth-protected-resource"));
+        assert_eq!(
+            resource_metadata("Bearer resource_metadata=https://a.test/m, error=x").as_deref(),
+            Some("https://a.test/m")
+        );
+        assert_eq!(resource_metadata("Bearer realm=\"mcp\""), None);
+        let raw =
+            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer resource_metadata=\"https://a.test/m\"\r\n\r\n";
+        assert_eq!(read_head(&mut raw.as_bytes()).unwrap().resource_metadata.as_deref(), Some("https://a.test/m"));
+    }
+
+    /// A server at `127.0.0.1` that answers as an MCP server does with the bearer
+    /// `good` and with 401 to any other; each request's `Authorization` is pushed to the returned list.
+    fn stub_server(good: &'static str) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::Read as _;
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut raw = Vec::new();
+                let mut buffer = [0u8; 4096];
+                let (head, body) = loop {
+                    let Ok(read) = stream.read(&mut buffer) else { break (String::new(), String::new()) };
+                    raw.extend_from_slice(&buffer[..read]);
+                    let text = String::from_utf8_lossy(&raw).into_owned();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let wanted = head
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|n| n.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if body.len() >= wanted {
+                            break (head.to_owned(), body.to_owned());
+                        }
+                    }
+                    if read == 0 {
+                        break (String::new(), String::new());
+                    }
+                };
+                let auth = head
+                    .lines()
+                    .find_map(|line| {
+                        line.strip_prefix("authorization: ").or_else(|| line.strip_prefix("Authorization: "))
+                    })
+                    .unwrap_or_default()
+                    .to_owned();
+                log.lock().unwrap().push(auth.clone());
+                let message: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                let answer = if auth != good {
+                    "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer resource_metadata=\"https://mcp.test/meta\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+                } else if message.get("id").is_none() {
+                    "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+                } else {
+                    let result = match message["method"].as_str() {
+                        Some("tools/list") => json!({ "tools": [{ "name": "a" }, { "name": "b" }] }),
+                        _ => json!({ "protocolVersion": PROTOCOL }),
+                    };
+                    let body = json!({ "jsonrpc": "2.0", "id": message["id"], "result": result }).to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        (url, seen)
+    }
+
+    fn remote(url: &str) -> PlannedTransport {
+        PlannedTransport::Remote {
+            kind: RemoteKind::Http,
+            url: url.to_owned(),
+            headers: vec![("Authorization".into(), "TOKEN".into())],
+        }
+    }
+
+    fn lookup(token: &'static str) -> impl Fn(&str) -> Option<String> {
+        move |name| (name == "TOKEN").then(|| token.to_owned())
+    }
+
+    #[test]
+    fn a_refused_token_is_replaced_with_the_apps_and_the_request_sent_again() {
+        let (url, seen) = stub_server("Bearer new");
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = asked.clone();
+        let ask: Ask = Arc::new(move |rejected| {
+            record.lock().unwrap().push(rejected.map(str::to_owned));
+            Some("Bearer new".to_owned())
+        });
+        let mut client = Client::connect(&remote(&url), &lookup("Bearer old"), "1", Some(ask)).unwrap();
+        assert_eq!(client.tools().unwrap().len(), 2);
+        // Refused once with the old token, then everything with the new one.
+        assert_eq!(*asked.lock().unwrap(), [Some("Bearer old".to_owned())]);
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen[0], "Bearer old");
+        assert!(seen[1..].iter().all(|auth| auth == "Bearer new"), "{seen:?}");
+        assert!(seen.len() >= 4, "{seen:?}");
+    }
+
+    #[test]
+    fn a_server_that_keeps_refusing_needs_a_sign_in_and_says_where_its_described() {
+        let (url, _) = stub_server("Bearer good");
+        // The app has nothing newer to give.
+        let none: Ask = Arc::new(|_| None);
+        let failure = Client::connect(&remote(&url), &lookup("Bearer old"), "1", Some(none)).err().unwrap();
+        assert_eq!(
+            failure,
+            Failure::Unauthorized {
+                message: "The server asks for a sign-in (HTTP 401)".into(),
+                metadata: Some("https://mcp.test/meta".into())
+            }
+        );
+        // Or only the token it just refused.
+        let same: Ask = Arc::new(|_| Some("Bearer old".to_owned()));
+        assert!(matches!(
+            Client::connect(&remote(&url), &lookup("Bearer old"), "1", Some(same)),
+            Err(Failure::Unauthorized { .. })
+        ));
+        // Without the app to ask, the same.
+        assert!(matches!(
+            Client::connect(&remote(&url), &lookup("Bearer old"), "1", None),
+            Err(Failure::Unauthorized { .. })
+        ));
     }
 }

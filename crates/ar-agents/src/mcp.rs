@@ -39,6 +39,9 @@ pub const GATEWAY_CALL: &str = "tool_call";
 /// The start of the variables the gateway's own process gets the secrets in.
 pub const GATEWAY_VARIABLE_PREFIX: &str = "AGENT_HUB_GATEWAY_SECRET_";
 
+/// The variable of the gateway's process that names the app's socket, where it asks for a server's token.
+pub const GATEWAY_APP_SOCKET: &str = "AGENT_HUB_APP_SOCKET";
+
 /// A value that's never shown: its debug output hides it, and it isn't serialized.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct Secret(String);
@@ -204,7 +207,37 @@ impl Plan {
 /// process, which whoever starts it sets ([`Plan`], once more). The
 /// `${VARIABLE}`s of their commands, arguments, folders and URLs are filled in
 /// by `lookup` here, since the gateway may start with fewer variables.
-pub fn gateway(program: &Path, behind: &[Server], lookup: &dyn Fn(&str) -> Option<String>) -> Server {
+///
+/// `app_socket` is where the gateway asks the app for a server's token when
+/// the server refuses the one it was started with.
+pub fn gateway(
+    program: &Path,
+    behind: &[Server],
+    lookup: &dyn Fn(&str) -> Option<String>,
+    app_socket: Option<&Path>,
+) -> Server {
+    let mut plan = gateway_plan(behind, lookup);
+    if let Some(socket) = app_socket {
+        plan.env.push((GATEWAY_APP_SOCKET.to_owned(), Secret::new(socket.display().to_string())));
+    }
+    let servers = serde_json::json!({ "servers": plan.servers }).to_string();
+    Server {
+        name: GATEWAY.to_owned(),
+        transport: Transport::Stdio {
+            command: program.display().to_string(),
+            args: vec![GATEWAY_FLAG.to_owned(), servers],
+            env: plan.env,
+            cwd: None,
+        },
+        trusted: false,
+    }
+}
+
+/// The servers `behind` the gateway as it's started with them: their secret
+/// values in numbered variables, and the `${VARIABLE}`s of their commands,
+/// arguments, folders and URLs filled in by `lookup`. The app's own client
+/// of the servers (their status) plans them the same way.
+pub fn gateway_plan(behind: &[Server], lookup: &dyn Fn(&str) -> Option<String>) -> Plan {
     let mut plan = Plan::named(behind, GATEWAY_VARIABLE_PREFIX, lookup);
     for server in &mut plan.servers {
         match &mut server.transport {
@@ -220,17 +253,7 @@ pub fn gateway(program: &Path, behind: &[Server], lookup: &dyn Fn(&str) -> Optio
             PlannedTransport::Remote { url, .. } => *url = expand(url, lookup),
         }
     }
-    let servers = serde_json::json!({ "servers": plan.servers }).to_string();
-    Server {
-        name: GATEWAY.to_owned(),
-        transport: Transport::Stdio {
-            command: program.display().to_string(),
-            args: vec![GATEWAY_FLAG.to_owned(), servers],
-            env: plan.env,
-            cwd: None,
-        },
-        trusted: false,
-    }
+    plan
 }
 
 /// The servers behind a gateway, read back from its argument ([`gateway`]).
@@ -481,7 +504,7 @@ mod tests {
 
     #[test]
     fn the_gateway_carries_its_servers_without_their_values() {
-        let gateway = gateway(Path::new("/usr/bin/agent-hub"), &servers(), &lookup);
+        let gateway = gateway(Path::new("/usr/bin/agent-hub"), &servers(), &lookup, None);
         assert_eq!((gateway.name.as_str(), gateway.trusted), (GATEWAY, false));
         let Transport::Stdio { command, args, env, cwd } = &gateway.transport else { panic!() };
         assert_eq!((command.as_str(), args[0].as_str(), cwd), ("/usr/bin/agent-hub", GATEWAY_FLAG, &None));
@@ -516,7 +539,7 @@ mod tests {
             },
             trusted: false,
         };
-        let gateway = gateway(Path::new("agent-hub"), &[server], &lookup);
+        let gateway = gateway(Path::new("agent-hub"), &[server], &lookup, None);
         let Transport::Stdio { args, .. } = &gateway.transport else { panic!() };
         let PlannedTransport::Stdio { command, args, .. } = &gateway_servers(&args[1]).unwrap()[0].transport else {
             panic!()

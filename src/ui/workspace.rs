@@ -595,6 +595,22 @@ impl WorkspaceView {
             while let Ok((request, answer)) = requests.recv().await {
                 let response = if let ipc::Request::Activate { repo } = request {
                     Some(cx.update(|cx| Self::activate(&this, repo, cx)))
+                } else if let ipc::Request::McpToken { server, rejected } = request {
+                    // Refreshing a token waits on the network: not on this thread.
+                    let id = cx.update(|cx| crate::mcp::id_of(&data::hub(cx), &server));
+                    let answer = answer.clone();
+                    cx.background_spawn(async move {
+                        let response = match id
+                            .map(|id| crate::mcp::bearer(&id, rejected.as_ref().map(|t| t.0.as_str())))
+                        {
+                            Some(crate::mcp::Bearer::Token(token)) => ipc::Response::Token { token: ipc::Token(token) },
+                            Some(crate::mcp::Bearer::Failed(message)) => ipc::Response::Error { message },
+                            Some(crate::mcp::Bearer::SignIn) | None => ipc::Response::NeedsSignIn,
+                        };
+                        let _ = answer.send(response).await;
+                    })
+                    .detach();
+                    None
                 } else {
                     this.update(cx, |this, cx| this.answer(request, &answer, cx))
                         .unwrap_or(Some(ipc::Response::Error { message: "Agent Hub is closing".into() }))
@@ -665,7 +681,9 @@ impl WorkspaceView {
                 }
                 None => ipc::Response::Error { message: "The thread isn't open in Agent Hub".into() },
             },
-            ipc::Request::Activate { .. } | ipc::Request::Task { .. } => ipc::Response::Done,
+            ipc::Request::Activate { .. } | ipc::Request::Task { .. } | ipc::Request::McpToken { .. } => {
+                ipc::Response::Done
+            }
         })
     }
 

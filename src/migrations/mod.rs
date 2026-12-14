@@ -26,6 +26,8 @@ mod general_comments_as_comments;
 mod interrupted_usage_pauses;
 #[path = "2026_12_10_mcp_servers_everywhere.rs"]
 mod mcp_servers_everywhere;
+#[path = "2026_12_14_mcp_sign_in_by_the_app.rs"]
+mod mcp_sign_in_by_the_app;
 #[path = "2026_12_11_person_external_as_accounts.rs"]
 mod person_external_as_accounts;
 #[path = "2026_12_11_plans_as_documents.rs"]
@@ -129,6 +131,8 @@ pub const SCRIPTS: &[Script] = &[
     done_ticket_plans_archived::SCRIPT,
     // Raw UI state: after the script that renamed the `projects` tab to `repos`.
     settings_tab_without_repos::SCRIPT,
+    // Last: the agents' sign-ins and MCP status mean nothing to the app's own (`crate::mcp_probe`).
+    mcp_sign_in_by_the_app::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed.

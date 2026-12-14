@@ -2254,7 +2254,7 @@ impl ThreadRunner {
         };
         // Every MCP server of the user's that's on, as they are now, behind the app's
         // gateway: a change reaches a thread at its next session.
-        crate::mcp::for_thread(&mut options, &crate::data::hub(cx), agent.kind);
+        crate::mcp::for_thread(&mut options, &crate::data::hub(cx));
         let Some(adapter) = agents::adapter(agent.kind) else {
             let changed = self.push_error(format!("Agent Hub can't run {} yet", agent.kind.name()));
             self.changed(changed, cx);

@@ -36,10 +36,14 @@ pub const RESERVED: &str = "agent-hub";
 pub fn reserved(name: &str) -> bool {
     name == RESERVED || name == ar_agents::mcp::GATEWAY
 }
-/// The kind of the effect that signs in to a server, for an agent's connector.
+/// The kind of the effect that signs in to a server, for the sign-in connector.
 pub const SIGN_IN: &str = "mcp_sign_in";
+/// The connector that signs in to servers (a sign-in waits on the user, so it's not the probe's).
+pub const SIGN_IN_CONNECTOR: &str = "mcp-sign-in";
+/// The connector that checks how the servers are doing.
+pub const PROBE_CONNECTOR: &str = "mcp";
 /// The kinds a view of the servers follows.
-pub const KINDS: &[&str] = &[McpServer::KIND, McpSignIn::KIND, McpSeen::KIND];
+pub const KINDS: &[&str] = &[McpServer::KIND, McpState::KIND, McpCheck::KIND, McpSeen::KIND];
 
 /// An MCP server the app gives sessions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,16 +207,7 @@ impl Secrets {
 
     /// Writes them to `path` whole, as a file only the user can read.
     pub fn write_file(&self, path: &Path) -> std::io::Result<()> {
-        use std::io::Write as _;
-
-        let dir = path.parent().unwrap_or(Path::new("."));
-        std::fs::create_dir_all(dir)?;
-        // A temporary file is the user's alone from the start.
-        let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        file.write_all(&self.to_bytes())?;
-        file.as_file().sync_all()?;
-        file.persist(path)?;
-        Ok(())
+        write_private(path, &self.to_bytes())
     }
 }
 
@@ -230,34 +225,158 @@ impl Entity for McpSeen {
     }
 }
 
-/// Where signing in to a server with an agent stands.
+/// How a server is doing, as the app's own client found it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Health {
+    Connected,
+    NeedsSignIn,
+    Failed,
+}
+
+/// Where the user's sign-in to a server stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum SignInStatus {
     Pending,
-    Done,
     Failed { message: String },
 }
 
-/// The last sign-in to a server asked of an agent, and where it stands.
+/// One server's status: what the app's probe last found, the same for every
+/// agent. Only the probe writes it (and the sign-in, for its own part).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct McpSignIn {
-    pub agent: AgentKind,
+pub struct McpState {
     /// The server's id.
     pub server: String,
-    /// The folder the agent signs in from.
-    pub repo: PathBuf,
-    #[serde(flatten)]
-    pub status: SignInStatus,
-    /// When it was asked, or answered (Unix seconds).
-    pub at: i64,
+    pub health: Health,
+    /// How many tools it lists.
+    pub tools: u32,
+    /// Why it isn't connected, for the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// When it was checked (Unix seconds).
+    pub checked: i64,
+    /// The [`McpCheck::asked`] count the probe started under.
+    #[serde(default)]
+    pub answered: u64,
+    /// The sign-in in the browser, while there is one or after one failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<SignInStatus>,
 }
 
-impl Entity for McpSignIn {
-    const KIND: &'static str = "mcp_sign_in";
+impl Entity for McpState {
+    const KIND: &'static str = "mcp_state";
     fn id(&self) -> String {
-        format!("{}:{}", key(self.agent), self.server)
+        self.server.clone()
     }
+}
+
+/// The id of the one [`McpCheck`].
+const CHECK_ID: &str = "check";
+
+/// Asks the probe to check every server that's on: it counts the asks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpCheck {
+    pub asked: u64,
+}
+
+impl Entity for McpCheck {
+    const KIND: &'static str = "mcp_check";
+    fn id(&self) -> String {
+        CHECK_ID.to_owned()
+    }
+}
+
+/// What the probe found out about a server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probed {
+    pub health: Health,
+    pub tools: u32,
+    pub error: Option<String>,
+}
+
+/// The tokens of the user's sign-in to one server, with what refreshing them takes.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Signed {
+    pub found: ar_oauth::Discovery,
+    pub client: ar_oauth::Client,
+    pub grant: ar_oauth::Grant,
+}
+
+/// The sign-ins the user made, by server id. Kept apart from everything
+/// else the app stores, as [`Secrets`] are (the keyring, or a private file);
+/// its debug output shows no token.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tokens {
+    #[serde(default)]
+    servers: BTreeMap<String, Signed>,
+}
+
+impl std::fmt::Debug for Tokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tokens").field("servers", &self.servers.keys().collect::<Vec<_>>()).finish()
+    }
+}
+
+impl Tokens {
+    pub fn of(&self, id: &str) -> Option<&Signed> {
+        self.servers.get(id)
+    }
+
+    pub fn set(&mut self, id: &str, signed: Signed) {
+        self.servers.insert(id.to_owned(), signed);
+    }
+
+    pub fn remove(&mut self, id: &str) -> bool {
+        self.servers.remove(id).is_some()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.servers.is_empty()
+    }
+
+    /// Takes `newer`'s sign-ins over its own, server by server.
+    pub fn merge(&mut self, newer: Self) {
+        self.servers.extend(newer.servers);
+    }
+
+    /// As the keyring or the private file holds them.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(self).unwrap_or_default()
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> std::io::Result<Self> {
+        // The parser's message could quote a token: it isn't passed on.
+        serde_json::from_slice(bytes).map_err(|_| std::io::Error::other("The kept MCP sign-ins can't be read"))
+    }
+
+    /// Reads them from the private file `path`; none when there's no file.
+    pub fn read_file(path: &Path) -> std::io::Result<Self> {
+        match std::fs::read(path) {
+            Ok(bytes) => Self::from_bytes(&bytes),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Writes them to `path` whole, as a file only the user can read.
+    pub fn write_file(&self, path: &Path) -> std::io::Result<()> {
+        write_private(path, &self.to_bytes())
+    }
+}
+
+/// Writes `bytes` to `path` whole, as a file only the user can read.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let dir = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    // A temporary file is the user's alone from the start.
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
 }
 
 /// The changes to the servers.
@@ -280,17 +399,21 @@ pub enum McpAction {
         servers: Vec<McpServer>,
         seen: Vec<String>,
     },
-    /// Asks `agent`'s connector to sign the user in to the server `server`, from `repo`.
+    /// Has the probe check every server that's on, as the screen opens.
+    Check,
+    /// Asks the sign-in connector to sign the user in to the server `server`, in the browser.
     SignIn {
-        agent: AgentKind,
         server: String,
-        repo: PathBuf,
     },
-    /// What came of it, from the connector.
-    SignedIn {
-        agent: AgentKind,
+    /// What the probe found about `server`, as it checked it for the ask counted `asked`.
+    Probed {
         server: String,
-        repo: PathBuf,
+        asked: u64,
+        probed: Probed,
+    },
+    /// How the sign-in to `server` went, from the sign-in connector.
+    SignedIn {
+        server: String,
         result: Result<(), String>,
     },
 }
@@ -302,37 +425,48 @@ impl Action for McpAction {
             Self::SetEnabled { .. } => "mcp.set_enabled",
             Self::Delete { .. } => "mcp.delete",
             Self::Import { .. } => "mcp.import",
+            Self::Check => "mcp.check",
             Self::SignIn { .. } => "mcp.sign_in",
+            Self::Probed { .. } => "mcp.probed",
             Self::SignedIn { .. } => "mcp.signed_in",
         }
     }
 
     fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
         let invalid = |err: Error| Refused::Invalid(err.to_string());
-        // An agent doesn't give itself servers: only the user does, and the app for them.
+        // An agent doesn't give itself servers: only the user does, and the app for them;
+        // what the probe and the sign-in found is said by their own connectors.
         let users = matches!(tx.actor(), Actor::Operator | Actor::App);
-        if !users && !matches!(self, Self::SignedIn { .. }) {
-            return Err(Refused::NotAllowed("Only the user changes the MCP servers".into()));
+        let from = |name: &str| matches!(tx.actor(), Actor::Connector { name: actor } if actor == name);
+        match self {
+            Self::Probed { .. } if !from(PROBE_CONNECTOR) => {
+                return Err(Refused::NotAllowed("Only the probe says how a server is doing".into()));
+            }
+            Self::SignedIn { .. } if !from(SIGN_IN_CONNECTOR) => {
+                return Err(Refused::NotAllowed("Only the sign-in connector says how a sign-in went".into()));
+            }
+            Self::Probed { .. } | Self::SignedIn { .. } => {}
+            _ if !users => return Err(Refused::NotAllowed("Only the user changes the MCP servers".into())),
+            _ => {}
         }
         match self {
             Self::Save { server } => {
                 let others: Vec<McpServer> = tx.read().all().map_err(invalid)?;
                 validate(server, &others).map_err(Refused::Invalid)?;
                 tx.put(server);
+                ask_check(tx)?;
             }
             Self::SetEnabled { id, enabled } => {
                 let mut server = get(tx, id)?;
                 if server.enabled != *enabled {
                     server.enabled = *enabled;
                     tx.put(&server);
+                    ask_check(tx)?;
                 }
             }
             Self::Delete { id } => {
                 tx.delete::<McpServer>(id);
-                let sign_ins: Vec<McpSignIn> = tx.read().all().map_err(invalid)?;
-                for sign_in in sign_ins.iter().filter(|sign_in| sign_in.server == *id) {
-                    tx.delete::<McpSignIn>(&sign_in.id());
-                }
+                tx.delete::<McpState>(id);
             }
             Self::Import { servers, seen } => {
                 for server in servers {
@@ -341,34 +475,75 @@ impl Action for McpAction {
                 for key in seen {
                     tx.put(&McpSeen { key: key.clone() });
                 }
+                ask_check(tx)?;
             }
-            Self::SignIn { agent, server, repo } => {
+            Self::Check => ask_check(tx)?,
+            Self::SignIn { server } => {
                 get(tx, server)?;
-                let entry = McpSignIn {
-                    agent: *agent,
-                    server: server.clone(),
-                    repo: repo.clone(),
-                    status: SignInStatus::Pending,
-                    at: tx.now(),
-                };
-                tx.put(&entry);
-                let payload = serde_json::to_value(&entry).map_err(|err| Refused::Invalid(err.to_string()))?;
-                tx.effect(&key(*agent), SIGN_IN, payload);
+                let mut state = state_of(tx, server)?;
+                state.sign_in = Some(SignInStatus::Pending);
+                tx.put(&state);
+                tx.effect(SIGN_IN_CONNECTOR, SIGN_IN, serde_json::json!({ "server": server }));
             }
-            Self::SignedIn { agent, server, repo, result } => {
-                if !matches!(tx.actor(), Actor::Connector { name } if *name == key(*agent)) {
-                    return Err(Refused::NotAllowed("Only the agent's connector says how a sign-in went".into()));
+            Self::Probed { server, asked, probed } => {
+                // A server deleted while it was checked is gone.
+                if tx.read().get::<McpServer>(server).map_err(invalid)?.is_none() {
+                    return Ok(());
                 }
-                let status = match result {
-                    Ok(()) => SignInStatus::Done,
-                    Err(message) => SignInStatus::Failed { message: message.clone() },
+                let signing = tx.read().get::<McpState>(server).map_err(invalid)?.and_then(|state| state.sign_in);
+                // A sign-in that failed stays said while the server needs one; any ends when the
+                // server connects.
+                let sign_in = match (signing, probed.health) {
+                    (_, Health::Connected) | (None, _) => None,
+                    (kept, _) => kept,
                 };
-                let at = tx.now();
-                tx.put(&McpSignIn { agent: *agent, server: server.clone(), repo: repo.clone(), status, at });
+                let checked = tx.now();
+                tx.put(&McpState {
+                    server: server.clone(),
+                    health: probed.health,
+                    tools: probed.tools,
+                    error: probed.error.clone(),
+                    checked,
+                    answered: *asked,
+                    sign_in,
+                });
+            }
+            Self::SignedIn { server, result } => {
+                if tx.read().get::<McpServer>(server).map_err(invalid)?.is_none() {
+                    return Ok(());
+                }
+                let mut state = state_of(tx, server)?;
+                state.sign_in = result.as_ref().err().map(|message| SignInStatus::Failed { message: message.clone() });
+                tx.put(&state);
+                // Signed in, the servers are checked again with the token.
+                if result.is_ok() {
+                    ask_check(tx)?;
+                }
             }
         }
         Ok(())
     }
+}
+
+/// Counts one more ask of the probe.
+fn ask_check(tx: &mut Tx<'_>) -> Result<(), Refused> {
+    let found = tx.read().get::<McpCheck>(CHECK_ID).map_err(|err| Refused::Invalid(err.to_string()))?;
+    tx.put(&McpCheck { asked: found.map_or(0, |check| check.asked) + 1 });
+    Ok(())
+}
+
+/// The state of `server`, or a blank one.
+fn state_of(tx: &Tx<'_>, server: &str) -> Result<McpState, Refused> {
+    let found = tx.read().get::<McpState>(server).map_err(|err| Refused::Invalid(err.to_string()))?;
+    Ok(found.unwrap_or(McpState {
+        server: server.to_owned(),
+        health: Health::NeedsSignIn,
+        tools: 0,
+        error: None,
+        checked: 0,
+        answered: 0,
+        sign_in: None,
+    }))
 }
 
 fn get(tx: &Tx<'_>, id: &str) -> Result<McpServer, Refused> {
@@ -432,9 +607,14 @@ pub fn all(read: &Reader<'_>) -> Result<Vec<McpServer>, Error> {
     Ok(servers)
 }
 
-/// The sign-ins asked, and where each stands.
-pub fn sign_ins(read: &Reader<'_>) -> Result<Vec<McpSignIn>, Error> {
-    read.all()
+/// How each server is doing, by server id.
+pub fn states(read: &Reader<'_>) -> Result<BTreeMap<String, McpState>, Error> {
+    Ok(read.all::<McpState>()?.into_iter().map(|state| (state.server.clone(), state)).collect())
+}
+
+/// How many times the probe was asked to check the servers.
+pub fn asked(read: &Reader<'_>) -> Result<u64, Error> {
+    Ok(read.get::<McpCheck>(CHECK_ID)?.map_or(0, |check| check.asked))
 }
 
 /// The keys of the servers of the agents' own configuration already dealt with.
@@ -781,27 +961,97 @@ mod tests {
         assert_eq!(chosen.servers.iter().map(|server| server.name.as_str()).collect::<Vec<_>>(), ["search"]);
     }
 
+    fn connector(name: &str) -> Actor {
+        Actor::Connector { name: name.into() }
+    }
+
     #[test]
-    fn a_sign_in_is_queued_for_the_agents_connector_which_says_how_it_went() {
+    fn the_probe_writes_one_status_per_server_and_only_the_probe_does() {
         let hub = Hub::in_memory().unwrap();
         let server = stdio("docs", true);
         hub.apply(&Actor::Operator, &McpAction::Save { server: server.clone() }).unwrap();
-        let ask = McpAction::SignIn { agent: AgentKind::Codex, server: server.id.clone(), repo: "/a".into() };
-        let applied = hub.apply(&Actor::Operator, &ask).unwrap();
-        assert_eq!((applied.effects[0].connector.as_str(), applied.effects[0].kind.as_str()), ("codex", SIGN_IN));
-        assert_eq!(hub.read(sign_ins).unwrap()[0].status, SignInStatus::Pending);
-        let failed = McpAction::SignedIn {
-            agent: AgentKind::Codex,
+        assert_eq!(hub.read(asked).unwrap(), 1, "saving asks for a check");
+        let found = McpAction::Probed {
             server: server.id.clone(),
-            repo: "/a".into(),
-            result: Err("No browser".into()),
+            asked: 1,
+            probed: Probed { health: Health::Connected, tools: 3, error: None },
         };
-        assert!(hub.apply(&Actor::Connector { name: "claude".into() }, &failed).is_err());
-        hub.apply(&Actor::Connector { name: "codex".into() }, &failed).unwrap();
-        assert_eq!(hub.read(sign_ins).unwrap()[0].status, SignInStatus::Failed { message: "No browser".into() });
-        // It goes with its server.
+        assert!(hub.apply(&Actor::Operator, &found).is_err());
+        assert!(hub.apply(&connector("codex"), &found).is_err());
+        hub.apply(&connector(PROBE_CONNECTOR), &found).unwrap();
+        let state = &hub.read(states).unwrap()[&server.id];
+        assert_eq!((state.health, state.tools, state.answered), (Health::Connected, 3, 1));
+        hub.apply(&Actor::Operator, &McpAction::Check).unwrap();
+        assert_eq!(hub.read(asked).unwrap(), 2);
+        hub.apply(&Actor::Operator, &McpAction::SetEnabled { id: server.id.clone(), enabled: false }).unwrap();
+        assert_eq!(hub.read(asked).unwrap(), 3);
+        // A server deleted while it was checked leaves nothing behind.
+        hub.apply(&Actor::Operator, &McpAction::Delete { id: server.id.clone() }).unwrap();
+        hub.apply(&connector(PROBE_CONNECTOR), &found).unwrap();
+        assert!(hub.read(states).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_sign_in_is_queued_for_the_sign_in_connector_which_says_how_it_went() {
+        let hub = Hub::in_memory().unwrap();
+        let server = stdio("docs", true);
+        hub.apply(&Actor::Operator, &McpAction::Save { server: server.clone() }).unwrap();
+        let ask = McpAction::SignIn { server: server.id.clone() };
+        let applied = hub.apply(&Actor::Operator, &ask).unwrap();
+        assert_eq!(
+            (applied.effects[0].connector.as_str(), applied.effects[0].kind.as_str()),
+            (SIGN_IN_CONNECTOR, SIGN_IN)
+        );
+        assert_eq!(hub.read(states).unwrap()[&server.id].sign_in, Some(SignInStatus::Pending));
+        let failed = McpAction::SignedIn { server: server.id.clone(), result: Err("No browser".into()) };
+        assert!(hub.apply(&connector(PROBE_CONNECTOR), &failed).is_err());
+        hub.apply(&connector(SIGN_IN_CONNECTOR), &failed).unwrap();
+        assert_eq!(
+            hub.read(states).unwrap()[&server.id].sign_in,
+            Some(SignInStatus::Failed { message: "No browser".into() })
+        );
+        // Signed in, the servers are checked again; and the state goes with its server.
+        let before = hub.read(asked).unwrap();
+        hub.apply(&connector(SIGN_IN_CONNECTOR), &McpAction::SignedIn { server: server.id.clone(), result: Ok(()) })
+            .unwrap();
+        assert_eq!(hub.read(asked).unwrap(), before + 1);
+        assert_eq!(hub.read(states).unwrap()[&server.id].sign_in, None);
         hub.apply(&Actor::Operator, &McpAction::Delete { id: server.id }).unwrap();
-        assert_eq!(hub.read(sign_ins).unwrap().len(), 0);
+        assert!(hub.read(states).unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_tokens_are_kept_like_the_values_and_show_in_no_debug_output() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp-tokens.json");
+        assert_eq!(Tokens::read_file(&path).unwrap(), Tokens::default());
+        let mut tokens = Tokens::default();
+        let found = ar_oauth::Discovery {
+            resource: "https://mcp.test".into(),
+            server: ar_oauth::AuthServer {
+                issuer: "https://a.test".into(),
+                authorization_endpoint: "https://a.test/authorize".into(),
+                token_endpoint: "https://a.test/token".into(),
+                registration_endpoint: None,
+                scopes: Vec::new(),
+            },
+        };
+        let client =
+            ar_oauth::Client { id: "c".into(), secret: None, redirect_uri: "http://127.0.0.1:1/callback".into() };
+        let grant =
+            ar_oauth::Grant { access: "at-secret".into(), refresh: Some("rt-secret".into()), expires_at: Some(5) };
+        tokens.set("m1", Signed { found, client, grant });
+        let shown = format!("{tokens:?}");
+        assert!(!shown.contains("secret"), "{shown}");
+        tokens.write_file(&path).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(Tokens::read_file(&path).unwrap(), tokens);
+        assert!(tokens.remove("m1") && tokens.is_empty());
+        std::fs::write(&path, "{ \"servers\": {\"m1\": {\"grant\": {\"access\": \"at-secret\" ").unwrap();
+        assert!(!Tokens::read_file(&path).unwrap_err().to_string().contains("secret"));
     }
 
     #[cfg(unix)]

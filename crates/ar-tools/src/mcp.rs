@@ -275,7 +275,7 @@ impl AppHost {
     fn ask(&self, request: &Request) -> Result<Option<String>> {
         let socket = self.socket.as_deref().context("Agent Hub isn't running")?;
         match ipc::ask(socket, request).context("Agent Hub isn't reachable")? {
-            Response::Done | Response::Workspace { .. } => Ok(None),
+            Response::Done | Response::Workspace { .. } | Response::Token { .. } | Response::NeedsSignIn => Ok(None),
             Response::Text { text } => Ok(Some(text)),
             Response::Error { message } => bail!(message),
         }

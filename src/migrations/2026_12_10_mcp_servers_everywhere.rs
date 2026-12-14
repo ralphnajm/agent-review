@@ -10,11 +10,41 @@
 
 use std::collections::BTreeMap;
 
+use ar_agents::AgentKind;
 use ar_data::data_migrations::{Run, Script};
+use ar_data::usage::key;
 use ar_data::{Action, Entity, Error, Refused, Tx};
-use ar_store::mcp::{McpServer, McpSignIn, SignInStatus};
+use ar_store::mcp::McpServer;
 
 pub const SCRIPT: Script = Script { name: "2026_12_10_mcp_servers_everywhere", run };
+
+/// Where a sign-in through an agent stood: the row as it was then (the app signs in to servers
+/// itself now, and `2026_12_14_mcp_sign_in_by_the_app` drops these rows).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum SignInStatus {
+    Pending,
+    Done,
+    Failed { message: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct McpSignIn {
+    agent: AgentKind,
+    server: String,
+    repo: std::path::PathBuf,
+    #[serde(flatten)]
+    status: SignInStatus,
+    at: i64,
+}
+
+impl Entity for McpSignIn {
+    const KIND: &'static str = "mcp_sign_in";
+
+    fn id(&self) -> String {
+        format!("{}:{}", key(self.agent), self.server)
+    }
+}
 
 /// A server row read in full, so its other fields survive.
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -133,9 +163,8 @@ impl Action for DropScope {
 mod tests {
     use serde_json::json;
 
-    use ar_agents::AgentKind;
     use ar_data::{Actor, Hub};
-    use ar_store::mcp::{self, McpAction};
+    use ar_store::mcp;
 
     use super::*;
 
@@ -186,6 +215,10 @@ mod tests {
         }
     }
 
+    fn sign_ins(read: &ar_data::Reader<'_>) -> Result<Vec<McpSignIn>, Error> {
+        read.all()
+    }
+
     fn disabled(mut row: serde_json::Value) -> serde_json::Value {
         row["enabled"] = json!(false);
         row
@@ -215,7 +248,7 @@ mod tests {
         let rows = vec![disabled(server("docs-global", "docs", &global, 5)), server("docs-repo", "docs", &repo, 1)];
         let (hub, ids, _dir) = kept_of(rows, &["docs-repo"]);
         assert_eq!(ids, ["docs-repo"]);
-        assert_eq!(hub.read(mcp::sign_ins).unwrap().len(), 1, "the kept server's sign-in stays");
+        assert_eq!(hub.read(sign_ins).unwrap().len(), 1, "the kept server's sign-in stays");
         // Both off: the every-repo rule applies as before.
         let rows = vec![disabled(server("a-repo", "docs", &repo, 1)), disabled(server("z-global", "docs", &global, 1))];
         assert_eq!(kept_of(rows, &[]).1, ["z-global"]);
@@ -281,8 +314,7 @@ mod tests {
             server("mail-bot", "mail", &bot, 2),
         ];
         hub.apply(&Actor::App, &BeforeEverywhere(rows)).unwrap();
-        let sign_in = McpAction::SignIn { agent: AgentKind::Codex, server: "mail-bot".into(), repo: "/work/a".into() };
-        hub.apply(&Actor::Operator, &sign_in).unwrap();
+        hub.apply(&Actor::App, &SignedIn("mail-bot")).unwrap();
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute("UPDATE entities SET updated_at = 100 WHERE kind = 'mcp_server' AND id = 'mail-bot'", []).unwrap();
         conn.execute("UPDATE entities SET updated_at = 200 WHERE kind = 'mcp_server' AND id = 'mail-repo'", [])
@@ -293,7 +325,7 @@ mod tests {
             [("docs-global".to_owned(), "docs".to_owned()), ("mail-repo".to_owned(), "mail".to_owned())]
         );
         // The dropped server's sign-in goes with it.
-        assert_eq!(hub.read(mcp::sign_ins).unwrap().len(), 0);
+        assert_eq!(hub.read(sign_ins).unwrap().len(), 0);
         assert_eq!(super::super::run_one(&hub, SCRIPT), 0, "once");
         assert_eq!(names(&hub).len(), 2);
     }

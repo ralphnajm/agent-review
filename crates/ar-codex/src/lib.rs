@@ -19,8 +19,8 @@ use ar_agents::delivery::Steering;
 use ar_agents::policy::AllowRule;
 use ar_agents::{
     Adapter, AgentKind, Attachment, Capabilities, Compaction, ContextUsage, Decoded, DetectedAgent, Event, FileEdit,
-    McpServer, McpStatus, ModelOption, PermissionMode, PermissionRequest, PlanStep, Protocol, Readiness, Session,
-    SlashCommand, Source, StartOptions, StepStatus, ToolCall, ToolKind, parse_version,
+    ModelOption, PermissionMode, PermissionRequest, PlanStep, Protocol, Readiness, Session, SlashCommand, Source,
+    StartOptions, StepStatus, ToolCall, ToolKind, parse_version,
 };
 
 /// The oldest Codex the adapter speaks to; it's tested with the version its
@@ -118,19 +118,6 @@ impl Adapter for CodexAdapter {
 
     fn mcp_config_files(&self, repo: Option<&Path>, home: &Path) -> Vec<PathBuf> {
         config::mcp_files(repo, home)
-    }
-
-    fn sign_in_mcp(
-        &self,
-        agent: &DetectedAgent,
-        repo: &Path,
-        server: &str,
-        options: &StartOptions,
-    ) -> anyhow::Result<()> {
-        let Some(server) = options.mcp_servers.iter().find(|given| given.name == server) else {
-            anyhow::bail!("There's no MCP server named {server}.");
-        };
-        config::sign_in_mcp(agent, repo, server)
     }
 
     fn hint(&self, error: &str) -> Option<String> {
@@ -238,7 +225,6 @@ pub struct Codex {
     calls: HashSet<String>,
     /// What the session offers, as far as Codex has said.
     skills: Vec<wire::Skill>,
-    servers: Vec<wire::McpServerStatus>,
     /// The MCP servers Codex's own files name, which the thread turns off
     /// when it's given only the app's.
     own_servers: Vec<String>,
@@ -253,7 +239,6 @@ enum Asked {
     /// A message sent into the running turn (`turn/steer`).
     Steer,
     Skills,
-    McpStatus,
     Other,
 }
 
@@ -380,7 +365,7 @@ impl Codex {
                     self.interrupt_pending = false;
                     decoded.events.push(Event::TurnFinished { error: Some(error.message) });
                 }
-                Asked::Models | Asked::Skills | Asked::McpStatus | Asked::Steer | Asked::Other => {
+                Asked::Models | Asked::Skills | Asked::Steer | Asked::Other => {
                     tracing::debug!("Codex refused a request: {}", error.message);
                 }
             }
@@ -426,12 +411,10 @@ impl Codex {
                 self.thread = Some(opened.thread.id.clone());
                 decoded.events.push(Event::Started { id: opened.thread.id, model: opened.model.clone(), folder });
                 decoded.events.push(Event::Settings { model: opened.model, effort: opened.reasoning_effort });
-                // What the session offers: its skills and MCP servers.
+                // What the session offers: its skills.
                 let cwds = json!({ "cwds": [self.folder.display().to_string()] });
                 let skills = self.request(Asked::Skills, "skills/list", &cwds);
-                let status = json!({ "threadId": self.thread, "detail": "toolsAndAuthOnly" });
-                let servers = self.request(Asked::McpStatus, "mcpServerStatus/list", &status);
-                decoded.replies.extend([skills, servers]);
+                decoded.replies.push(skills);
                 // The messages that came before the thread was open start their turns now.
                 for input in std::mem::take(&mut self.waiting) {
                     let turn = self.start_turn(&input);
@@ -448,19 +431,6 @@ impl Codex {
                     .flat_map(|entry| entry.skills)
                     .filter(|skill| skill.enabled && seen.insert(skill.name.clone()))
                     .collect();
-                decoded.events.push(Event::Capabilities(self.capabilities()));
-            }
-            Asked::McpStatus => {
-                let list: wire::McpStatusList = serde_json::from_value(result).unwrap_or_default();
-                // The startup statuses said why one failed; the list doesn't.
-                let said = std::mem::take(&mut self.servers);
-                self.servers = list.data;
-                for server in &mut self.servers {
-                    if let Some(before) = said.iter().find(|before| before.name == server.name) {
-                        server.error.clone_from(&before.error);
-                        server.reauthenticate = before.reauthenticate;
-                    }
-                }
                 decoded.events.push(Event::Capabilities(self.capabilities()));
             }
             Asked::Turn => {
@@ -490,8 +460,7 @@ impl Codex {
         !self.waiting.is_empty() || self.pending.values().any(|asked| *asked == Asked::Turn)
     }
 
-    /// What the session offers: Codex's skills (used with `$name` or the
-    /// picker's `/name`) and its MCP servers, with their status and tools.
+    /// What the session offers: Codex's skills (used with `$name` or the picker's `/name`).
     fn capabilities(&self) -> Capabilities {
         let commands = self
             .skills
@@ -510,31 +479,7 @@ impl Codex {
                 },
             })
             .collect();
-        // Codex still lists the servers of its own files the thread turned off: they aren't its.
-        let given = |name: &str| {
-            !self.own_servers.iter().any(|own| own == name)
-                || self.options.mcp_servers.iter().any(|server| config::server_name(&server.name) == name)
-        };
-        let mcp_servers = self
-            .servers
-            .iter()
-            .filter(|server| given(&server.name))
-            .map(|server| McpServer {
-                name: server.name.clone(),
-                status: match (server.runtime_status.as_deref(), server.auth_status.as_str()) {
-                    (_, "notLoggedIn") | (Some("authenticationRequired"), _) => McpStatus::NeedsSignIn,
-                    (Some("failed"), _) if server.reauthenticate => McpStatus::NeedsSignIn,
-                    (Some("connected" | "ready"), _) => McpStatus::Connected,
-                    (Some("failed" | "cancelled"), _) => McpStatus::Failed,
-                    (Some("disabled"), _) => McpStatus::Disabled,
-                    _ => McpStatus::Pending,
-                },
-                source: Source::Unknown,
-                tools: server.tools.keys().cloned().collect(),
-                error: server.error.clone().filter(|error| !error.is_empty()),
-            })
-            .collect();
-        Capabilities { commands, subagents: Vec::new(), mcp_servers }
+        Capabilities { commands, subagents: Vec::new() }
     }
 
     /// The events of a notification.
@@ -646,27 +591,6 @@ impl Codex {
                         categories: Vec::new(),
                     }));
                 }
-            }
-            "mcpServer/startupStatus/updated" => {
-                let startup: wire::McpStartup = serde_json::from_value(params).unwrap_or_default();
-                let status = Some(startup.status.clone());
-                let reauthenticate = startup.failure_reason.as_deref() == Some("reauthenticationRequired");
-                let error = startup.error.clone();
-                match self.servers.iter_mut().find(|server| server.name == startup.name) {
-                    Some(server) => {
-                        server.runtime_status = status;
-                        server.error = error;
-                        server.reauthenticate = reauthenticate;
-                    }
-                    None => self.servers.push(wire::McpServerStatus {
-                        name: startup.name,
-                        runtime_status: status,
-                        error,
-                        reauthenticate,
-                        ..wire::McpServerStatus::default()
-                    }),
-                }
-                events.push(Event::Capabilities(self.capabilities()));
             }
             "account/rateLimits/updated" => {
                 let updated: wire::RateLimitsUpdated = serde_json::from_value(params).unwrap_or_default();

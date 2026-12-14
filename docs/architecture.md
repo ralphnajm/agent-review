@@ -127,7 +127,7 @@ The dependencies column lists direct dependencies within this workspace.
 | --- | --- | --- |
 | [`ar-repo`](../crates/ar-repo) | Git access, workspace and branch information, changes and diffs, file indexing and path matching, filesystem watching, and worktree inspection and removal. Git reads use `git --no-optional-locks`. | None |
 | [`ar-agents`](../crates/ar-agents) | CLI detection, the `Adapter` and `Protocol` interfaces, process sessions and supervision, neutral events and transcripts, permission policy, message delivery, and the MCP servers a session is launched with (`mcp`). | None |
-| [`ar-claude`](../crates/ar-claude) | Claude Code readiness and repo history, reading Claude's own configuration (never writing it), a session's MCP configuration and sign-in (`mcp`), typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
+| [`ar-claude`](../crates/ar-claude) | Claude Code readiness and repo history, reading Claude's own configuration (never writing it), a session's MCP configuration (`mcp`), typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
 | [`ar-codex`](../crates/ar-codex) | Codex readiness and repo history, reading Codex's own `config.toml` (never writing it), a thread's MCP settings (`mcp`), typed `codex app-server` JSON-RPC messages, and translation between Codex and `ar-agents`: one server per session, a thread per conversation, a turn per message; worktrees made with git. | `ar-agents` |
 | [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, the gateway to the user's MCP servers and its MCP client (`gateway`), workspace tools, task tool definitions, argument parsing and carrying out (`tasks::carry_out` over a `TaskBase`), the process tools' definitions and answers (`processes`), and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-pty`, `ar-repo`, `ar-store`, `ar-tasks` |
 | [`ar-pty`](../crates/ar-pty) | Long-running commands in a pseudo-terminal each (`run`: a process group of its own, output appended to a log file, SIGTERM then SIGKILL to the group, stopping them all at quit), reading a PTY's output into styled lines as a terminal shows them (`screen`: ANSI colours, carriage returns, erased lines), a log's last lines or what came since a cursor (`log`), the local address a server shows (`url`), the shells of the terminals the user opens (`session`), a terminal's screen and scrollback over `alacritty_terminal` (`terminal`), and what a key sends to a terminal's program (`keys`). | None |
@@ -1099,11 +1099,14 @@ rule for the whole of it, which isn't taken; its answer gets the input it sent b
 with an MCP elicitation about the gateway's tool. `tool_search` runs without asking: allowed at
 launch for Claude Code, annotated read-only and accepted by the adapter for Codex.
 
-**What stays direct.** A remote server the user signed in to through an agent (below) is given to
-that agent's sessions itself: the agent keeps that sign-in, and the gateway has none of its own (a
-server that answers it 401 is reported as needing a header or a sign-in). The short sessions that
-say how each server is doing, and the ones that sign in, are also given the servers themselves
-(`src/mcp.rs::for_session`); they send no message, so they cost no tokens.
+**Every server is behind the gateway.** A remote server the user signed in to is no exception: the
+gateway sends its `Authorization: Bearer <access token>`, which the app gives it as one more
+gateway secret, and the sign-in belongs to the app, not to an agent (below). A 401 makes the gateway
+ask the app for another token over the IPC socket (`Request::McpToken`, naming the token it was
+refused with, 30 seconds to answer; the app's socket reaches it as `AGENT_HUB_APP_SOCKET`); the app
+refreshes (once at a time per server, so a rotated refresh token is never spent twice) and answers
+the new token, or that the server needs a sign-in, which the gateway says in its answer
+("Settings → MCP servers → Sign in"). It repeats the refused request once.
 
 **Secret values.** The values of environment variables and headers are all treated as secrets.
 `hub.db` holds only their names; the values are one item in the system keyring (the Secret Service
@@ -1127,15 +1130,27 @@ from `VARIABLE`, removes the variables and becomes the server: for a program's e
 Codex (which forwards only same-named variables, `env_vars`) and for a program's folder under
 Claude Code.
 
-**Status and sign-in.** How a server is doing (connected, failed, needs sign-in) comes from the
-agents: the catalog's short session in a folder is started with the servers a thread there would
-get, and waits a moment for them to start (Claude Code is asked with the `mcp_status` control
-request; Codex says by itself). Signing in to a remote server goes through the agent, which keeps
-the tokens: `McpAction::SignIn` queues an effect for the agent's connector, which records
-`SignedIn` with how it went. Codex signs in with `codex mcp login`, given the server with `-c`
-overrides. Claude Code's `claude mcp login` only knows servers in its own files, so the app starts
-a short session given the server alone (`--strict-mcp-config`) and asks it to authenticate
-(`mcp_authenticate`), opening the page it answers with in the browser.
+**Status.** How a server is doing is the app's own probe, the same for every agent
+(`src/mcp_probe.rs`, the connector `mcp`): it starts the server or reaches it with the gateway's
+client, sends `initialize` and `tools/list`, and records `McpAction::Probed` in the server's
+`mcp_state` entity: Connected with its tool count, Needs sign-in (a 401 the stored token can't
+answer) or Failed with the reason (a connection error, or what the server said). The screen reads
+`mcp_state` live and never waits on the network. It is checked when the screen opens (`McpCheck`,
+which `McpAction::Check` raises), after an edit, a switch or a sign-in, and by a timer for remote
+servers only: every 15 minutes while healthy, and after a failure with a backoff from 1 to 30
+minutes. Local (stdio) servers are started only for the checks the user's actions cause.
+
+**Sign-in.** `ar-oauth` follows the MCP authorization spec: protected-resource metadata (from the
+401's `resource_metadata`, or its well-known address), the authorization server's metadata, dynamic
+client registration (a server without one is Failed: "doesn't support automatic sign-in"),
+authorization code with PKCE (S256) and the `resource` parameter, a loopback redirect
+(`127.0.0.1`, any port, opened in the browser), and refresh tokens. All network calls go through
+`ar-http`'s `curl`. `McpAction::SignIn` queues an effect for the connector `mcp-sign-in` (its own,
+so a sign-in waiting for the browser holds no probe up), which records `SignedIn`. A client
+registered before is reused while its issuer and redirect fit; a redirect mismatch registers again
+once. The tokens are one keyring item (`mcp-tokens`, with the redirect the client was registered
+with), or `mcp-tokens.json` readable only by the user where there's no keyring. The app is the only
+writer; a value never goes into an action, an effect, a log line or `hub.db`.
 
 **The agents' own servers.** Nothing comes in by itself. The servers of the agents' files (Claude
 Code's user, repo and local scopes; Codex's user and repo `config.toml`) are listed

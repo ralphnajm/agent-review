@@ -1,0 +1,44 @@
+# A signed-in server whose access token has expired is refreshed by the app on
+# its own: the check and a session's call through the gateway both go on
+# working, and the user is never asked to sign in again. The fake server's
+# tokens last 2 seconds and rotate with each refresh; the log it keeps shows
+# the grants it saw.
+# setup: nohup timeout 600 python3 "$ROOT/scripts/fake-mcp.py" --http 47813 --oauth --expires 2 --log "$XDG/oauth.log" > /dev/null 2>&1 < /dev/null & echo $! > "$XDG/fake.pid"
+# setup: ln -s "$ROOT/scripts/fake-browser.sh" "$XDG/../bin/fake-browser"
+# env: AR_TEST_BROWSER=$REPO/../bin/fake-browser
+text Message Claude Code
+click Demo · Settings
+text Search settings
+click Agents settings
+text Import from Claude Code and Codex
+scroll 800 500 30             # the MCP servers, under the agents
+click Add
+text Command, or URL
+type notes
+key Tab
+type http://127.0.0.1:47813/mcp
+click Add
+entity mcp_server name=notes transport.type=remote
+within 30 textmatch notes · Needs sign-in.*
+click Sign in
+within 30 textmatch notes · Connected
+# The token has run out when the screen is opened again: the check refreshes
+# it, and the server stays connected.
+click General settings
+click Agents settings
+scroll 800 500 30
+within 30 sh grep -q grant=refresh_token "$XDG/oauth.log"
+within 30 textmatch notes · Connected
+notext Sign in
+# A session calls the server's tool through the gateway (asked about as the
+# server's own tool), with a token that was refreshed.
+click Conversations
+text Message Claude Code
+click Message Claude Code
+type calltool notes add_note hello
+key Return
+click Allow
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Called: Noted in notes: hello.%' => 1
+sh test "$(grep -c register "$XDG/oauth.log")" = 1
+nolog rt-
+sh kill "$(cat "$XDG/fake.pid")" || true

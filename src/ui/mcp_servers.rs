@@ -1,12 +1,12 @@
 //! The MCP servers the app gives sessions (`ar_store::mcp`), in Settings, to
 //! add, change, turn off and delete: one list, every server of which every
 //! session gets (each chat, ticket worker and bot, in every repo). How each
-//! is doing comes from what the agents' sessions last said
-//! (`ar_data::catalog`); a change reaches new sessions and a thread's next
-//! resume. Settings also imports servers from the agents' own files
+//! is doing is what the app's own probe last found, the same for every agent
+//! (`crate::mcp_probe`, read from `ar_store::mcp::McpState`); a change
+//! reaches new sessions and a thread's next resume. Settings also imports servers from the agents' own files
 //! ([`crate::ui::mcp_import`]), as the user chooses.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use gpui::{
@@ -25,32 +25,21 @@ use crate::ui::mcp_import::{self, Choice};
 use crate::ui::repo_settings::{list, mono, muted, name as name_label, row};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::mcp::RemoteKind;
-use ar_agents::{AgentKind, McpStatus};
 use ar_data::Actor;
-use ar_data::Entity as _;
-use ar_data::catalog::{AgentOffer, Asked, CatalogAction, CatalogRequest, RepoOffer};
-use ar_store::mcp::{self as store, McpAction, McpServer, McpSignIn, Own, SignInStatus, Transport};
+use ar_store::mcp::{self as store, Health, McpAction, McpServer, McpState, Own, SignInStatus, Transport};
 
 pub struct McpServersView {
     servers: Entity<Live<Vec<McpServer>>>,
-    sign_ins: Entity<Live<Vec<McpSignIn>>>,
-    /// What the agents' sessions last said they offer, by repo.
-    offers: Entity<Live<Vec<RepoOffer>>>,
-    /// What's asked of the agents and not answered yet.
-    requests: Entity<Live<Vec<CatalogRequest>>>,
+    /// What the probe last found about each server, by id.
+    states: Entity<Live<BTreeMap<String, McpState>>>,
+    /// How many times the probe was asked to check: a state older than the last ask is being checked again.
+    asked: Entity<Live<u64>>,
     /// The server being added or changed.
     form: Option<Form>,
     /// What's wrong with the form.
     error: Option<String>,
     /// The import from the agents' own files, while it's open.
     import: Option<Import>,
-    /// When the view opened (Unix seconds): older failed sign-ins aren't shown,
-    /// and no answer from before it counts for how a server is doing.
-    opened: i64,
-    /// When each server (by id) was last changed or switched here: no older answer counts for it.
-    changed: HashMap<String, i64>,
-    /// The sign-ins that went through, and when: a new one has the agents asked again.
-    signed_in: Vec<(String, i64)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -81,146 +70,49 @@ struct ValueRow {
     value: Entity<InputState>,
 }
 
-/// How a server is doing in the sessions that said.
+/// How a server is doing, as the probe found.
 struct Doing {
-    status: Option<McpStatus>,
-    /// What each agent said, and why when it failed.
-    said: Vec<(AgentKind, McpStatus, Option<String>)>,
-    /// No agent has said since the server last changed, and one is being asked.
+    health: Option<Health>,
+    /// The probe hasn't answered since the screen last asked.
     checking: bool,
-    tools: usize,
-    /// An agent that says the user has to sign in first.
-    sign_in: Option<AgentKind>,
+    tools: u32,
+    /// Why it isn't connected.
+    error: Option<String>,
+    sign_in: Option<SignInStatus>,
 }
 
 impl McpServersView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let servers = Live::new(store::KINDS, store::all, cx);
-        let sign_ins = Live::new(store::KINDS, store::sign_ins, cx);
-        let offers = Live::new(&[RepoOffer::KIND], data::all::<RepoOffer>, cx);
-        let requests = Live::new(&[CatalogRequest::KIND], data::all::<CatalogRequest>, cx);
+        let states = Live::new(store::KINDS, store::states, cx);
+        let asked = Live::new(store::KINDS, store::asked, cx);
         let found = crate::mcp::changes(cx);
         let subscriptions = vec![
             cx.observe(&servers, |_, _, cx| cx.notify()),
-            cx.observe(&sign_ins, |this: &mut Self, sign_ins, cx| {
-                // Signed in since: the agents say again how the servers are doing.
-                let done = Self::signed_in(sign_ins.read(cx).get());
-                if done != this.signed_in {
-                    this.signed_in = done;
-                    Self::ask(cx);
-                }
-                cx.notify();
-            }),
-            cx.observe(&offers, |_, _, cx| cx.notify()),
-            cx.observe(&requests, |_, _, cx| cx.notify()),
+            cx.observe(&states, |_, _, cx| cx.notify()),
+            cx.observe(&asked, |_, _, cx| cx.notify()),
             cx.observe(&found, |_, _, cx| cx.notify()),
         ];
-        let signed_in = Self::signed_in(sign_ins.read(cx).get());
-        let view = Self {
-            signed_in,
-            servers,
-            sign_ins,
-            offers,
-            requests,
-            changed: HashMap::new(),
-            form: None,
-            error: None,
-            import: None,
-            opened: crate::clock::now(),
-            _subscriptions: subscriptions,
-        };
+        let view =
+            Self { servers, states, asked, form: None, error: None, import: None, _subscriptions: subscriptions };
         // New servers in the agents' own files show up as rows to import.
         crate::mcp::scan(Self::repos(), cx);
-        // How the servers are doing now: what the agents said before doesn't count.
-        Self::ask(cx);
+        // How the servers are doing now: what the probe found before may be old.
+        data::apply(Actor::App, McpAction::Check, cx);
         view
     }
 
-    fn signed_in(sign_ins: &[McpSignIn]) -> Vec<(String, i64)> {
-        let mut done: Vec<(String, i64)> = sign_ins
-            .iter()
-            .filter(|sign_in| sign_in.status == SignInStatus::Done)
-            .map(|sign_in| (sign_in.id(), sign_in.at))
-            .collect();
-        done.sort();
-        done
-    }
-
-    /// The agents whose sessions say how the servers are doing: those on and installed.
-    fn agents(cx: &mut App) -> Vec<AgentKind> {
-        let enabled = data::settings().read(|settings| settings.agents.clone());
-        let known: Vec<AgentKind> = data::hub(cx)
-            .read(data::all::<AgentOffer>)
-            .map_or_default(|offers| offers.into_iter().map(|offer| offer.agent).collect());
-        enabled.into_iter().filter(|kind| known.contains(kind)).collect()
-    }
-
-    /// The folder sessions are asked about, and signed in from: the first repo's.
-    fn asked_folder() -> Option<PathBuf> {
-        data::settings().read(|settings| settings.repos.first().cloned())
-    }
-
-    /// Has the agents say, from a short session, how the servers are doing now.
-    fn ask(cx: &mut App) {
-        let Some(repo) = Self::asked_folder() else { return };
-        for agent in Self::agents(cx) {
-            data::apply(Actor::App, CatalogAction::Ask { agent, repo: repo.clone(), asked: Asked::Offer }, cx);
-        }
-    }
-
-    /// How `server` is doing, from what the agents' sessions said since the screen
-    /// opened and the server last changed (a sign-in counts), in the folder they're asked about.
-    fn doing(&self, server: &McpServer, agents: &[AgentKind], cx: &App) -> Doing {
-        let folder = Self::asked_folder();
-        let since = self.since(server, cx);
-        let said: Vec<(AgentKind, McpStatus, usize, Option<String>)> = self
-            .offers
-            .read(cx)
-            .get()
-            .iter()
-            .filter(|offer| agents.contains(&offer.agent) && Some(&offer.repo) == folder.as_ref())
-            .filter(|offer| offer.answered >= since)
-            .filter_map(|offer| {
-                let live = offer.capabilities.mcp_servers.iter().find(|live| live.name == server.name)?;
-                Some((offer.agent, live.status, live.tools.len(), live.error.clone()))
-            })
-            .collect();
-        let has = |status: McpStatus| said.iter().any(|(_, said, _, _)| *said == status);
-        // What needs the user first, then what works.
-        let order = [McpStatus::NeedsSignIn, McpStatus::Failed, McpStatus::Connected, McpStatus::Pending];
-        let waiting = |agent: &AgentKind| {
-            self.requests.read(cx).get().iter().any(|request| {
-                request.agent == *agent && request.asked == Asked::Offer && Some(&request.repo) == folder.as_ref()
-            })
-        };
+    /// How `server` is doing, from what the probe last found.
+    fn doing(&self, server: &McpServer, cx: &App) -> Doing {
+        let asked = *self.asked.read(cx).get();
+        let state = self.states.read(cx).get().get(&server.id);
         Doing {
-            status: order.into_iter().find(|status| has(*status)),
-            checking: said.is_empty() && agents.iter().any(waiting),
-            tools: said.iter().map(|(_, _, tools, _)| *tools).max().unwrap_or(0),
-            // A remote server that failed may only need a new sign-in (an expired token answers 401).
-            sign_in: said
-                .iter()
-                .find(|(_, status, _, _)| *status == McpStatus::NeedsSignIn)
-                .or_else(|| {
-                    said.iter().find(|(_, status, _, _)| {
-                        *status == McpStatus::Failed && matches!(server.transport, Transport::Remote { .. })
-                    })
-                })
-                .map(|(agent, _, _, _)| *agent),
-            said: said.into_iter().map(|(agent, status, _, error)| (agent, status, error)).collect(),
+            health: state.map(|state| state.health),
+            checking: server.enabled && state.is_none_or(|state| state.answered < asked),
+            tools: state.map_or(0, |state| state.tools),
+            error: state.and_then(|state| state.error.clone()),
+            sign_in: state.and_then(|state| state.sign_in.clone()),
         }
-    }
-
-    /// The time before which no answer counts for `server`.
-    fn since(&self, server: &McpServer, cx: &App) -> i64 {
-        let signed_in = self
-            .sign_ins
-            .read(cx)
-            .get()
-            .iter()
-            .filter(|sign_in| sign_in.server == server.id && sign_in.status == SignInStatus::Done)
-            .map(|sign_in| sign_in.at);
-        signed_in.chain(self.changed.get(&server.id).copied()).fold(self.opened, i64::max)
     }
 
     fn open_form(&mut self, original: Option<McpServer>, window: &mut Window, cx: &mut Context<Self>) {
@@ -313,11 +205,9 @@ impl McpServersView {
             cx.notify();
             return;
         }
-        self.changed.insert(server.id.clone(), crate::clock::now());
         crate::mcp::save(server, values, cx);
         self.form = None;
         self.error = None;
-        Self::ask(cx);
         cx.notify();
     }
 
@@ -325,19 +215,16 @@ impl McpServersView {
         let Some(server) = self.form.take().and_then(|form| form.original) else { return };
         crate::mcp::delete(&server.id, cx);
         self.error = None;
-        Self::ask(cx);
         cx.notify();
     }
 
-    fn set_enabled(&mut self, id: String, enabled: bool, cx: &mut App) {
-        self.changed.insert(id.clone(), crate::clock::now());
+    fn set_enabled(id: String, enabled: bool, cx: &mut App) {
         data::apply(Actor::Operator, McpAction::SetEnabled { id, enabled }, cx);
-        Self::ask(cx);
     }
 
-    fn sign_in(server: String, agent: AgentKind, cx: &mut App) {
-        let Some(repo) = Self::asked_folder().or_else(std::env::home_dir) else { return };
-        data::apply(Actor::Operator, McpAction::SignIn { agent, server, repo }, cx);
+    /// Signs in to `server` in the browser.
+    fn sign_in(server: String, cx: &mut App) {
+        data::apply(Actor::Operator, McpAction::SignIn { server }, cx);
     }
 
     /// The repos whose agents' files are read: every repo's.
@@ -377,9 +264,6 @@ impl McpServersView {
         let Some(Import::Found(choices)) = self.import.take() else { return };
         let (chosen, shown) = mcp_import::chosen(&choices);
         crate::mcp::import_chosen(&chosen, &shown, &Self::repos(), cx);
-        if !chosen.is_empty() {
-            Self::ask(cx);
-        }
         cx.notify();
     }
 
@@ -572,55 +456,37 @@ impl McpServersView {
         )
     }
 
-    fn render_server(
-        &self,
-        index: usize,
-        server: &McpServer,
-        agents: &[AgentKind],
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_server(&self, index: usize, server: &McpServer, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let doing = self.doing(server, agents, cx);
-        let (status, color) = match (server.enabled, doing.status) {
-            (true, None) if doing.checking => ("Checking", theme.muted_foreground),
-            (false, _) | (true, Some(McpStatus::Disabled)) => ("Off", theme.muted_foreground),
-            (true, Some(McpStatus::Connected)) => ("Connected", theme.success),
-            (true, Some(McpStatus::NeedsSignIn)) => ("Needs sign-in", theme.warning),
-            (true, Some(McpStatus::Failed)) => ("Failed", theme.danger),
-            (true, Some(McpStatus::Pending)) => ("Starting", theme.muted_foreground),
+        let doing = self.doing(server, cx);
+        let (status, color) = match (server.enabled, doing.health) {
+            (false, _) => ("Off", theme.muted_foreground),
+            (true, _) if doing.checking => ("Checking", theme.muted_foreground),
+            (true, Some(Health::Connected)) => ("Connected", theme.success),
+            (true, Some(Health::NeedsSignIn)) => ("Needs sign-in", theme.warning),
+            (true, Some(Health::Failed)) => ("Failed", theme.danger),
             (true, None) => ("On", theme.muted_foreground),
         };
-        let signing_in = |agent: AgentKind| {
-            self.sign_ins.read(cx).get().iter().any(|sign_in| {
-                sign_in.server == server.id && sign_in.agent == agent && sign_in.status == SignInStatus::Pending
-            })
-        };
-        let sign_in = doing.sign_in.filter(|_| server.enabled).map(|agent| (agent, signing_in(agent)));
-        let tools = Some(doing.tools).filter(|count| *count > 0 && server.enabled);
+        let signing_in = doing.sign_in == Some(SignInStatus::Pending);
+        // One Sign in for a server that needs it; a remote one that failed may only need a new one
+        // (an expired token answers 401 to some servers).
+        let remote = matches!(server.transport, Transport::Remote { .. });
+        let needs = doing.health == Some(Health::NeedsSignIn) || remote && doing.health == Some(Health::Failed);
+        let sign_in = (server.enabled && !doing.checking && needs || signing_in).then_some(signing_in);
+        let tools =
+            Some(doing.tools).filter(|count| *count > 0 && server.enabled && doing.health == Some(Health::Connected));
         let edited = server.clone();
-        // What each agent said, and why one failed: a tooltip, and in the row's name.
-        let said: Vec<String> = doing
-            .said
-            .iter()
-            .filter(|_| server.enabled)
-            .map(|(agent, status, error)| match error {
-                Some(error) => format!("{}: {}: {error}", agent.name(), status_name(*status)),
-                None => format!("{}: {}", agent.name(), status_name(*status)),
-            })
-            .collect();
-        let reasons = doing
-            .said
-            .iter()
-            .filter(|_| server.enabled)
-            .filter_map(|(agent, _, error)| Some(format!("{}: {}", agent.name(), error.as_ref()?)))
-            .collect::<Vec<_>>()
-            .join("; ");
-        let named = if reasons.is_empty() {
-            format!("{} · {status}", server.name)
+        // Why it isn't connected: a tooltip, and in the row's name.
+        let reason = if server.enabled && !doing.checking {
+            doing.error.clone().filter(|_| doing.health != Some(Health::Connected))
         } else {
-            format!("{} · {status} · {reasons}", server.name)
+            None
         };
-        let tip = SharedString::from(said.join("\n"));
+        let named = match &reason {
+            Some(reason) => format!("{} · {status} · {reason}", server.name),
+            None => format!("{} · {status}", server.name),
+        };
+        let tip = SharedString::from(reason.unwrap_or_default());
         row(cx)
             .id(("server", index))
             .role(gpui::Role::ListItem)
@@ -641,18 +507,18 @@ impl McpServersView {
                     this.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                 },
             ))
-            .when_some(sign_in, |this, (agent, busy)| {
+            .when_some(sign_in, |this, busy| {
                 let id = server.id.clone();
                 this.child(
                     Button::new(("sign-in", index))
                         .label(if busy { "Signing in" } else { "Sign in" })
                         .small()
                         .disabled(busy)
-                        .tooltip(format!("In your browser, with {}", agent.name()))
+                        .tooltip("In your browser")
                         .on_click(cx.listener(move |_, _, _, cx| {
                             // Otherwise the row opens its form too.
                             cx.stop_propagation();
-                            Self::sign_in(id.clone(), agent, cx);
+                            Self::sign_in(id.clone(), cx);
                         })),
                 )
             })
@@ -662,10 +528,10 @@ impl McpServersView {
                     .checked(server.enabled)
                     .tooltip("For new sessions")
                     .accessibility_label(SharedString::from(format!("Use {}", server.name)))
-                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                    .on_click(cx.listener(move |_, on: &bool, _, cx| {
                         // Otherwise the row opens its form too.
                         cx.stop_propagation();
-                        this.set_enabled(id.clone(), *on, cx);
+                        Self::set_enabled(id.clone(), *on, cx);
                         cx.notify();
                     }))
             })
@@ -677,7 +543,6 @@ impl Render for McpServersView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let servers = self.servers.read(cx).get().clone();
-        let agents = Self::agents(cx);
         let editing = self.form.as_ref().and_then(|form| form.original.as_ref()).map(|server| server.id.clone());
         let mut rows: Vec<AnyElement> = Vec::new();
         rows.extend(self.render_import(cx));
@@ -694,21 +559,18 @@ impl Render for McpServersView {
                 rows.extend(self.render_form(cx));
                 continue;
             }
-            rows.push(self.render_server(index, server, &agents, cx));
+            rows.push(self.render_server(index, server, cx));
         }
-        // A sign-in that failed since the view opened, the latest.
-        let failed = self
-            .sign_ins
-            .read(cx)
-            .get()
-            .iter()
-            .filter(|sign_in| sign_in.at >= self.opened)
-            .filter_map(|sign_in| match &sign_in.status {
-                SignInStatus::Failed { message } => Some((sign_in.at, message.clone())),
+        // Why a sign-in failed, while the server still needs one.
+        let failed = servers.iter().filter(|server| server.enabled).find_map(|server| {
+            let state = self.states.read(cx).get().get(&server.id)?;
+            match &state.sign_in {
+                Some(SignInStatus::Failed { message }) if state.health != Health::Connected => {
+                    Some(format!("{}: {message}", server.name))
+                }
                 _ => None,
-            })
-            .max_by_key(|(at, _)| *at)
-            .map(|(_, message)| message);
+            }
+        });
         let empty = rows.is_empty();
         let in_file = crate::mcp::kept() == crate::mcp::Kept::File;
         v_flex()
@@ -747,17 +609,6 @@ impl Render for McpServersView {
             } else {
                 "Changes apply to new sessions and a thread's next resume."
             }))
-    }
-}
-
-/// How an agent's word for a server reads.
-fn status_name(status: McpStatus) -> &'static str {
-    match status {
-        McpStatus::Connected => "Connected",
-        McpStatus::Pending => "Starting",
-        McpStatus::NeedsSignIn => "Needs sign-in",
-        McpStatus::Failed => "Failed",
-        McpStatus::Disabled => "Off",
     }
 }
 

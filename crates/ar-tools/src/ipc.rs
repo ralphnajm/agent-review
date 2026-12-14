@@ -12,6 +12,18 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+/// An access token on its way between the app and the gateway: its `Debug`
+/// output hides it, so no log line can carry it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Token(pub String);
+
+impl std::fmt::Debug for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Token(…)")
+    }
+}
+
 /// What the tool server asks the app, about the thread `thread`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -24,6 +36,8 @@ pub enum Request {
     Plan { thread: String, steps: Vec<ar_agents::PlanStep> },
     /// A call of a task tool (see [`crate::tasks`]), by the agent of `thread`.
     Task { thread: String, tool: String, arguments: serde_json::Value },
+    /// The gateway's server `server` refused its token `rejected` (none if it had none): the token to use now.
+    McpToken { server: String, rejected: Option<Token> },
     /// Another launch of the app: come to the front, opening `repo` if it names one.
     Activate { repo: Option<PathBuf> },
 }
@@ -35,6 +49,12 @@ pub enum Response {
         folder: PathBuf,
     },
     Done,
+    /// A server's token, from the sign-in the user made in the app.
+    Token {
+        token: Token,
+    },
+    /// There is no sign-in to refresh: the user signs in again.
+    NeedsSignIn,
     /// What a tool answers.
     Text {
         text: String,
@@ -111,7 +131,7 @@ fn exchange<S: Read + Write>(mut stream: S, request: &Request) -> Result<Respons
 
 /// How long the tool server waits for the app's answer on a Unix socket.
 #[cfg(unix)]
-const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Starts listening on `path`; requests arrive on the returned channel.
 #[cfg(unix)]
@@ -199,6 +219,7 @@ mod tests {
                         Response::Workspace { folder: PathBuf::from(format!("/w/{thread}")) }
                     }
                     Request::Reveal { .. } | Request::Plan { .. } | Request::Activate { .. } => Response::Done,
+                    Request::McpToken { server, .. } => Response::Token { token: Token(server) },
                     Request::Task { tool, .. } => Response::Text { text: tool },
                 };
                 answer.send_blocking(response).unwrap();

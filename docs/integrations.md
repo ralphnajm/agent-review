@@ -38,7 +38,7 @@ Everything below was read on `gpui-rewrite` at `2a4b4742`.
 | A person's id in each tracker | `Person.external: BTreeMap<String, String>`, [`people.rs`](../crates/ar-tasks/src/people.rs) | Nothing sets it |
 | A host on rows | `host: Option<String>` on `ReviewRow` ([`src/ui/review_row.rs`](../src/ui/review_row.rs)) and on quick open's `Row` ([`src/quick_open.rs`](../src/quick_open.rs)) | Always `None` |
 | Repo folders | `repo` in tickets, reviews, thread references, settings, filters, and tools | Local (section 4) |
-| Secrets in the system keyring, never in an action, effect or log | `keyring::Item` in [`src/keyring.rs`](../src/keyring.rs); `Kind::Secret` settings | Two items: MCP values, the OpenAI key |
+| Secrets in the system keyring, never in an action, effect or log | `keyring::Item` in [`src/keyring.rs`](../src/keyring.rs); `Kind::Secret` settings | Three items: MCP values, MCP sign-in tokens, the OpenAI key |
 | HTTP | `curl` and `gh` as subprocesses ([`ar-profiles`](../crates/ar-profiles), `src/update.rs`, `ar-voice`, the gateway's client). No HTTP crate, no async runtime | |
 | Settings → Integrations | `Tab::Integrations` in [`settings/schema.rs`](../crates/ar-data/src/settings/schema.rs), hidden while it has no settings | Empty |
 

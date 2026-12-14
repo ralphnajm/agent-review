@@ -9,17 +9,11 @@ under crates/ar-claude/tests/fixtures/<version>/. It never reaches a model.
 
 In a session, control requests (initialize, get_settings, get_usage,
 get_context_usage) get the recorded answers under their request ids.
-`mcp_status` says how the servers of `--mcp-config` are doing: connected with
-one tool, but one with `broken` in its name failed, and one with `oauth` in
-its name needs a sign-in until `mcp_authenticate` was asked for it (in any
-session of the fixture).
-
 As Claude Code, it has MCP servers besides the given ones: its account's
 connector (`claude.ai Demo`), unless started with `--strict-mcp-config`, and
 those of its own files (the user's and this folder's in `~/.claude.json`, and
 `.mcp.json` here), unless strict, given one of the same name, or denied by
-name in `--settings` (`deniedMcpServers`). `mcp_status` lists them after the
-given ones.
+name in `--settings` (`deniedMcpServers`).
 
 Each user message plays a recorded turn picked by a word in it:
 
@@ -119,8 +113,6 @@ VERSION = os.environ.get("AR_FAKE_CLAUDE_VERSION", "2.1.332")
 FIXTURES = os.environ.get("AR_FAKE_CLAUDE_FIXTURES", os.path.join(ROOT, "crates/ar-claude/tests/fixtures", VERSION))
 # How Agent Hub's message forwarding a worker's request to its bot begins (ar_tools::threads::FORWARDED).
 FORWARDED = "A thread working for you waits on you."
-# Its account's connector, loaded by itself unless started with --strict-mcp-config.
-CONNECTOR = "claude.ai Demo"
 # The plan the `planfirst` turn asks to approve.
 PLAN = "1. Read the README\n2. Fix the typo in its first line"
 
@@ -196,7 +188,6 @@ class Session:
         if not settings.lstrip().startswith("{"):
             settings = Path(settings).read_text()
         self.denied_servers = {entry.get("serverName") for entry in json.loads(settings).get("deniedMcpServers", [])}
-        self.signed_in_file = Path(state) / "fake-claude-signed-in" if state else None
         # Set by a message with `limit` and `briefly`: the limit resets in 2 s rather than an hour.
         self.brief_limit = False
         self.buffer = b""
@@ -255,11 +246,6 @@ class Session:
             self.lifecycle(message, "started")
         return [text_of(message) for message in taken]
 
-    def signed_in(self):
-        if self.signed_in_file and self.signed_in_file.exists():
-            return self.signed_in_file.read_text().split()
-        return []
-
     def own_servers(self):
         """The servers of its own files that it loads besides the given ones, by name."""
         if self.strict:
@@ -278,23 +264,6 @@ class Session:
                 names |= set(project.get("mcpServers", {}))
         names |= set(read(Path(self.cwd) / ".mcp.json").get("mcpServers", {}))
         return sorted(names - set(self.servers) - self.denied_servers)
-
-    def mcp_status(self):
-        """How the servers it has are doing: the given ones, then its own."""
-        servers = []
-        for name in self.servers:
-            if "broken" in name:
-                servers.append({"name": name, "status": "failed", "source": "dynamic", "error": "Connection refused"})
-            elif "oauth" in name and name not in self.signed_in():
-                servers.append({"name": name, "status": "needs-auth", "source": "dynamic"})
-            else:
-                servers.append({"name": name, "status": "connected", "source": "dynamic", "tools": [{"name": "ping"}]})
-        for name in self.own_servers():
-            servers.append({"name": name, "status": "connected", "source": "user", "tools": [{"name": "ping"}]})
-        if not self.strict:
-            servers.append({"name": CONNECTOR, "status": "connected", "source": "claudeai",
-                            "tools": [{"name": "ping"}]})
-        return {"mcpServers": servers}
 
     def call_tool(self, tool, arguments):
         """Calls `tool` of the tool server Agent Hub gave the session; its answer."""
@@ -448,6 +417,7 @@ class Session:
             said += " Behind the gateway: " + ", ".join(server["name"] for server in behind) + "."
         for name in sorted(self.servers):
             values = {**self.servers[name].get("env", {}), **self.servers[name].get("headers", {})}
+            values.pop("AGENT_HUB_APP_SOCKET", None)  # where the app is, not a value to show
             if values:
                 said += f" {name}: " + ", ".join(f"{key}={value(text)}" for key, text in sorted(values.items())) + "."
         return said
@@ -463,14 +433,6 @@ class Session:
                 self.queued.remove(found)
                 self.lifecycle(found, "cancelled")
             response = {"cancelled": True, "message_uuid": wanted} if found else {"cancelled": False}
-            self.emit({"type": "control_response",
-                       "response": {"subtype": "success", "request_id": request_id, "response": response}})
-            return False
-        if subtype in ("mcp_status", "mcp_authenticate"):
-            if subtype == "mcp_authenticate" and self.signed_in_file:
-                names = set(self.signed_in()) | {request["request"].get("serverName", "")}
-                self.signed_in_file.write_text(" ".join(sorted(names)))
-            response = self.mcp_status() if subtype == "mcp_status" else {"requiresUserAction": False}
             self.emit({"type": "control_response",
                        "response": {"subtype": "success", "request_id": request_id, "response": response}})
             return False

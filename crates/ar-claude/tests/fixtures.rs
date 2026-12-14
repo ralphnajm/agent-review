@@ -4,9 +4,7 @@
 use std::path::PathBuf;
 
 use ar_agents::usage::{UsageStatus, UsageUpdate};
-use ar_agents::{
-    Answer, Capabilities, ContextKind, Event, McpStatus, Prompt, PromptAnswer, Protocol as _, Source, ToolKind,
-};
+use ar_agents::{Answer, Capabilities, ContextKind, Event, Prompt, PromptAnswer, Protocol as _, Source, ToolKind};
 use ar_claude::Claude;
 use ar_claude::wire::Message;
 
@@ -126,18 +124,6 @@ fn a_session_says_what_it_offers() {
     assert_eq!((tidy.source, tidy.skill), (Source::Project, true));
     assert_eq!(tidy.description, "Tidies a text file's whitespace.");
     assert_eq!(command("compact").map(|command| command.source), Some(Source::Builtin));
-    assert!(offers.subagents.iter().any(|agent| agent.name == "reviewer" && agent.description == "Reviews a change."));
-    let demo = offers.mcp_servers.iter().find(|server| server.name == "demo").expect("the project's MCP server");
-    assert_eq!(
-        (demo.status, demo.source, demo.tools.as_slice()),
-        (McpStatus::Connected, Source::Project, &["echo".to_owned()][..])
-    );
-    assert!(
-        offers
-            .mcp_servers
-            .iter()
-            .any(|server| server.status == McpStatus::NeedsSignIn && server.source == Source::Account)
-    );
 }
 
 #[test]

@@ -147,14 +147,6 @@ pub trait Adapter: Send + Sync {
         Vec::new()
     }
 
-    /// Signs the user in to the MCP server `server` (in their browser), one
-    /// the agent's sessions are given at launch and its own files don't
-    /// name. `options` are a session's, with the servers it's given. Waits
-    /// until the user has signed in, so call it off the UI thread.
-    fn sign_in_mcp(&self, agent: &DetectedAgent, _repo: &Path, _server: &str, _options: &StartOptions) -> Result<()> {
-        anyhow::bail!("{} can't sign in to MCP servers here", agent.kind.name())
-    }
-
     /// The signed-in account's usage of its plan's limits, read from the
     /// CLI, whole; `None` when the agent has no such limits (an API key).
     /// Starts the CLI, so call it off the UI thread.
@@ -489,7 +481,6 @@ pub struct Capabilities {
     pub commands: Vec<SlashCommand>,
     /// The subagents the agent can hand work to.
     pub subagents: Vec<Subagent>,
-    pub mcp_servers: Vec<McpServer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -511,18 +502,6 @@ pub struct Subagent {
     pub source: Source,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct McpServer {
-    pub name: String,
-    pub status: McpStatus,
-    pub source: Source,
-    /// The server's tools, by the names it gives them.
-    pub tools: Vec<String>,
-    /// Why it failed, as the agent says.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
 /// Where a command, skill, subagent or MCP server comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -538,18 +517,6 @@ pub enum Source {
     /// The user's account with the agent's maker, such as a connector.
     Account,
     Unknown,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum McpStatus {
-    Connected,
-    /// Still starting.
-    Pending,
-    /// The user has to sign in to it first.
-    NeedsSignIn,
-    Failed,
-    Disabled,
 }
 
 /// A summary of the conversation that replaced it, to free up context.
@@ -730,11 +697,6 @@ pub trait Protocol: Send {
         None
     }
     fn request_context_usage(&mut self) -> Vec<String>;
-    /// Asks how the session's MCP servers are doing now; the answer comes as
-    /// [`Event::Capabilities`]. Nothing for an agent that says so by itself.
-    fn request_mcp_status(&mut self) -> Vec<String> {
-        Vec::new()
-    }
     /// Stops the turn the agent is working on.
     fn interrupt(&mut self) -> Vec<String>;
     /// How the agent takes a message sent while a turn runs. Without its
@@ -1126,19 +1088,6 @@ impl Session {
         let mut writer = self.writer.lock().unwrap();
         let lines = writer.protocol.request_context_usage();
         writer.write(&lines).context("Could not ask the agent about its context")
-    }
-
-    /// Asks how the session's MCP servers are doing now; the answer comes as
-    /// [`Event::Capabilities`]. `false` for an agent that isn't asked: it
-    /// says so by itself.
-    pub fn request_mcp_status(&self) -> Result<bool> {
-        let mut writer = self.writer.lock().unwrap();
-        let lines = writer.protocol.request_mcp_status();
-        if lines.is_empty() {
-            return Ok(false);
-        }
-        writer.write(&lines).context("Could not ask the agent about its MCP servers")?;
-        Ok(true)
     }
 }
 

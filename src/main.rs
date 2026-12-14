@@ -10,6 +10,7 @@ mod integrations;
 mod keyring;
 mod logging;
 mod mcp;
+mod mcp_probe;
 mod migrations;
 mod processes;
 mod quick_open;

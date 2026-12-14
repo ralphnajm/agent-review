@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use ar_agents::usage::{ResetRequest, UsageStatus, UsageUpdate};
-use ar_agents::{Adapter as _, Capabilities, Event, McpStatus, PermissionRequest, Protocol as _, Source, ToolKind};
+use ar_agents::{Adapter as _, Capabilities, Event, PermissionRequest, Protocol as _, Source, ToolKind};
 use ar_codex::{Codex, CodexAdapter};
 use serde_json::Value;
 
@@ -52,18 +52,7 @@ fn a_reply_opens_a_thread_streams_and_ends_its_turn() {
     let (_, events, replies) = decode("reply");
     // The handshake goes on to the models, the thread and what it offers, and the waiting message becomes a turn.
     let methods: Vec<String> = replies.iter().filter_map(|line| method(line)).collect();
-    assert_eq!(
-        methods,
-        [
-            "initialize",
-            "initialized",
-            "model/list",
-            "thread/start",
-            "skills/list",
-            "mcpServerStatus/list",
-            "turn/start"
-        ]
-    );
+    assert_eq!(methods, ["initialize", "initialized", "model/list", "thread/start", "skills/list", "turn/start"]);
     let models = events.iter().find_map(|event| match event {
         Event::Models(models) => Some(models.clone()),
         _ => None,
@@ -167,7 +156,7 @@ fn mcp_tools_show_their_server() {
 }
 
 #[test]
-fn skills_and_mcp_servers_show_in_the_picker_and_the_status() {
+fn skills_show_in_the_picker() {
     let (mut codex, events, _) = decode("capabilities");
     let offered: Capabilities = events
         .iter()
@@ -182,36 +171,11 @@ fn skills_and_mcp_servers_show_in_the_picker_and_the_status() {
     assert_eq!(tidy.len(), 1);
     assert!(tidy[0].skill && tidy[0].source == Source::Project);
     assert!(offered.commands.iter().any(|command| command.source == Source::Builtin));
-    let hub = offered.mcp_servers.iter().find(|server| server.name == "agent-hub").expect("Agent Hub's server");
-    assert_eq!(hub.status, McpStatus::Connected);
-    assert!(hub.tools.iter().any(|tool| tool == "set_plan"));
     // A message starting with a skill's /name hands Codex the skill.
     let turn: Value = serde_json::from_str(&codex.user_message("/tidy the README", &[])[0]).unwrap();
     let input = &turn["params"]["input"];
     assert_eq!((input[0]["type"].as_str(), input[0]["name"].as_str()), (Some("skill"), Some("tidy")));
     assert_eq!(input[1]["type"].as_str(), Some("text"));
-}
-
-#[test]
-fn a_server_that_failed_to_start_says_why() {
-    let (mut codex, _, _) = decode("capabilities");
-    let failed = |status: &str, error: Value, reason: Value| {
-        serde_json::json!({"jsonrpc": "2.0", "method": "mcpServer/startupStatus/updated",
-            "params": {"name": "linear", "status": status, "error": error, "failureReason": reason}})
-        .to_string()
-    };
-    let offered = |codex: &mut Codex, line: String| {
-        let events = codex.decode(&line).events;
-        let Some(Event::Capabilities(offered)) = events.into_iter().next() else { panic!("expected what it offers") };
-        offered.mcp_servers.into_iter().find(|server| server.name == "linear").expect("the server")
-    };
-    let server = offered(&mut codex, failed("failed", "Connection refused".into(), Value::Null));
-    assert_eq!((server.status, server.error.as_deref()), (McpStatus::Failed, Some("Connection refused")));
-    // A sign-in that has run out is a sign-in to make.
-    let server = offered(&mut codex, failed("failed", Value::Null, "reauthenticationRequired".into()));
-    assert_eq!((server.status, server.error), (McpStatus::NeedsSignIn, None));
-    let server = offered(&mut codex, failed("ready", Value::Null, Value::Null));
-    assert_eq!((server.status, server.error), (McpStatus::Connected, None));
 }
 
 fn usage_updates(events: &[Event]) -> Vec<UsageUpdate> {

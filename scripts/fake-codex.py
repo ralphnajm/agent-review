@@ -10,7 +10,7 @@ It never reaches a model.
 
 In a session it answers `initialize`, `model/list` (the recorded models),
 `thread/start` and `thread/resume` (in the folder asked for; a resumed thread
-keeps its own), `skills/list`, `mcpServerStatus/list`, `account/rateLimits/read`,
+keeps its own), `skills/list`, `account/rateLimits/read`,
 `account/rateLimitResetCredit/consume` and `turn/interrupt`. Each `turn/start` plays a turn picked by a word in its
 message:
 
@@ -105,6 +105,7 @@ def which_servers(servers):
             for pair in args[args.index("--mcp-env") + 1:args.index("--")]:
                 key, _, variable = pair.partition("=")
                 values[key] = variable
+        values.pop("AGENT_HUB_APP_SOCKET", None)  # where the app is, not a value to show
         if values:
             said += f" {name}: " + ", ".join(f"{key}={held(variable)}" for key, variable in sorted(values.items())) + "."
     return said
@@ -228,11 +229,6 @@ class Server:
             result = self.open_thread(params)
         elif method == "skills/list":
             result = {"data": []}
-        elif method == "mcpServerStatus/list":
-            result = {"data": [
-                {"name": name, "runtimeStatus": "ready" if server.get("enabled", True) else "disabled",
-                 "authStatus": "unsupported", "tools": {"ping": {}} if server.get("enabled", True) else {}}
-                for name, server in sorted(self.servers.items())]}
         elif method == "account/rateLimits/read":
             limits = self.rate_limits()
             result = {"ordinaryUsageAllowed": self.limited_until() is None, "rateLimits": limits,

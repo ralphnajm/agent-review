@@ -30,6 +30,7 @@ same on Linux, macOS and Windows.
 - A repo's settings open in Repos, as a tab beside its files (from its right-click menu or the Settings button of its overview), with its worktrees, its agent's setup and Remove repo. Settings no longer has a Repos tab.
 - A bot needs only a name and, if you like, starting instructions: the "what it's for" line is gone. A bot keeps its instructions.md up to date itself, and every fresh session starts from it. Bots that already have a purpose keep it.
 - An Upcoming row has no icon or hover buttons: its schedule reads in words ("Weekdays at 10:00", "Every 2 hours", "Monthly on the 1st at 09:00") instead of as a cron expression, and right-clicking it offers Run now, Pause or Resume, and Delete….
+- Agent Hub signs in to MCP servers itself, once for every agent, and checks them itself. Settings → MCP servers has one Sign in per server (it opens your browser), and every server's status (Connected with its tool count, Needs sign-in or Failed, with the reason in its tooltip) is the same whichever agent you use. A signed-in server is refreshed in the background, so a chat no longer hits an expired sign-in. Servers are checked when you open the screen, after you change one, and now and then.
 - A done ticket's plan is archived, and the Documents explorer lists only documents that aren't archived. Archived documents still open from links, are found by Ctrl+P and are edited as any other; the document shows a quiet "Archived" mark and a Restore button.
 - A banked limit reset is offered only once a usage limit is reached; before that, applying it would waste it. The document header has no Saved icon or Archive button any more: archive from the document's row in the sidebar.
 - The repo chip's menu in a new chat lists your repos first (and No repo, Add repo…); picking one opens its branch and New worktree in the same menu, and Escape or Backspace in an empty search goes back.
@@ -150,6 +151,7 @@ same on Linux, macOS and Windows.
 - Settings → MCP servers shows how each server is doing now: it asks the agents again when you open it, after a sign-in and after you change or switch a server, no longer shows "Needs sign-in" from an older answer once you have signed in, and says why a server failed (hover its status).
 
 ### Removed
+- Signing in to MCP servers through Claude Code or Codex. Servers you had signed in to that way need Sign in once more in Settings → MCP servers.
 - Removed **Any agent**, the usage-based agent choice at ticket startup and its wait comments and cooldown. Tickets saved with **Any agent** use the default assignment.
 - "Continue with…" is gone from a conversation's menu, from a paused conversation and from a ticket's page. To go on with another agent or model, pick it in the message box and send; a ticket's page still says why its agent is out.
 - The search field at the top of Conversations, with its link to matching chats in History. Search done chats from the History page; the Tasks search stays.

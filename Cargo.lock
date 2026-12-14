@@ -120,7 +120,9 @@ dependencies = [
  "ar-data",
  "ar-doc",
  "ar-github",
+ "ar-http",
  "ar-linear",
+ "ar-oauth",
  "ar-orbs",
  "ar-profiles",
  "ar-pty",
@@ -370,6 +372,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ar-oauth"
+version = "0.1.0"
+dependencies = [
+ "ar-http",
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "url",
+]
+
+[[package]]
 name = "ar-orbs"
 version = "0.1.0"
 
@@ -420,6 +436,7 @@ dependencies = [
  "anyhow",
  "ar-agents",
  "ar-data",
+ "ar-oauth",
  "ar-repo",
  "jiff",
  "serde",
