@@ -727,6 +727,9 @@ pub struct PinState {
     /// The branch the work merges into, as the request named it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// The head branch the request named; none follows the folder's checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     /// Whether it's pinned: the snapshot is the request's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,

@@ -132,7 +132,8 @@ mod tests {
         let ticket = apply(&hub, &Role::Operator, Op::Create(new)).created.unwrap();
         apply(&hub, &Role::Operator, Op::Attach { id: ticket, thread: worker.clone(), executing: true });
         // Asked against release, not pinned yet when the app starts again.
-        let pin = Some(PinAsk { folder: worktree.clone(), target: Some("release".into()), threads: 0, ask: 0 });
+        let pin =
+            Some(PinAsk { folder: worktree.clone(), target: Some("release".into()), branch: None, threads: 0, ask: 0 });
         let request = ReviewRequest { summary: "Done".into(), ..ReviewRequest::default() };
         let review = NewReview { title: "Fix it".into(), request, pin, ..NewReview::default() };
         let id = apply(&hub, &Role::Agent { thread: worker }, Op::RequestReview { review, texts: Texts::new() })

@@ -1,0 +1,34 @@
+# A bot opens a review of a branch with repo and branch alone: its home folder isn't a git
+# repository, the branch isn't checked out anywhere, and there's no ticket or worktree.
+# The review is on its thread and compares that branch with main; an update keeps both.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Review.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more" polish && git -C "$REPO" checkout -q main
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/watcher" 19d0000000a-1-0 "Watcher chat"
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+# The bot's chat runs once it's sent a message.
+sh python3 scripts/mcp-call.py "review the demo" thread_send '{"thread":"bot:watcher","message":"Look at the polish branch.","reply":false}'
+within 28 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.text') LIKE '%Look at the polish branch.%' => 1
+# Said in plain words: a repo Agent Hub doesn't know, a branch that isn't there, and a repo without a branch.
+sh python3 scripts/mcp-call.py "Watcher chat" request_review '{"repo":"/nowhere","branch":"polish","target":"main","title":"Say more","summary":"Says more."}' 2>&1 | grep -q "doesn't know the repo /nowhere"
+sh python3 scripts/mcp-call.py "Watcher chat" request_review "{\"repo\":\"$REPO\",\"branch\":\"gone\",\"target\":\"main\",\"title\":\"Say more\",\"summary\":\"Says more.\"}" 2>&1 | grep -q "There's no branch gone"
+sh python3 scripts/mcp-call.py "Watcher chat" request_review "{\"repo\":\"$REPO\",\"target\":\"main\",\"title\":\"Say more\",\"summary\":\"Says more.\"}" 2>&1 | grep -q "Name the branch to review"
+noentity review id=r1
+# It opens on the bot's thread, with the branch it named, though main is what's checked out.
+sh python3 scripts/mcp-call.py "Watcher chat" request_review "{\"repo\":\"$REPO\",\"branch\":\"polish\",\"target\":\"main\",\"title\":\"Say more\",\"summary\":\"Says more.\"}" "Review CR-1 is open for the operator. End your turn now"
+entity review id=r1 on.type=thread on.thread.id=19d0000000a-1-0 request.pin.branch=polish
+within 15 entity review id=r1 request.pin.pinned=true request.snapshot.branch=polish request.snapshot.base_branch=main
+sql SELECT json_array_length(json_extract(body, '$.request.snapshot.files')) FROM entities WHERE kind = 'review' AND id = 'r1' => 1
+sh test "$(git -C "$REPO" branch --show-current)" = main
+# An update without repo and branch keeps both.
+sh python3 scripts/mcp-call.py "Watcher chat" request_review '{"title":"Say more","summary":"Says it again."}' "Review CR-1 is updated"
+entity review id=r1 request.pin.branch=polish request.pin.ask=2
+within 15 entity review id=r1 request.pin.pinned=true
+# The diff is the branch's.
+click 25 185
+click 200 105
+text Approve
+click Files
+text More about the demo.

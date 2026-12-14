@@ -56,6 +56,61 @@ fn pin_target(current: Option<&CodeReview>, asked: Option<&str>) -> Option<Strin
     }
 }
 
+/// The branch a request names to review, and the repo it's in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Head {
+    repo: PathBuf,
+    branch: String,
+}
+
+/// What a request for review names as its head: `repo` and `branch` as asked, else
+/// what review `stored` (its repo and branch) keeps, which a later request never
+/// swaps for a folder's checkout. None when it names none, so the review follows
+/// the branch checked out in the caller's (or its ticket agent's) folder. A branch
+/// without a repo is in the ticket's (`ticket_repo`), else the caller's own (`own`).
+/// Why it can't be, in plain words, otherwise. `branches` lists a repo's local
+/// branches, when they're known.
+fn resolve_head(
+    asked: (Option<&Path>, Option<&str>),
+    stored: Option<(&Path, &str)>,
+    ticket_repo: Option<&Path>,
+    own: &Path,
+    known: &[PathBuf],
+    branches: impl Fn(&Path) -> Vec<String>,
+) -> Result<Option<Head>, String> {
+    let (repo, branch) = asked;
+    if repo.is_none() && branch.is_none() {
+        return Ok(stored.map(|(repo, branch)| Head { repo: repo.to_path_buf(), branch: branch.to_owned() }));
+    }
+    let Some(branch) = branch.or(stored.map(|(_, branch)| branch)) else {
+        let repo = repo.map_or_default(|repo| format!(" in {}", repo.display()));
+        return Err(format!("Name the branch to review{repo} with branch"));
+    };
+    let repo = repo.or(stored.map(|(repo, _)| repo)).or(ticket_repo).unwrap_or(own);
+    if let Some((was, _)) = stored.filter(|(was, _)| *was != repo) {
+        return Err(format!("This review is of {}: ask for a new one to review {}", was.display(), repo.display()));
+    }
+    if !known.iter().any(|known| known == repo) {
+        let list = if known.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " Its repos: {}.",
+                known.iter().map(|repo| repo.display().to_string()).collect::<Vec<_>>().join(", ")
+            )
+        };
+        return Err(format!(
+            "Agent Hub doesn't know the repo {}: give repo with a folder it knows.{list}",
+            repo.display()
+        ));
+    }
+    let local = branches(repo);
+    if !local.is_empty() && !local.iter().any(|name| name == branch) {
+        return Err(format!("There's no branch {branch} in {}. Local branches: {}.", repo.display(), local.join(", ")));
+    }
+    Ok(Some(Head { repo: repo.to_path_buf(), branch: branch.to_owned() }))
+}
+
 impl WorkspaceView {
     /// The tasks changed: the reviews follow.
     pub(crate) fn tasks_changed(&mut self, cx: &mut Context<Self>) {
@@ -106,26 +161,51 @@ impl WorkspaceView {
         caller: &ThreadRef,
         mut new: NewReview,
         target: Option<&str>,
+        branch: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         new.thread.get_or_insert_with(|| caller.clone());
         // A review from a thread that executes a task is on that task, else on the thread.
         let executed = self.tasks.tasks().executed_by(caller).map(|task| task.id);
-        // A bot asks about the work its agent did on a ticket: the branch is the one that
-        // agent's folder has checked out.
-        let worked_on = match new.ticket.filter(|ticket| Some(*ticket) != executed) {
+        let ticket = new.ticket.or(executed);
+        let on = match ticket {
+            Some(ticket) => ReviewOn::Ticket { ticket },
+            None => ReviewOn::Thread { thread: caller.clone() },
+        };
+        let current = self.tasks.tasks().review_for_request(&on);
+        // A named branch is read from its repo: no folder's checkout, ticket or worktree needed.
+        let stored =
+            current.and_then(|review| Some((review.repo.as_deref()?, review.request.pin.as_ref()?.branch.as_deref()?)));
+        let ticket_repo = ticket.and_then(|ticket| self.tasks.tasks().get(ticket)?.repo.clone());
+        let hub = crate::data::hub(cx);
+        let local_branches = |repo: &Path| {
+            hub.read(|read| ar_store::git_data::state(read, repo))
+                .ok()
+                .flatten()
+                .map_or_else(Vec::new, |state| state.branches)
+        };
+        let head = resolve_head(
+            (new.repo.as_deref(), branch),
+            stored,
+            ticket_repo.as_deref(),
+            &caller.repo,
+            self.workspace.repos(),
+            local_branches,
+        )?;
+        new.repo = head.as_ref().map(|head| head.repo.clone());
+        // Otherwise a bot asks about the work its agent did on a ticket: the branch is the one
+        // that agent's folder has checked out.
+        let worked_on = match new.ticket.filter(|ticket| head.is_none() && Some(*ticket) != executed) {
             Some(ticket) => {
                 let agent = self.tasks.tasks().get(ticket).and_then(|task| task.threads.executing.clone());
                 Some(agent.ok_or_else(|| format!("No agent works on {ticket}, so there's no branch of it to review"))?)
             }
             None => None,
         };
-        let folder = self.thread_folder(worked_on.as_ref().unwrap_or(caller), cx);
-        let on = match new.ticket.or(executed) {
-            Some(ticket) => ReviewOn::Ticket { ticket },
-            None => ReviewOn::Thread { thread: caller.clone() },
+        let folder = match &head {
+            Some(head) => head.repo.clone(),
+            None => self.thread_folder(worked_on.as_ref().unwrap_or(caller), cx),
         };
-        let current = self.tasks.tasks().review_for_request(&on);
         let target = pin_target(current, target);
         let target = target.as_deref();
         // The folder as git was last read there.
@@ -139,14 +219,22 @@ impl WorkspaceView {
                 ar_repo::files::resolve(&folder, path).map_err(|err| format!("{err:#}"))?;
             }
         }
-        new.pin = Some(PinAsk { folder: folder.clone(), target: target.map(str::to_owned), threads: 0, ask: 0 });
+        let named = head.map(|head| head.branch);
+        new.pin = Some(PinAsk {
+            folder: folder.clone(),
+            target: target.map(str::to_owned),
+            branch: named.clone(),
+            threads: 0,
+            ask: 0,
+        });
         let op = Op::RequestReview { review: new, texts: Texts::new() };
         let applied = self.apply_task(role, op, cx).map_err(|err| err.to_string())?;
         let id = applied.review.ok_or("The review wasn't made")?;
         let review = self.tasks.tasks().review(id).ok_or("The review wasn't made")?;
         let on = review.ticket().map_or_default(|ticket| format!(" on {ticket}"));
         let wait = "End your turn now: the answer comes as your next message.";
-        let branch = state.and_then(|state| state.info.branch).map_or_default(|branch| format!(" of {branch}"));
+        let named = named.or_else(|| state.and_then(|state| state.info.branch));
+        let branch = named.map_or_default(|branch| format!(" of {branch}"));
         let pinning = format!(
             "Agent Hub is pinning the diff{branch} at its last commit now; if it can't, you'll hear why in a message."
         );
@@ -519,7 +607,7 @@ impl WorkspaceView {
             ..NewReview::default()
         };
         if std::env::var("AR_TEST_FOLLOW_UP").is_ok_and(|value| value == "1") {
-            let Ok(text) = self.request_review(&role, &caller, review(), Some(&target), cx) else { return };
+            let Ok(text) = self.request_review(&role, &caller, review(), Some(&target), None, cx) else { return };
             let named = crate::reviews::review_id(&text).and_then(|name| self.tasks.tasks().review_named(name));
             let Some(first) = named.map(|review| review.id) else { return };
             Self::push_test_review(&runner, &text, cx);
@@ -552,7 +640,7 @@ impl WorkspaceView {
             };
             self.answer_review(&ReviewEvent::Answer { id: first, answer }, window, cx);
         }
-        match self.request_review(&role, &caller, review(), Some(&target), cx) {
+        match self.request_review(&role, &caller, review(), Some(&target), None, cx) {
             Ok(text) => {
                 Self::push_test_review(&runner, &text, cx);
                 if let Some(id) = crate::reviews::review_id(&text) {
@@ -687,6 +775,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_review_names_its_head_by_repo_and_branch_in_plain_errors() {
+        let (wg, home) = (PathBuf::from("/work/wg"), Path::new("/home/genie"));
+        let known = [wg.clone(), PathBuf::from("/work/other")];
+        let branches = |_: &Path| vec!["main".to_owned(), "polish".to_owned()];
+        let head = |repo: Option<&Path>, branch, stored, ticket_repo| {
+            resolve_head((repo, branch), stored, ticket_repo, home, &known, branches)
+        };
+        let of = |branch: &str| Some(Head { repo: wg.clone(), branch: branch.into() });
+        // Both given: from a home that isn't a repo.
+        assert_eq!(head(Some(&wg), Some("polish"), None, None), Ok(of("polish")));
+        // Neither: the folder's checkout, as before.
+        assert_eq!(head(None, None, None, None), Ok(None));
+        // An update keeps what was stored, whoever asks and whatever their folder has checked out.
+        assert_eq!(head(None, None, Some((&wg, "polish")), None), Ok(of("polish")));
+        // A branch alone is in its ticket's repo.
+        assert_eq!(head(None, Some("polish"), None, Some(&wg)), Ok(of("polish")));
+        // Errors.
+        let err = |result: Result<Option<Head>, String>| result.unwrap_err();
+        assert!(
+            err(head(Some(Path::new("/nowhere")), Some("polish"), None, None))
+                .contains("doesn't know the repo /nowhere")
+        );
+        assert!(err(head(Some(&wg), Some("gone"), None, None)).contains("There's no branch gone in /work/wg"));
+        assert!(err(head(None, Some("polish"), None, None)).contains("doesn't know the repo /home/genie"));
+        assert!(err(head(Some(&wg), None, None, None)).contains("Name the branch to review in /work/wg"));
+        let other = PathBuf::from("/work/other");
+        assert!(err(head(Some(&other), None, Some((&wg, "polish")), None)).contains("This review is of /work/wg"));
+    }
+
+    #[test]
     fn paths_are_relative_to_the_folder() {
         let folder = Path::new("/work/app");
         assert_eq!(relative(folder, "/work/app/src/a.rs"), "src/a.rs");
@@ -701,8 +819,13 @@ mod tests {
         // New: the one asked for.
         assert_eq!(pin_target(None, Some("release")).as_deref(), Some("release"));
         // Its pin failed: asked again, the one asked for now, else the one asked for before.
-        let failed =
-            PinState { ask: 1, target: Some("nowhere".into()), error: Some("No branch".into()), pinned: false };
+        let failed = PinState {
+            ask: 1,
+            target: Some("nowhere".into()),
+            branch: None,
+            error: Some("No branch".into()),
+            pinned: false,
+        };
         review.request.pin = Some(failed);
         assert_eq!(pin_target(Some(&review), Some("release")).as_deref(), Some("release"));
         assert_eq!(pin_target(Some(&review), None).as_deref(), Some("nowhere"));
@@ -715,7 +838,8 @@ mod tests {
         review.request.snapshot = Some(snapshot);
         assert_eq!(pin_target(Some(&review), Some("release")).as_deref(), Some("release"));
         // Pinned, an update keeps the branch it merges into.
-        review.request.pin = Some(PinState { ask: 1, target: Some("main".into()), pinned: true, error: None });
+        review.request.pin =
+            Some(PinState { ask: 1, target: Some("main".into()), branch: None, pinned: true, error: None });
         assert_eq!(pin_target(Some(&review), Some("release")).as_deref(), Some("main"));
         review.request.pin = None;
         assert_eq!(pin_target(Some(&review), None).as_deref(), Some("main"));

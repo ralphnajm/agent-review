@@ -214,6 +214,11 @@ pub struct PinAsk {
     pub folder: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// The head branch the request named: then `folder` is the repository and
+    /// the head is that branch's ref, whatever is checked out. None follows
+    /// the branch checked out in `folder`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     /// The review's last thread when it was asked: those after it were
     /// started on the work as it's pinned.
     #[serde(default)]
@@ -776,7 +781,11 @@ pub fn pin(review: &CodeReview, pin: &PinAsk, cache: &Path, now: i64) -> Result<
             .and_then(|repo| repo.main_branch())
             .ok_or("There's no default branch to merge into: call request_review with a target")?,
     };
-    let pinned = pinned::pin(&info, &target).map_err(|err| err.to_string())?;
+    let pinned = match &pin.branch {
+        Some(branch) => pinned::pin_branch(&root, branch, &target),
+        None => pinned::pin(&info, &target),
+    }
+    .map_err(|err| err.to_string())?;
     let texts = texts(&root, &pinned.head, review.request.threads.iter());
     if let Err(err) = pinned::keep(&root, &pinned::head_ref(&review.id.key()), &pinned.head) {
         tracing::warn!("Couldn't keep the head of review {}: {err:#}", review.id);

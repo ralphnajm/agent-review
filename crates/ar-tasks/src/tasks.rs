@@ -1284,7 +1284,7 @@ impl Run<'_> {
             choices: std::mem::take(&mut new.request.choices),
             snapshot: new.request.snapshot.take(),
             timeline: vec![asked],
-            pin: pin.map(|pin| PinState { ask: 1, target: pin.target, ..PinState::default() }),
+            pin: pin.map(|pin| PinState { ask: 1, target: pin.target, branch: pin.branch, ..PinState::default() }),
             ..ReviewRequest::default()
         };
         let id = ReviewId(self.tasks.next_review);
@@ -1386,9 +1386,10 @@ impl Run<'_> {
         }
         let request = &mut review.request;
         request.answer = None;
-        if let Some(target) = pin.map(|pin| pin.target.clone()) {
+        if let Some(pin) = pin {
             let ask = request.pin.as_ref().map_or(0, |pin| pin.ask) + 1;
-            request.pin = Some(PinState { ask, target, ..PinState::default() });
+            request.pin =
+                Some(PinState { ask, target: pin.target.clone(), branch: pin.branch.clone(), ..PinState::default() });
         }
         let mut changed = Vec::new();
         if let Some(snapshot) = update.snapshot {

@@ -10,7 +10,7 @@ use ar_repo::git::started_here;
 use super::*;
 use crate::data::{self, TaskAction};
 use crate::model::{LineRange, ReviewChange, ReviewRequest, Verdict};
-use crate::review::NewReview;
+use crate::review::{NewReview, ReviewOn};
 use crate::tasks::{Applied, NewTask};
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -81,7 +81,13 @@ impl Fixture {
 
     /// The agent asks for a review of its worktree's work, as `request_review` does.
     fn ask(&self, target: Option<&str>) -> ReviewId {
-        let pin = Some(PinAsk { folder: self.worktree.clone(), target: target.map(str::to_owned), threads: 0, ask: 0 });
+        let pin = Some(PinAsk {
+            folder: self.worktree.clone(),
+            target: target.map(str::to_owned),
+            branch: None,
+            threads: 0,
+            ask: 0,
+        });
         let request = ReviewRequest { summary: "Fixed line 3".into(), ..ReviewRequest::default() };
         let new = NewReview { title: "Fix it".into(), request, pin, ..NewReview::default() };
         let role = Role::Agent { thread: self.worker.clone() };
@@ -610,4 +616,81 @@ fn a_merge_seen_first_is_checked_and_its_claim_goes_through() {
     let head = git(&fixture.worktree, &["rev-parse", "HEAD"]);
     fixture.hub.apply(&agent(), &ReviewGitAction::Claim(claim(&fixture, "c2", of, &head))).unwrap();
     assert!(matches!(check_claim(&fixture, "c2"), Some(ClaimOutcome::Rejected { .. })));
+}
+
+impl Fixture {
+    /// `role` asks for a review of branch `branch` of the main repository, which isn't what's
+    /// checked out there, on `ticket` (or, with none, on its thread).
+    fn ask_branch(&self, role: &Role, ticket: Option<TaskId>, branch: &str) -> Result<ReviewId, Error> {
+        let pin = PinAsk {
+            folder: self.main.clone(),
+            target: Some("main".into()),
+            branch: Some(branch.into()),
+            threads: 0,
+            ask: 0,
+        };
+        let request = ReviewRequest { summary: "Polish".into(), ..ReviewRequest::default() };
+        let new = NewReview {
+            title: "Polish".into(),
+            repo: Some(self.main.clone()),
+            ticket,
+            pin: Some(pin),
+            request,
+            ..NewReview::default()
+        };
+        let action = TaskAction::new(role.clone(), Op::RequestReview { review: new, texts: Texts::new() });
+        self.hub.apply(&data::actor(role), &action)?;
+        Ok(action.take().unwrap().0.review.unwrap())
+    }
+}
+
+#[test]
+fn a_thread_reviews_a_branch_that_isnt_checked_out_anywhere_it_works() {
+    let fixture = Fixture::new();
+    // A bot's thread: its folder isn't the repository, and the branch isn't a ticket's.
+    let bot = ThreadRef { repo: fixture.main.parent().unwrap().join("home"), id: "genie".into() };
+    git(&fixture.main, &["branch", "polish", "work"]);
+    let id = fixture.ask_branch(&Role::Agent { thread: bot.clone() }, None, "polish").unwrap();
+    let review = fixture.review(id);
+    assert_eq!(review.on, ReviewOn::Thread { thread: bot });
+    assert_eq!(review.repo.as_deref(), Some(fixture.main.as_path()));
+    assert_eq!(review.request.pin.as_ref().and_then(|pin| pin.branch.as_deref()), Some("polish"));
+    fixture.connector_pins();
+    let snapshot = fixture.review(id).request.snapshot.unwrap();
+    assert_eq!(snapshot.branch.as_deref(), Some("polish"));
+    assert_eq!(snapshot.head, git(&fixture.main, &["rev-parse", "polish"]));
+    assert_eq!(snapshot.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["a.txt"]);
+    // What git reads of it follows the branch in that repository, not a folder.
+    let read = fixture.git_of(id);
+    assert_eq!(read.head.map(|tip| tip.branch), Some("polish".into()));
+    assert_eq!(read.commits.iter().map(|commit| commit.subject.as_str()).collect::<Vec<_>>(), ["Change line 3"]);
+    // Asked again, it keeps both.
+    let again = fixture.ask_branch(&Role::Agent { thread: fixture.review(id).requester.unwrap() }, None, "polish");
+    assert_eq!(again.unwrap(), id);
+    let pin = fixture.review(id).request.pin.unwrap();
+    assert_eq!((pin.ask, pin.branch.as_deref()), (2, Some("polish")));
+    assert_eq!(fixture.review(id).repo.as_deref(), Some(fixture.main.as_path()));
+}
+
+#[test]
+fn a_ticket_review_can_name_its_branch_instead_of_the_agents_worktree() {
+    let fixture = Fixture::new();
+    git(&fixture.main, &["branch", "other", "work"]);
+    let id = fixture.ask_branch(&Role::Operator, Some(fixture.ticket), "other").unwrap();
+    assert_eq!(fixture.review(id).on, ReviewOn::Ticket { ticket: fixture.ticket });
+    fixture.connector_pins();
+    let snapshot = fixture.review(id).request.snapshot.unwrap();
+    assert_eq!(snapshot.branch.as_deref(), Some("other"));
+    assert_eq!(snapshot.head, git(&fixture.worktree, &["rev-parse", "HEAD"]));
+}
+
+#[test]
+fn a_branch_that_isnt_there_fails_its_pin_in_plain_words() {
+    let fixture = Fixture::new();
+    let id = fixture.ask_branch(&Role::Operator, Some(fixture.ticket), "nope").unwrap();
+    fixture.connector_pins();
+    let review = fixture.review(id);
+    assert!(review.request.unpinned());
+    let error = review.request.pin_error().unwrap();
+    assert!(error.contains("There's no branch nope"), "{error}");
 }

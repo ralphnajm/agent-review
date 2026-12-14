@@ -15,6 +15,7 @@
 //! it hears ([`Effect::Stalled`]).
 
 use std::fmt::Write as _;
+use std::path::Path;
 
 use crate::files::FileStore;
 use crate::history::{Cause, Change, Entry, PlanEvent};
@@ -418,7 +419,11 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
         match news {
             ReviewNews::Answered { .. } => {
                 if let Some(thread) = to_requester {
-                    effects.push(Effect::ReviewRound { review: *id, thread, text: answer_message(*id, request) });
+                    effects.push(Effect::ReviewRound {
+                        review: *id,
+                        thread,
+                        text: answer_message(*id, request, review.repo.as_deref()),
+                    });
                 }
             }
             ReviewNews::Said { thread: number, new } => {
@@ -756,7 +761,7 @@ const COMMENTS_BUDGET: usize = 4_000;
 /// and dates, under "## Comments": the newest that fit [`COMMENTS_BUDGET`],
 /// saying how many older ones were left out. Their files link by their paths
 /// from `dir`, the task's folder.
-fn comments_brief(id: TaskId, history: &[Entry], dir: &std::path::Path) -> Option<String> {
+fn comments_brief(id: TaskId, history: &[Entry], dir: &Path) -> Option<String> {
     let comments: Vec<String> = history
         .iter()
         .filter_map(|entry| match &entry.change {
@@ -815,7 +820,7 @@ fn comment_date(at: i64) -> String {
 /// The reviewer's last answer to review `id`, as its requester reads it:
 /// the verdict, what was said on the whole, then each thread it started with
 /// its number, file and line, and what to do next.
-pub fn answer_message(id: ReviewId, request: &ReviewRequest) -> String {
+pub fn answer_message(id: ReviewId, request: &ReviewRequest, repo: Option<&Path>) -> String {
     let answer = request.timeline.iter().rev().find_map(|event| match &event.what {
         ReviewChange::Submitted { verdict, comment, threads, round, .. } => Some((verdict, comment, threads, round)),
         _ => None,
@@ -866,8 +871,10 @@ pub fn answer_message(id: ReviewId, request: &ReviewRequest) -> String {
         && request.merged.is_none()
         && let Some((branch, base)) = request.merges()
     {
+        // A review of a named branch merges in its repo, not wherever the agent is.
+        let merge_repo = repo.filter(|_| request.pin.as_ref().is_some_and(|pin| pin.branch.is_some()));
         let hand_over = if by_bot { "Have your agent do this (thread_send):\n" } else { "" };
-        let _ = write!(text, "\n\n{hand_over}{}", merge_instructions(id, branch, base));
+        let _ = write!(text, "\n\n{hand_over}{}", merge_instructions(id, branch, base, merge_repo));
     } else if !verdict.ends() && by_bot {
         let _ = write!(
             text,
@@ -890,9 +897,10 @@ const BOT_LEARNS: &str = "Note in your memory anything this shows about how they
                           needs doing to your worker.";
 
 /// How the agent merges the approved work of review `id`: `branch` into `base`, as one commit.
-pub fn merge_instructions(id: ReviewId, branch: &str, base: &str) -> String {
+pub fn merge_instructions(id: ReviewId, branch: &str, base: &str, repo: Option<&Path>) -> String {
+    let in_repo = repo.map_or_else(String::new, |repo| format!("In {}: ", repo.display()));
     format!(
-        "Squash-merge {branch} into {base} as one commit. Before running `git merge --squash {branch}` and `git commit`, \
+        "{in_repo}Squash-merge {branch} into {base} as one commit. Before running `git merge --squash {branch}` and `git commit`, \
          fast-forward {base} from its upstream if it has one. Stop if {base} \
          has diverged or its checkout is dirty. If the branch needs a rebase or the squash doesn't apply cleanly, \
          rebase onto {base} and call request_review again. Once merged, call review_answer with \
@@ -1909,6 +1917,15 @@ mod tests {
         new.thread = Some(thread("b"));
         tasks.apply(&Role::Bot { id: "hubie".into() }, again, 4).unwrap();
         assert_eq!(tasks.requester(id), Some(thread("b")));
+    }
+
+    #[test]
+    fn merge_instructions_name_the_repo_of_a_review_of_a_named_branch() {
+        let id = ReviewId(1);
+        let plain = merge_instructions(id, "polish", "main", None);
+        assert!(plain.starts_with("Squash-merge polish into main as one commit"), "{plain}");
+        let named = merge_instructions(id, "polish", "main", Some(Path::new("/work/wg")));
+        assert!(named.starts_with("In /work/wg: Squash-merge polish into main as one commit"), "{named}");
     }
 
     #[test]

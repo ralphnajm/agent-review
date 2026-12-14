@@ -423,7 +423,9 @@ review, as it does every ticket.
   also compares its branches' tips every 2 seconds, for moves no watcher sees (a repository
   not open, or no inotify instances left); that writes nothing unless one moved. The first such pass fills the data of reviews from before. While a
   request waits, the screen shows "Updating…" over what it read last, never an empty screen.
-  `request_review` records the request (with the folder and target to pin, `PinAsk`) and
+  `request_review` records the request (with the folder and target to pin, `PinAsk`; with `repo` and
+  `branch` the folder is the repo and the head is that branch's ref, whatever is checked out, kept in
+  `PinState::branch` so updates keep it) and
   answers at once with the review's id, saying the diff is being pinned; the connector pins
   it (`ReviewGitAction::Pinned`, which applies `Op::ReviewPinned`: the snapshot, the request's
   version, the threads started before the request followed to it, the files the update

@@ -214,6 +214,8 @@ pub enum Call {
     Review {
         new: Box<NewReview>,
         target: Option<String>,
+        /// The head branch to review in `new.repo`, whatever is checked out there.
+        branch: Option<String>,
     },
     /// Keep a copy of the file at `path` (from the caller's folder, when
     /// relative) with a task, in a comment that embeds it when there's one.
@@ -670,9 +672,9 @@ fn answer(
         Call::ReviewAnswer { review, answer } => {
             let id = review_named(base.tasks(), review)?.id;
             base.apply(role, Op::Answer { id, answer })?;
-            let request = &base.tasks().review(id).ok_or("The review is gone")?.request;
+            let review = base.tasks().review(id).ok_or("The review is gone")?;
             // What its requester is told, which is what to do next when that's the caller.
-            Ok(ar_tasks::sync::answer_message(id, request))
+            Ok(ar_tasks::sync::answer_message(id, &review.request, review.repo.as_deref()))
         }
     }
 }
@@ -1104,14 +1106,27 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                      not on whom you pick: leave out reviewer. They can add reviewers with review_add_reviewer."
                 );
             }
+            let branch = arguments
+                .get("branch")
+                .map(|branch| {
+                    branch
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|branch| !branch.is_empty())
+                        .context("branch must name a branch")
+                })
+                .transpose()?
+                .map(str::to_owned);
             Call::Review {
                 new: Box::new(NewReview {
                     title: args.text("title").context("title is missing")?.to_owned(),
                     ticket: args.task("ticket")?,
+                    repo: args.repo().map(PathBuf::from),
                     request,
                     ..NewReview::default()
                 }),
                 target,
+                branch,
             }
         }
         "review_list" => Call::ReviewList(ReviewFilter {
@@ -2051,13 +2066,15 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     if role != ToolRole::Worker {
         tools.push(json!({
         "name": "request_review",
-        "description": "Use it to open or update the code review of your ticket's work (or of this thread's, when you have no ticket), like a pull request. Commit your work on its branch, fetch the target branch if needed, and rebase onto the latest target before requesting review. On the first request, set target to the branch to merge into, such as main. Updates keep the stored target and can omit it; after a failed pin, give the target again. Each request records the target tip, merge base, head and time. The review compares the committed head branch to the target from their shared ancestor and shows new commits as the head moves. It answers at once with the review's id while Agent Hub pins the diff at the head's last commit; if that fails, you hear why in a message. Call again to ask the reviewers to look again. Give one update of a few lines summarizing the round without repeating each thread. It waits on whom your work is for: your ticket's assignee, or, without a ticket, whoever started this thread; a bot asking about its own ticket's work goes to the operator. You don't pick the reviewer and can't add reviewers to your own review. If you work for a bot you don't call this: finish with task_complete and the bot opens the review. As a bot, give ticket to open or update the review of the work of a ticket an agent worked on for you (its branch is the one that agent's folder has checked out); whoever asks again becomes the one who hears the answers. End your turn after calling. The answer comes as your next message, with comments or instructions for squash-merging approved work.",
+        "description": "Use it to open or update the code review of your ticket's work (or of this thread's, when you have no ticket), like a pull request. Commit your work on its branch, fetch the target branch if needed, and rebase onto the latest target before requesting review. On the first request, set target to the branch to merge into, such as main. Updates keep the stored target and can omit it; after a failed pin, give the target again. Each request records the target tip, merge base, head and time. The review compares the committed head branch to the target from their shared ancestor and shows new commits as the head moves. It answers at once with the review's id while Agent Hub pins the diff at the head's last commit; if that fails, you hear why in a message. To review a branch of any repo Agent Hub knows, with or without a ticket (a bot from a folder that isn't a repo, say), give repo and branch: the review is of that branch against target, and it's on the ticket when you give one, else on this thread. Call again to ask the reviewers to look again. Give one update of a few lines summarizing the round without repeating each thread. It waits on whom your work is for: your ticket's assignee, or, without a ticket, whoever started this thread; a bot asking about its own ticket's work goes to the operator. You don't pick the reviewer and can't add reviewers to your own review. If you work for a bot you don't call this: finish with task_complete and the bot opens the review. As a bot, give ticket to open or update the review of the work of a ticket an agent worked on for you (its branch is the one that agent's folder has checked out); whoever asks again becomes the one who hears the answers. End your turn after calling. The answer comes as your next message, with comments or instructions for squash-merging approved work.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "title": id("What to review, in a few words."),
                 "summary": id("What you did and why, what to look at first, and anything you're unsure of (markdown). For an update, summarize the round in a few lines without repeating each thread."),
                 "target": id("The branch to merge into, such as main. Required for a new review. Updates keep the original target."),
+                "repo": id("The folder of a repo Agent Hub knows, to review a branch of it: give it with branch. No ticket, worktree or checkout is needed, and your own folder doesn't matter. Updates keep it."),
+                "branch": id("The head branch to review, compared with target in repo. The review reads this branch, never what a folder has checked out. Updates keep it."),
                 "ticket": id("The ticket whose work to review, such as AH-42, when it isn't the one you work on: a bot names the ticket its agent finished. The review shows the branch that ticket's agent works on."),
                 "items": {
                     "type": "array",
@@ -2732,7 +2749,7 @@ mod tests {
             }),
         )
         .unwrap();
-        let Call::Review { new, target } = call else { panic!("a review") };
+        let Call::Review { new, target, .. } = call else { panic!("a review") };
         assert_eq!((target, new.ticket, new.thread), (None, None, None));
         assert_eq!(
             new.request.items,
@@ -2742,6 +2759,16 @@ mod tests {
             ]
         );
         assert!(parse("request_review", &json!({"title": "x"})).is_err());
+        let Call::Review { new, branch, .. } = parse(
+            "request_review",
+            &json!({"title": "x", "summary": "y", "target": "main", "repo": "/work/wg", "branch": "polish"}),
+        )
+        .unwrap() else {
+            panic!("a review")
+        };
+        assert_eq!((new.repo, branch), (Some("/work/wg".into()), Some("polish".to_owned())));
+        let empty = parse("request_review", &json!({"title": "x", "summary": "y", "branch": " "}));
+        assert!(empty.unwrap_err().to_string().contains("branch must name a branch"));
         assert!(parse("request_review", &json!({"title": "x", "summary": "y", "items": [{"type": "pdf"}]})).is_err());
     }
 

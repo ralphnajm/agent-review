@@ -70,6 +70,17 @@ pub fn pin(info: &WorkspaceInfo, target: &str) -> Result<Pinned, PinError> {
     Ok(compare(&repo, info.branch.as_deref().ok_or(PinError::NoCommits)?, Some(target))?)
 }
 
+/// Pins the committed comparison of local branch `branch` of the repository at
+/// `root` with `target`, whatever is checked out there.
+pub fn pin_branch(root: &Path, branch: &str, target: &str) -> Result<Pinned, PinError> {
+    let repo = Repo::discover(root)?;
+    repo.head().ok_or(PinError::NoCommits)?;
+    if !repo.has_ref(&format!("refs/heads/{branch}")) {
+        return Err(PinError::Git(anyhow::anyhow!("There's no branch {branch} in {}.", repo.root.display())));
+    }
+    Ok(compare(&repo, branch, Some(target))?)
+}
+
 /// A legacy review starts following the thread's current branch. Only commits enter the comparison.
 pub fn legacy(info: &WorkspaceInfo) -> Result<Option<Pinned>> {
     let (Some(root), Some(branch)) = (&info.root, &info.branch) else { return Ok(None) };
@@ -416,6 +427,18 @@ mod tests {
         git(root, &["checkout", "-q", "-b", "work"]);
         let head = commit(root, "a.txt", "one\ntwo\nthree\n", "Add three");
         (dir, start, head)
+    }
+
+    #[test]
+    fn a_branch_is_pinned_whatever_is_checked_out() {
+        let (dir, start, head) = repo();
+        let root = dir.path();
+        git(root, &["checkout", "-q", "main"]);
+        let pinned = pin_branch(root, "work", "main").unwrap();
+        assert_eq!((pinned.head, pinned.base, pinned.branch.as_deref()), (head, start, Some("work")));
+        assert_eq!(pinned.files.len(), 1);
+        let missing = pin_branch(root, "nope", "main").unwrap_err().to_string();
+        assert!(missing.contains("There's no branch nope"), "{missing}");
     }
 
     #[test]
