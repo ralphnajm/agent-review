@@ -132,6 +132,7 @@ same on Linux, macOS and Windows.
 - What you type in a document is saved when you quit the app or close its window, even when the typing hadn't paused yet.
 - A resolved review thread whose lines aren't in the diff anymore no longer shows under its file; it stays in the Overview.
 - In a bot's chat, your message shows just what you typed; the updates sent along with it show apart, after it.
+- Settings → MCP servers shows how each server is doing now: it asks the agents again when you open it, after a sign-in and after you change or switch a server, no longer shows "Needs sign-in" from an older answer once you have signed in, and says why a server failed (hover its status).
 
 ### Removed
 - Removed **Any agent**, the usage-based agent choice at ticket startup and its wait comments and cooldown. Tickets saved with **Any agent** use the default assignment.

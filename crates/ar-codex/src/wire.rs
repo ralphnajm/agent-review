@@ -414,15 +414,26 @@ pub struct McpServerStatus {
     pub auth_status: String,
     #[serde(default)]
     pub tools: serde_json::Map<String, Value>,
+    /// Why it failed to start, from its startup status.
+    #[serde(default, skip)]
+    pub error: Option<String>,
+    /// The sign-in has run out: from its startup status.
+    #[serde(default, skip)]
+    pub reauthenticate: bool,
 }
 
 /// `mcpServer/startupStatus/updated`.
 #[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct McpStartup {
     #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub status: String,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub failure_reason: Option<String>,
 }
 
 /// `thread/compacted`.

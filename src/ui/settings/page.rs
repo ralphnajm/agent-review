@@ -398,6 +398,8 @@ impl SettingsPage {
 
     pub fn open_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
+        // The MCP servers screen opens anew, and asks the agents how they're doing.
+        self.servers_view = None;
         crate::ui::places::store().update(|state| state.settings_tab = tab);
         self.highlight = None;
         self.recording = None;

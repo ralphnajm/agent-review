@@ -518,6 +518,9 @@ pub struct McpServer {
     pub source: Source,
     /// The server's tools, by the names it gives them.
     pub tools: Vec<String>,
+    /// Why it failed, as the agent says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Where a command, skill, subagent or MCP server comes from.

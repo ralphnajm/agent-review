@@ -6,7 +6,7 @@
 //! resume. Settings also imports servers from the agents' own files
 //! ([`crate::ui::mcp_import`]), as the user chooses.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use gpui::{
@@ -28,7 +28,7 @@ use ar_agents::mcp::RemoteKind;
 use ar_agents::{AgentKind, McpStatus};
 use ar_data::Actor;
 use ar_data::Entity as _;
-use ar_data::catalog::{AgentOffer, Asked, CatalogAction, RepoOffer};
+use ar_data::catalog::{AgentOffer, Asked, CatalogAction, CatalogRequest, RepoOffer};
 use ar_store::mcp::{self as store, McpAction, McpServer, McpSignIn, Own, SignInStatus, Transport};
 
 pub struct McpServersView {
@@ -36,14 +36,19 @@ pub struct McpServersView {
     sign_ins: Entity<Live<Vec<McpSignIn>>>,
     /// What the agents' sessions last said they offer, by repo.
     offers: Entity<Live<Vec<RepoOffer>>>,
+    /// What's asked of the agents and not answered yet.
+    requests: Entity<Live<Vec<CatalogRequest>>>,
     /// The server being added or changed.
     form: Option<Form>,
     /// What's wrong with the form.
     error: Option<String>,
     /// The import from the agents' own files, while it's open.
     import: Option<Import>,
-    /// When the view opened (Unix seconds): older failed sign-ins aren't shown.
+    /// When the view opened (Unix seconds): older failed sign-ins aren't shown,
+    /// and no answer from before it counts for how a server is doing.
     opened: i64,
+    /// When each server (by id) was last changed or switched here: no older answer counts for it.
+    changed: HashMap<String, i64>,
     /// The sign-ins that went through, and when: a new one has the agents asked again.
     signed_in: Vec<(String, i64)>,
     _subscriptions: Vec<Subscription>,
@@ -79,6 +84,10 @@ struct ValueRow {
 /// How a server is doing in the sessions that said.
 struct Doing {
     status: Option<McpStatus>,
+    /// What each agent said, and why when it failed.
+    said: Vec<(AgentKind, McpStatus, Option<String>)>,
+    /// No agent has said since the server last changed, and one is being asked.
+    checking: bool,
     tools: usize,
     /// An agent that says the user has to sign in first.
     sign_in: Option<AgentKind>,
@@ -89,6 +98,7 @@ impl McpServersView {
         let servers = Live::new(store::KINDS, store::all, cx);
         let sign_ins = Live::new(store::KINDS, store::sign_ins, cx);
         let offers = Live::new(&[RepoOffer::KIND], data::all::<RepoOffer>, cx);
+        let requests = Live::new(&[CatalogRequest::KIND], data::all::<CatalogRequest>, cx);
         let found = crate::mcp::changes(cx);
         let subscriptions = vec![
             cx.observe(&servers, |_, _, cx| cx.notify()),
@@ -102,6 +112,7 @@ impl McpServersView {
                 cx.notify();
             }),
             cx.observe(&offers, |_, _, cx| cx.notify()),
+            cx.observe(&requests, |_, _, cx| cx.notify()),
             cx.observe(&found, |_, _, cx| cx.notify()),
         ];
         let signed_in = Self::signed_in(sign_ins.read(cx).get());
@@ -110,6 +121,8 @@ impl McpServersView {
             servers,
             sign_ins,
             offers,
+            requests,
+            changed: HashMap::new(),
             form: None,
             error: None,
             import: None,
@@ -118,6 +131,8 @@ impl McpServersView {
         };
         // New servers in the agents' own files show up as rows to import.
         crate::mcp::scan(Self::repos(), cx);
+        // How the servers are doing now: what the agents said before doesn't count.
+        Self::ask(cx);
         view
     }
 
@@ -153,27 +168,53 @@ impl McpServersView {
         }
     }
 
-    /// How `server` is doing, from what the agents' sessions last said.
+    /// How `server` is doing, from what the agents' sessions said since the screen
+    /// opened and the server last changed (a sign-in counts), in the folder they're asked about.
     fn doing(&self, server: &McpServer, agents: &[AgentKind], cx: &App) -> Doing {
-        let said: Vec<(AgentKind, McpStatus, usize)> = self
+        let folder = Self::asked_folder();
+        let since = self.since(server, cx);
+        let said: Vec<(AgentKind, McpStatus, usize, Option<String>)> = self
             .offers
             .read(cx)
             .get()
             .iter()
-            .filter(|offer| agents.contains(&offer.agent))
+            .filter(|offer| agents.contains(&offer.agent) && Some(&offer.repo) == folder.as_ref())
+            .filter(|offer| offer.answered >= since)
             .filter_map(|offer| {
                 let live = offer.capabilities.mcp_servers.iter().find(|live| live.name == server.name)?;
-                Some((offer.agent, live.status, live.tools.len()))
+                Some((offer.agent, live.status, live.tools.len(), live.error.clone()))
             })
             .collect();
-        let has = |status: McpStatus| said.iter().any(|(_, said, _)| *said == status);
+        let has = |status: McpStatus| said.iter().any(|(_, said, _, _)| *said == status);
         // What needs the user first, then what works.
         let order = [McpStatus::NeedsSignIn, McpStatus::Failed, McpStatus::Connected, McpStatus::Pending];
+        let waiting = |agent: &AgentKind| {
+            self.requests.read(cx).get().iter().any(|request| {
+                request.agent == *agent && request.asked == Asked::Offer && Some(&request.repo) == folder.as_ref()
+            })
+        };
         Doing {
             status: order.into_iter().find(|status| has(*status)),
-            tools: said.iter().map(|(_, _, tools)| *tools).max().unwrap_or(0),
-            sign_in: said.iter().find(|(_, status, _)| *status == McpStatus::NeedsSignIn).map(|(agent, _, _)| *agent),
+            checking: said.is_empty() && agents.iter().any(waiting),
+            tools: said.iter().map(|(_, _, tools, _)| *tools).max().unwrap_or(0),
+            sign_in: said
+                .iter()
+                .find(|(_, status, _, _)| *status == McpStatus::NeedsSignIn)
+                .map(|(agent, _, _, _)| *agent),
+            said: said.into_iter().map(|(agent, status, _, error)| (agent, status, error)).collect(),
         }
+    }
+
+    /// The time before which no answer counts for `server`.
+    fn since(&self, server: &McpServer, cx: &App) -> i64 {
+        let signed_in = self
+            .sign_ins
+            .read(cx)
+            .get()
+            .iter()
+            .filter(|sign_in| sign_in.server == server.id && sign_in.status == SignInStatus::Done)
+            .map(|sign_in| sign_in.at);
+        signed_in.chain(self.changed.get(&server.id).copied()).fold(self.opened, i64::max)
     }
 
     fn open_form(&mut self, original: Option<McpServer>, window: &mut Window, cx: &mut Context<Self>) {
@@ -266,6 +307,7 @@ impl McpServersView {
             cx.notify();
             return;
         }
+        self.changed.insert(server.id.clone(), crate::clock::now());
         crate::mcp::save(server, values, cx);
         self.form = None;
         self.error = None;
@@ -281,7 +323,8 @@ impl McpServersView {
         cx.notify();
     }
 
-    fn set_enabled(id: String, enabled: bool, cx: &mut App) {
+    fn set_enabled(&mut self, id: String, enabled: bool, cx: &mut App) {
+        self.changed.insert(id.clone(), crate::clock::now());
         data::apply(Actor::Operator, McpAction::SetEnabled { id, enabled }, cx);
         Self::ask(cx);
     }
@@ -533,6 +576,7 @@ impl McpServersView {
         let theme = cx.theme().clone();
         let doing = self.doing(server, agents, cx);
         let (status, color) = match (server.enabled, doing.status) {
+            (true, None) if doing.checking => ("Checking", theme.muted_foreground),
             (false, _) | (true, Some(McpStatus::Disabled)) => ("Off", theme.muted_foreground),
             (true, Some(McpStatus::Connected)) => ("Connected", theme.success),
             (true, Some(McpStatus::NeedsSignIn)) => ("Needs sign-in", theme.warning),
@@ -548,11 +592,34 @@ impl McpServersView {
         let sign_in = doing.sign_in.filter(|_| server.enabled).map(|agent| (agent, signing_in(agent)));
         let tools = Some(doing.tools).filter(|count| *count > 0 && server.enabled);
         let edited = server.clone();
+        // What each agent said, and why one failed: a tooltip, and in the row's name.
+        let said: Vec<String> = doing
+            .said
+            .iter()
+            .filter(|_| server.enabled)
+            .map(|(agent, status, error)| match error {
+                Some(error) => format!("{}: {}: {error}", agent.name(), status_name(*status)),
+                None => format!("{}: {}", agent.name(), status_name(*status)),
+            })
+            .collect();
+        let reasons = doing
+            .said
+            .iter()
+            .filter(|_| server.enabled)
+            .filter_map(|(agent, _, error)| Some(format!("{}: {}", agent.name(), error.as_ref()?)))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let named = if reasons.is_empty() {
+            format!("{} · {status}", server.name)
+        } else {
+            format!("{} · {status} · {reasons}", server.name)
+        };
+        let tip = SharedString::from(said.join("\n"));
         row(cx)
             .id(("server", index))
             .role(gpui::Role::ListItem)
             // Its name and how it's doing, to find it by.
-            .aria_label(SharedString::from(format!("{} · {status}", server.name)))
+            .aria_label(SharedString::from(named))
             .cursor_pointer()
             .hover(|this| this.bg(theme.secondary.opacity(0.5)))
             .on_click(cx.listener(move |this, _, window, cx| this.open_form(Some(edited.clone()), window, cx)))
@@ -562,7 +629,12 @@ impl McpServersView {
             .when_some(tools, |this, tools| {
                 this.child(muted(if tools == 1 { "1 tool".into() } else { format!("{tools} tools") }, cx))
             })
-            .child(div().flex_none().text_color(color).child(status))
+            .child(div().id(("server-status", index)).flex_none().text_color(color).child(status).when(
+                !tip.is_empty(),
+                |this| {
+                    this.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                },
+            ))
             .when_some(sign_in, |this, (agent, busy)| {
                 let id = server.id.clone();
                 this.child(
@@ -584,10 +656,11 @@ impl McpServersView {
                     .checked(server.enabled)
                     .tooltip("For new sessions")
                     .accessibility_label(SharedString::from(format!("Use {}", server.name)))
-                    .on_click(cx.listener(move |_, on: &bool, _, cx| {
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
                         // Otherwise the row opens its form too.
                         cx.stop_propagation();
-                        Self::set_enabled(id.clone(), *on, cx);
+                        this.set_enabled(id.clone(), *on, cx);
+                        cx.notify();
                     }))
             })
             .into_any_element()
@@ -668,6 +741,17 @@ impl Render for McpServersView {
             } else {
                 "Changes apply to new sessions and a thread's next resume."
             }))
+    }
+}
+
+/// How an agent's word for a server reads.
+fn status_name(status: McpStatus) -> &'static str {
+    match status {
+        McpStatus::Connected => "Connected",
+        McpStatus::Pending => "Starting",
+        McpStatus::NeedsSignIn => "Needs sign-in",
+        McpStatus::Failed => "Failed",
+        McpStatus::Disabled => "Off",
     }
 }
 

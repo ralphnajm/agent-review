@@ -452,7 +452,15 @@ impl Codex {
             }
             Asked::McpStatus => {
                 let list: wire::McpStatusList = serde_json::from_value(result).unwrap_or_default();
+                // The startup statuses said why one failed; the list doesn't.
+                let said = std::mem::take(&mut self.servers);
                 self.servers = list.data;
+                for server in &mut self.servers {
+                    if let Some(before) = said.iter().find(|before| before.name == server.name) {
+                        server.error.clone_from(&before.error);
+                        server.reauthenticate = before.reauthenticate;
+                    }
+                }
                 decoded.events.push(Event::Capabilities(self.capabilities()));
             }
             Asked::Turn => {
@@ -515,6 +523,7 @@ impl Codex {
                 name: server.name.clone(),
                 status: match (server.runtime_status.as_deref(), server.auth_status.as_str()) {
                     (_, "notLoggedIn") | (Some("authenticationRequired"), _) => McpStatus::NeedsSignIn,
+                    (Some("failed"), _) if server.reauthenticate => McpStatus::NeedsSignIn,
                     (Some("connected" | "ready"), _) => McpStatus::Connected,
                     (Some("failed" | "cancelled"), _) => McpStatus::Failed,
                     (Some("disabled"), _) => McpStatus::Disabled,
@@ -522,6 +531,7 @@ impl Codex {
                 },
                 source: Source::Unknown,
                 tools: server.tools.keys().cloned().collect(),
+                error: server.error.clone().filter(|error| !error.is_empty()),
             })
             .collect();
         Capabilities { commands, subagents: Vec::new(), mcp_servers }
@@ -640,11 +650,19 @@ impl Codex {
             "mcpServer/startupStatus/updated" => {
                 let startup: wire::McpStartup = serde_json::from_value(params).unwrap_or_default();
                 let status = Some(startup.status.clone());
+                let reauthenticate = startup.failure_reason.as_deref() == Some("reauthenticationRequired");
+                let error = startup.error.clone();
                 match self.servers.iter_mut().find(|server| server.name == startup.name) {
-                    Some(server) => server.runtime_status = status,
+                    Some(server) => {
+                        server.runtime_status = status;
+                        server.error = error;
+                        server.reauthenticate = reauthenticate;
+                    }
                     None => self.servers.push(wire::McpServerStatus {
                         name: startup.name,
                         runtime_status: status,
+                        error,
+                        reauthenticate,
                         ..wire::McpServerStatus::default()
                     }),
                 }

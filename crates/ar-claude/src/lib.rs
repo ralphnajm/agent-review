@@ -819,6 +819,7 @@ impl Offers {
                 name: server.name.clone(),
                 status: server.status.clone(),
                 source: server.source.clone(),
+                error: server.error.clone(),
             })
             .collect();
     }
@@ -830,7 +831,12 @@ impl Offers {
         for server in status.mcp_servers {
             let prefix = format!("mcp__{}__", mcp_tool_server(&server.name));
             self.tools.extend(server.tools.iter().map(|tool| format!("{prefix}{}", tool.name)));
-            self.mcp_servers.push(wire::McpServer { name: server.name, status: server.status, source: server.source });
+            self.mcp_servers.push(wire::McpServer {
+                name: server.name,
+                status: server.status,
+                source: server.source,
+                error: server.error,
+            });
         }
     }
 
@@ -913,6 +919,7 @@ impl Offers {
                         _ => Source::Unknown,
                     },
                     tools: self.tools.iter().filter_map(|tool| tool.strip_prefix(&prefix)).map(str::to_owned).collect(),
+                    error: server.error.clone().filter(|error| !error.is_empty()),
                 }
             })
             .collect();
@@ -1444,6 +1451,7 @@ mod tests {
              "source": "dynamic", "tools": [{"name": "search"}, {"name": "read"}]},
             {"name": "issues", "status": "needs-auth", "transport": "http", "source": "dynamic"},
             {"name": "files", "status": "pending", "source": "dynamic"},
+            {"name": "broken", "status": "failed", "source": "dynamic", "error": "Connection refused"},
         ]}}});
         let [Event::Capabilities(offered)] = &claude.decode(&answer.to_string()).events[..] else {
             panic!("expected what it offers")
@@ -1458,9 +1466,13 @@ mod tests {
             [
                 ("docs", McpStatus::Connected, 2),
                 ("issues", McpStatus::NeedsSignIn, 0),
-                ("files", McpStatus::Pending, 0)
+                ("files", McpStatus::Pending, 0),
+                ("broken", McpStatus::Failed, 0)
             ]
         );
+        // Why one failed, as it says.
+        assert_eq!(offered.mcp_servers[3].error.as_deref(), Some("Connection refused"));
+        assert_eq!(offered.mcp_servers[0].error, None);
         // A CLI that doesn't know the request says nothing.
         let unknown = json!({"type": "control_response", "response": {
             "subtype": "error", "request_id": asked["request_id"], "error": "Unsupported control request subtype"}});

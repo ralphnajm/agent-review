@@ -200,6 +200,8 @@ pub struct McpServer {
     pub status: String,
     #[serde(default)]
     pub source: String,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// The answer to `mcp_status`: how each of the session's servers is doing now.
@@ -219,6 +221,9 @@ pub struct McpServerStatus {
     pub source: String,
     #[serde(default)]
     pub tools: Vec<McpTool>,
+    /// Why it failed.
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

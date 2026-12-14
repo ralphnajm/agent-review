@@ -46,6 +46,9 @@ pub struct RepoOffer {
     pub agent: AgentKind,
     pub repo: PathBuf,
     pub capabilities: Capabilities,
+    /// When the session that said it was asked (Unix seconds); 0 if not known.
+    #[serde(default)]
+    pub answered: i64,
 }
 
 impl Entity for RepoOffer {
@@ -168,7 +171,12 @@ impl Action for CatalogAction {
                 }
                 tx.put(&offer);
                 if let Some(capabilities) = capabilities {
-                    tx.put(&RepoOffer { agent: *agent, repo: repo.clone(), capabilities: capabilities.clone() });
+                    tx.put(&RepoOffer {
+                        agent: *agent,
+                        repo: repo.clone(),
+                        capabilities: capabilities.clone(),
+                        answered: *asked_at,
+                    });
                 }
                 answered(tx, *agent, repo, Asked::Offer, *asked_at);
             }
@@ -251,7 +259,9 @@ mod tests {
         let offer = hub.read(|read| read.get::<AgentOffer>("claude")).unwrap().unwrap();
         // What the second answer didn't say stays.
         assert_eq!((offer.models.len(), offer.model.as_deref()), (1, Some("opus")));
-        assert!(hub.read(|read| read.get::<RepoOffer>(&repo_id(AgentKind::Claude, &repo))).unwrap().is_some());
+        let offer = hub.read(|read| read.get::<RepoOffer>(&repo_id(AgentKind::Claude, &repo))).unwrap().unwrap();
+        // It says when it was asked, for a view to tell an old answer from a new one.
+        assert_eq!(offer.answered, asked[0].at);
     }
 
     #[test]

@@ -192,6 +192,28 @@ fn skills_and_mcp_servers_show_in_the_picker_and_the_status() {
     assert_eq!(input[1]["type"].as_str(), Some("text"));
 }
 
+#[test]
+fn a_server_that_failed_to_start_says_why() {
+    let (mut codex, _, _) = decode("capabilities");
+    let failed = |status: &str, error: Value, reason: Value| {
+        serde_json::json!({"jsonrpc": "2.0", "method": "mcpServer/startupStatus/updated",
+            "params": {"name": "linear", "status": status, "error": error, "failureReason": reason}})
+        .to_string()
+    };
+    let offered = |codex: &mut Codex, line: String| {
+        let events = codex.decode(&line).events;
+        let Some(Event::Capabilities(offered)) = events.into_iter().next() else { panic!("expected what it offers") };
+        offered.mcp_servers.into_iter().find(|server| server.name == "linear").expect("the server")
+    };
+    let server = offered(&mut codex, failed("failed", "Connection refused".into(), Value::Null));
+    assert_eq!((server.status, server.error.as_deref()), (McpStatus::Failed, Some("Connection refused")));
+    // A sign-in that has run out is a sign-in to make.
+    let server = offered(&mut codex, failed("failed", Value::Null, "reauthenticationRequired".into()));
+    assert_eq!((server.status, server.error), (McpStatus::NeedsSignIn, None));
+    let server = offered(&mut codex, failed("ready", Value::Null, Value::Null));
+    assert_eq!((server.status, server.error), (McpStatus::Connected, None));
+}
+
 fn usage_updates(events: &[Event]) -> Vec<UsageUpdate> {
     events
         .iter()

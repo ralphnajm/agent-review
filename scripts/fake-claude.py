@@ -282,7 +282,7 @@ class Session:
         servers = []
         for name in self.servers:
             if "broken" in name:
-                servers.append({"name": name, "status": "failed", "source": "dynamic"})
+                servers.append({"name": name, "status": "failed", "source": "dynamic", "error": "Connection refused"})
             elif "oauth" in name and name not in self.signed_in():
                 servers.append({"name": name, "status": "needs-auth", "source": "dynamic"})
             else:
