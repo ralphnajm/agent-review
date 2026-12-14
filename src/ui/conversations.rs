@@ -36,7 +36,7 @@ use ar_repo::worktree::Removal;
 use ar_store::bots::Bot;
 use ar_store::threads::{Participant, Participants, Pause, ThreadMeta, ThreadState, relative_time};
 use ar_store::ui_state::SidebarGroup;
-use ar_tasks::{Task, TaskId, Tasks, ThreadRef};
+use ar_tasks::{Assignee, TaskId, Tasks, ThreadRef};
 
 /// Which threads the list of chats shows: chats the
 /// operator started, not the threads tasks run in (done or trashed ones too)
@@ -442,11 +442,14 @@ impl WorkspaceView {
 
     /// The threads a bot's open tasks run in, once each: a finished task's
     /// thread leaves the list, which is for following work still going on.
+    /// Only the tasks assigned to the bot: a task it made for another bot runs
+    /// under that bot, and shows there alone.
     fn bot_workers(&self, bot: &Bot) -> Vec<(ThreadRef, TaskId, String)> {
         let mut seen = HashSet::new();
+        let assignee = Assignee::Bot { id: bot.id.clone() };
         self.bot_tasks(bot)
             .into_iter()
-            .filter(Task::is_open)
+            .filter(|task| task.is_open() && task.assignee == assignee)
             .filter_map(|task| {
                 let thread = task.threads.executing.clone()?;
                 if !seen.insert((thread.repo.clone(), thread.id.clone())) {

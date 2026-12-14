@@ -145,6 +145,7 @@ same on Linux, macOS and Windows.
 - Ticket and review links in a conversation, such as AH-12 or Review CR-3, are links a screen reader can find and follow by their name.
 
 ### Fixed
+- A ticket a bot made for another bot now shows its thread only under the bot it's assigned to in the sidebar, not under both.
 - A ticket a bot made for itself by its name (`bot:Genie`) is now the bot's: its worker's plan, questions and permission requests go to the bot, not to you, and the bot's own plan on it is approved as written. Agents may name a bot by its id or its name (a name two bots share is refused, with their ids); a name no bot has is refused. Tickets already assigned by name are fixed when the app starts.
 - Restoring a done ticket's plan keeps it active when Agent Hub restarts.
 - Upcoming lists the actual run times for cron steps with uneven gaps, such as **At :00 and :35 every hour**.
