@@ -5,12 +5,16 @@
 //! a ticket to Blocked opens the comment box with `@` ready: sending it
 //! blocks the ticket on whoever it mentions, and the ticket shows whom it
 //! waits on.
+//!
+//! Typing `#` in the comment box or the description offers the tickets and
+//! reviews instead, and what is picked is written as its id (`AH-12`,
+//! `CR-3`), plain text that shows as a link.
 
 use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    AnyElement, App, Context, ElementId, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{
@@ -26,18 +30,59 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_repo::fuzzy;
 use ar_tasks::mentions::{self, Mentionable};
-use ar_tasks::{Party, Status, Task, TaskId};
+use ar_tasks::{Party, Status, Task, TaskId, Tasks};
 
 /// How a mention's chip id starts in a text being written: `mention:bot/hubie`.
 const TOKEN: &str = "mention:";
 
-/// The `@` picker of a ticket's comment box, while a name is being typed.
-pub struct PartyPicker {
-    /// Where the `@` is in the comment, in bytes.
+/// The most tickets and reviews the `#` picker offers at once.
+const REFERENCES_SHOWN: usize = 8;
+
+/// The picker of a ticket's comment box or description, while a name (`@`)
+/// or a ticket or review (`#`) is being typed.
+pub struct MentionPicker {
+    /// The box it's in.
+    input: PickerBox,
+    trigger: Trigger,
+    /// Where the `@` or `#` is in the text, in bytes.
     start: usize,
     query: String,
-    found: Vec<Mentionable>,
+    found: Vec<Pick>,
     selected: usize,
+}
+
+/// The box of a ticket's page a picker is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickerBox {
+    Comment,
+    Purpose,
+}
+
+/// What a picker offers: `@` the parties to mention, `#` the tickets and
+/// reviews to reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Trigger {
+    Party,
+    Reference,
+}
+
+/// One of a picker's rows.
+#[derive(Clone, Debug)]
+enum Pick {
+    Party(Mentionable),
+    Reference(Reference),
+}
+
+/// A ticket or review the `#` picker offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Reference {
+    /// What is written for it: `AH-12`, `CR-3`.
+    key: String,
+    title: String,
+    /// A ticket's status; none for a review.
+    status: Option<Status>,
+    open: bool,
+    updated: i64,
 }
 
 /// The chip of `party`, called `name`, in a text being written: the comment
@@ -143,20 +188,26 @@ impl MarkdownPlugin for MentionPlugin {
     }
 }
 
-/// What is being typed after an `@` before `cursor` in `text`, outside the
-/// chips at `tokens`: where the `@` is, and the name so far.
-fn query_at<'a>(text: &'a str, cursor: usize, tokens: &[Range<usize>]) -> Option<(usize, &'a str)> {
+/// What is being typed after an `@` or a `#` before `cursor` in `text`,
+/// outside the chips at `tokens`: which picker it opens, where the `@` or
+/// `#` is, and the query so far. Either starts a word; a `#` followed by a
+/// space is a heading, not a reference.
+fn query_at<'a>(text: &'a str, cursor: usize, tokens: &[Range<usize>]) -> Option<(Trigger, usize, &'a str)> {
     let before = text.get(..cursor)?;
-    let at = before.rfind('@')?;
+    let at = before.rfind(['@', '#'])?;
+    let trigger = if before[at..].starts_with('#') { Trigger::Reference } else { Trigger::Party };
     let query = &before[at + 1..];
-    // Names can have a space; a line can't.
+    // Names and titles can have a space; a line can't.
     if query.contains('\n') || query.len() > 40 || tokens.iter().any(|token| token.contains(&at)) {
+        return None;
+    }
+    if trigger == Trigger::Reference && query.starts_with(char::is_whitespace) {
         return None;
     }
     if before[..at].chars().next_back().is_some_and(|c| !c.is_whitespace() && c != '(') {
         return None;
     }
-    Some((at, query))
+    Some((trigger, at, query))
 }
 
 /// The parties whose names match `query`, best first; all of them for none.
@@ -167,6 +218,41 @@ fn matching(query: &str, parties: &[Mentionable]) -> Vec<Mentionable> {
     let names: Vec<String> = parties.iter().map(|party| party.names.join(" ")).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     fuzzy::rank(query, &names, parties.len()).into_iter().map(|found| parties[found.index].clone()).collect()
+}
+
+/// The tickets and reviews in `tasks` to reference, open ones first, then
+/// the most recently updated.
+fn references(tasks: &Tasks) -> Vec<Reference> {
+    let tickets = tasks.all().map(|task| Reference {
+        key: task.key(),
+        title: task.title.clone(),
+        status: Some(task.status),
+        open: task.is_open(),
+        updated: task.updated,
+    });
+    let reviews = tasks.reviews().map(|review| Reference {
+        key: review.key(),
+        title: review.title.clone(),
+        status: None,
+        open: review.is_open(),
+        updated: review.updated,
+    });
+    let mut references: Vec<Reference> = tickets.chain(reviews).collect();
+    references.sort_by_key(|reference| (!reference.open, std::cmp::Reverse(reference.updated)));
+    references
+}
+
+/// The `references` whose id and title match `query`, at most
+/// [`REFERENCES_SHOWN`]: the one it names exactly first, then open ones,
+/// each best match first, then in their order.
+fn matching_references(query: &str, references: &[Reference]) -> Vec<Reference> {
+    let texts: Vec<String> =
+        references.iter().map(|reference| format!("{} {}", reference.key, reference.title)).collect();
+    let mut found = fuzzy::rank(query, &texts, references.len());
+    let exact = |index: usize| references[index].key.eq_ignore_ascii_case(query.trim());
+    // Stable, so equal ones keep their order: the most recently updated first.
+    found.sort_by_key(|found| (!exact(found.index), !references[found.index].open, std::cmp::Reverse(found.score)));
+    found.into_iter().take(REFERENCES_SHOWN).map(|found| references[found.index].clone()).collect()
 }
 
 impl WorkspaceView {
@@ -180,52 +266,86 @@ impl WorkspaceView {
         parties
     }
 
-    /// Opens, follows or closes the `@` picker as the comment box changes.
-    pub(super) fn update_party_picker(
+    /// Opens, follows or closes the picker as the box `which` changes.
+    pub(super) fn update_mention_picker(
         &mut self,
         host: PageHost,
+        which: PickerBox,
         input: &Entity<TextareaState>,
         cx: &mut Context<Self>,
     ) {
         let input = input.read(cx);
         let text = input.value();
         let tokens: Vec<Range<usize>> = input.tokens().iter().map(InlineTokenSpan::range).collect();
-        let Some((start, query)) = query_at(&text, input.cursor(), &tokens) else {
-            if self.page_mut(host).party_picker.take().is_some() {
-                cx.notify();
-            }
+        let Some((trigger, start, query)) = query_at(&text, input.cursor(), &tokens) else {
+            self.close_mention_picker(host, which, cx);
             return;
         };
-        let found = matching(query, &self.mentionable());
-        // A space after a name that matches nothing closes it.
+        let found: Vec<Pick> = match trigger {
+            Trigger::Party => matching(query, &self.mentionable()).into_iter().map(Pick::Party).collect(),
+            Trigger::Reference => {
+                matching_references(query, &references(self.tasks.tasks())).into_iter().map(Pick::Reference).collect()
+            }
+        };
+        // A space after a query that matches nothing closes it.
         if found.is_empty() && query.ends_with(' ') {
-            self.page_mut(host).party_picker = None;
+            self.page_mut(host).mention_picker = None;
         } else {
             let selected =
-                self.page(host).party_picker.as_ref().filter(|picker| picker.start == start).map_or(0, |picker| {
-                    if picker.query == query { picker.selected.min(found.len().saturating_sub(1)) } else { 0 }
-                });
-            self.page_mut(host).party_picker = Some(PartyPicker { start, query: query.to_owned(), found, selected });
+                self.page(host)
+                    .mention_picker
+                    .as_ref()
+                    .filter(|picker| picker.input == which && picker.trigger == trigger && picker.start == start)
+                    .map_or(0, |picker| {
+                        if picker.query == query { picker.selected.min(found.len().saturating_sub(1)) } else { 0 }
+                    });
+            let picker = MentionPicker { input: which, trigger, start, query: query.to_owned(), found, selected };
+            self.page_mut(host).mention_picker = Some(picker);
         }
         cx.notify();
     }
 
-    /// Puts the picked party in place of what was typed, as a chip.
-    fn accept_party(&mut self, host: PageHost, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(picker), Some(input)) = (self.page_mut(host).party_picker.take(), self.page(host).comment.clone())
-        else {
-            return;
+    /// Closes the picker of the box `which`, if it's open.
+    pub(super) fn close_mention_picker(&mut self, host: PageHost, which: PickerBox, cx: &mut Context<Self>) {
+        let page = self.page_mut(host);
+        if page.mention_picker.as_ref().is_some_and(|picker| picker.input == which) {
+            page.mention_picker = None;
+            cx.notify();
+        }
+    }
+
+    /// Puts what was picked in place of what was typed: a party as a chip,
+    /// a ticket or review as its id.
+    fn accept_pick(&mut self, host: PageHost, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.page_mut(host).mention_picker.take() else { return };
+        let input = match picker.input {
+            PickerBox::Comment => self.page(host).comment.clone(),
+            PickerBox::Purpose => self.page(host).editing.as_ref().and_then(|editing| editing.purpose.clone()),
         };
-        let Some(party) = picker.found.get(index) else { return };
-        let name = self.party_name(&party.party);
-        let token = token(&party.party, &name);
-        input.update(cx, |input, cx| {
-            let range = picker.start..input.cursor();
-            match input.replace_range_with_token(range, token, window, cx) {
-                Ok(()) => input.insert(" ", window, cx),
-                Err(err) => tracing::warn!("Couldn't add the mention: {err}"),
+        let (Some(input), Some(pick)) = (input, picker.found.get(index)) else { return };
+        match pick {
+            Pick::Party(party) => {
+                let name = self.party_name(&party.party);
+                let token = token(&party.party, &name);
+                input.update(cx, |input, cx| {
+                    let range = picker.start..input.cursor();
+                    match input.replace_range_with_token(range, token, window, cx) {
+                        Ok(()) => input.insert(" ", window, cx),
+                        Err(err) => tracing::warn!("Couldn't add the mention: {err}"),
+                    }
+                });
             }
-        });
+            Pick::Reference(reference) => {
+                let text = format!("{} ", reference.key);
+                input.update(cx, |input, cx| {
+                    let range = picker.start..input.cursor();
+                    input.set_selected_range(range, cx);
+                    input.replace(text, window, cx);
+                });
+            }
+        }
+        // A click on its row leaves the box to type on.
+        input.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 
@@ -238,7 +358,7 @@ impl WorkspaceView {
     }
 
     fn move_party_selection(&mut self, host: PageHost, by: isize, cx: &mut Context<Self>) {
-        let Some(picker) = &mut self.page_mut(host).party_picker else { return };
+        let Some(picker) = &mut self.page_mut(host).mention_picker else { return };
         if !picker.found.is_empty() {
             picker.selected = picker.selected.saturating_add_signed(by).min(picker.found.len() - 1);
         }
@@ -258,21 +378,22 @@ impl WorkspaceView {
     }
 
     fn accept_selected_party(&mut self, host: PageHost, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(picker) = self.page(host).party_picker.as_ref().filter(|picker| !picker.found.is_empty()) else {
+        let Some(picker) = self.page(host).mention_picker.as_ref().filter(|picker| !picker.found.is_empty()) else {
             return;
         };
         cx.stop_propagation();
-        self.accept_party(host, picker.selected, window, cx);
+        self.accept_pick(host, picker.selected, window, cx);
     }
 
     fn party_escape(&mut self, host: PageHost, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
-        if self.page_mut(host).party_picker.take().is_some() {
+        if self.page_mut(host).mention_picker.take().is_some() {
             cx.stop_propagation();
             cx.notify();
         }
     }
 
-    /// `comment_box` taking the keys that move through the `@` picker while it's open.
+    /// `comment_box` (or the description's editor) taking the keys that move
+    /// through the picker while it's open.
     pub(super) fn takes_picker_keys(
         host: PageHost,
         comment_box: gpui::Stateful<gpui::Div>,
@@ -296,54 +417,88 @@ impl WorkspaceView {
             )
     }
 
-    /// The `@` picker under the comment box, while a name is being typed.
-    pub(super) fn render_party_picker(&self, host: PageHost, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let picker = self.page(host).party_picker.as_ref()?;
+    /// The picker under the box `which`, while a name or a ticket or review is
+    /// being typed in it. A click outside it closes it.
+    pub(super) fn render_mention_picker(
+        &self,
+        host: PageHost,
+        which: PickerBox,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let picker = self.page(host).mention_picker.as_ref().filter(|picker| picker.input == which)?;
         let theme = cx.theme().clone();
         let mut list = v_flex().gap_0p5();
         if picker.found.is_empty() {
-            list = list.child(
-                div().px_2().py_1().text(Text::Sm, cx).text_color(theme.muted_foreground).child("No one by that name"),
-            );
+            let none = match picker.trigger {
+                Trigger::Party => "No one by that name",
+                Trigger::Reference => "No ticket or review by that id or title",
+            };
+            list = list.child(div().px_2().py_1().text(Text::Sm, cx).text_color(theme.muted_foreground).child(none));
         }
-        for (index, party) in picker.found.iter().enumerate() {
-            let selected = index == picker.selected;
-            let name = SharedString::from(self.party_name(&party.party));
-            let detail = match &party.party {
-                Party::Bot { id } if !party.name().eq_ignore_ascii_case(id) => format!("@{id}"),
-                Party::Bot { .. } => "Bot".to_owned(),
-                Party::Person { .. } => "The operator".to_owned(),
+        for (index, pick) in picker.found.iter().enumerate() {
+            let (mark, name, detail): (AnyElement, SharedString, SharedString) = match pick {
+                Pick::Party(party) => {
+                    let detail = match &party.party {
+                        Party::Bot { id } if !party.name().eq_ignore_ascii_case(id) => format!("@{id}"),
+                        Party::Bot { .. } => "Bot".to_owned(),
+                        Party::Person { .. } => "The operator".to_owned(),
+                    };
+                    let mark = self.party_mark(&party.party, IconSize::Md, cx).into_any_element();
+                    (mark, self.party_name(&party.party).into(), detail.into())
+                }
+                Pick::Reference(reference) => {
+                    let (name, color) = match reference.status {
+                        Some(status) => super::board::status_icon(status, cx),
+                        None if reference.open => (IconName::GitPullRequest, theme.primary),
+                        None => (IconName::GitPullRequestClosed, theme.muted_foreground),
+                    };
+                    let mark = icon(name, IconSize::Md).flex_none().text_color(color).into_any_element();
+                    (mark, reference.key.clone().into(), reference.title.clone().into())
+                }
+            };
+            let label = match pick {
+                Pick::Party(_) => name.clone(),
+                Pick::Reference(_) => SharedString::from(format!("{name} {detail}")),
             };
             list = list.child(
                 h_flex()
-                    .id(("party", index))
+                    .id(("mention-pick", index))
                     .role(gpui::Role::ListItem)
-                    .aria_label(name.clone())
+                    .aria_label(label)
                     .gap_2()
                     .px_2()
                     .h(px(30.))
                     .rounded_md()
                     .cursor_pointer()
-                    .when(selected, |this| this.bg(theme.accent))
+                    .when(index == picker.selected, |this| this.bg(theme.accent))
                     .hover(|style| style.bg(theme.accent))
-                    .on_click(cx.listener(move |this, _, window, cx| this.accept_party(host, index, window, cx)))
-                    .child(self.party_mark(&party.party, IconSize::Md, cx))
-                    .child(div().flex_none().child(name))
+                    .on_click(cx.listener(move |this, _, window, cx| this.accept_pick(host, index, window, cx)))
+                    .child(mark)
+                    .child(
+                        div()
+                            .flex_none()
+                            .when(matches!(pick, Pick::Reference(_)), |this| this.text_color(theme.muted_foreground))
+                            .child(name),
+                    )
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text(Text::Sm, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(detail)),
+                            .when(matches!(pick, Pick::Party(_)), |this| {
+                                this.text(Text::Sm, cx).text_color(theme.muted_foreground)
+                            })
+                            .child(detail),
                     ),
             );
         }
         Some(
             div()
-                .id("party-picker")
+                .id("mention-picker")
                 .role(gpui::Role::ListBox)
-                .aria_label("Mention")
+                .aria_label(match picker.trigger {
+                    Trigger::Party => "Mention",
+                    Trigger::Reference => "Reference",
+                })
                 .max_h(px(260.))
                 .overflow_y_scroll()
                 .p_1()
@@ -352,6 +507,9 @@ impl WorkspaceView {
                 .border_color(theme.border)
                 .bg(theme.popover)
                 .text(Text::Base, cx)
+                .on_mouse_down_out(cx.listener(move |this, _, _, cx| this.close_mention_picker(host, which, cx)))
+                // Keeps the focus in the box, whose description saves when it leaves.
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .child(list)
                 .into_any_element(),
         )
@@ -382,7 +540,7 @@ impl WorkspaceView {
             input.insert("@", window, cx);
             input.focus(window, cx);
         });
-        self.update_party_picker(host, &input, cx);
+        self.update_mention_picker(host, PickerBox::Comment, &input, cx);
         // The comment box is the page's last part: bring it, and the picker under it, into view.
         self.page(host).page_scroll.scroll_to_bottom();
         cx.notify();
@@ -435,13 +593,60 @@ mod tests {
 
     #[test]
     fn an_at_starting_a_word_opens_the_picker() {
-        assert_eq!(query_at("Ask @hu", 7, &[]), Some((4, "hu")));
-        assert_eq!(query_at("@", 1, &[]), Some((0, "")));
-        assert_eq!(query_at("Ask @Code Re", 12, &[]), Some((4, "Code Re")));
+        assert_eq!(query_at("Ask @hu", 7, &[]), Some((Trigger::Party, 4, "hu")));
+        assert_eq!(query_at("@", 1, &[]), Some((Trigger::Party, 0, "")));
+        assert_eq!(query_at("Ask @Code Re", 12, &[]), Some((Trigger::Party, 4, "Code Re")));
         assert_eq!(query_at("mail a@b", 8, &[]), None);
         assert_eq!(query_at("@hu\nnext", 8, &[]), None);
         let chip = 0..11;
         assert_eq!(query_at("[@Hubie](x) ok", 14, std::slice::from_ref(&chip)), None);
+    }
+
+    #[test]
+    fn a_hash_starting_a_word_opens_the_reference_picker() {
+        assert_eq!(query_at("See #log", 8, &[]), Some((Trigger::Reference, 4, "log")));
+        assert_eq!(query_at("#", 1, &[]), Some((Trigger::Reference, 0, "")));
+        assert_eq!(query_at("(#cr-3", 6, &[]), Some((Trigger::Reference, 1, "cr-3")));
+        assert_eq!(query_at("#login scr", 10, &[]), Some((Trigger::Reference, 0, "login scr")));
+        // Mid-word, or followed by a space, it's text.
+        assert_eq!(query_at("C#sharp", 7, &[]), None);
+        assert_eq!(query_at("## Notes", 8, &[]), None);
+        assert_eq!(query_at("# Heading", 9, &[]), None);
+        assert_eq!(query_at("#a\nnext", 7, &[]), None);
+        // The later of `@` and `#` is the one being typed.
+        assert_eq!(query_at("@hubie see #lo", 14, &[]), Some((Trigger::Reference, 11, "lo")));
+        assert_eq!(query_at("#lo ask @hu", 11, &[]), Some((Trigger::Party, 8, "hu")));
+    }
+
+    fn reference(key: &str, title: &str, open: bool, updated: i64) -> Reference {
+        let status = key.starts_with("AH-").then_some(if open { Status::ToDo } else { Status::Done });
+        Reference { key: key.into(), title: title.into(), status, open, updated }
+    }
+
+    fn keys(found: &[Reference]) -> Vec<&str> {
+        found.iter().map(|reference| reference.key.as_str()).collect()
+    }
+
+    #[test]
+    fn references_match_by_id_and_title_open_and_recent_first() {
+        let mut all = vec![
+            reference("AH-1", "Old login bug", false, 900),
+            reference("AH-12", "Login screen", true, 100),
+            reference("CR-3", "Check the login screen", true, 500),
+            reference("CR-30", "Tidy the README", false, 950),
+            reference("AH-30", "Release notes", true, 300),
+        ];
+        // As `references` orders them: open first, then the most recently updated.
+        all.sort_by_key(|reference| (!reference.open, std::cmp::Reverse(reference.updated)));
+        assert_eq!(keys(&all), ["CR-3", "AH-30", "AH-12", "CR-30", "AH-1"]);
+        assert_eq!(keys(&matching_references("", &all)), keys(&all));
+        // Open ones first, the closed one after.
+        assert_eq!(keys(&matching_references("login", &all)), ["AH-12", "CR-3", "AH-1"]);
+        // The id named exactly first, closed or not.
+        assert_eq!(keys(&matching_references("cr-3", &all))[0], "CR-3");
+        assert_eq!(keys(&matching_references("cr-30", &all))[0], "CR-30");
+        let many: Vec<Reference> = (0..20).map(|n| reference(&format!("AH-{n}"), "Task", true, n)).collect();
+        assert_eq!(matching_references("task", &many).len(), REFERENCES_SHOWN);
     }
 
     #[test]

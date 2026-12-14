@@ -117,8 +117,9 @@ pub struct TaskPage {
     pub subtask: Option<Entity<InputState>>,
     /// The ticket whose earlier reviews are unfolded, on its page.
     pub earlier_reviews: Option<TaskId>,
-    /// The `@` picker of the comment box, while a name is typed.
-    pub party_picker: Option<super::mentions::PartyPicker>,
+    /// The picker of the comment box or the description, while a name (`@`)
+    /// or a ticket or review (`#`) is typed.
+    pub mention_picker: Option<super::mentions::MentionPicker>,
     /// The ticket whose comment box blocks it on whoever it mentions.
     pub blocking: Option<TaskId>,
 }

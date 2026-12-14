@@ -23,6 +23,7 @@ use super::attachments;
 use super::board::{Editing, PageHost, Rail, Scope, idle_mark, status_icon};
 use super::copy_button::CopyFeedback;
 use super::hover_card::{self, HoverCardExt as _, Target as Link};
+use super::mentions::PickerBox;
 use super::places;
 use super::sidebar::path_name;
 use super::task_files::{self, Editor};
@@ -193,7 +194,7 @@ impl WorkspaceView {
         self.board.page.comment = None;
         self.board.page.subtask = None;
         self.board.picker = None;
-        self.board.page.party_picker = None;
+        self.board.page.mention_picker = None;
         self.board.page.blocking = None;
     }
 
@@ -313,8 +314,9 @@ impl WorkspaceView {
             attachments::cursor_to_end(&mut input, window, cx);
             input
         });
-        cx.subscribe_in(&purpose, window, move |this, _, event: &InputEvent, window, cx| match event {
+        cx.subscribe_in(&purpose, window, move |this, input, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { secondary: true, .. } | InputEvent::Blur => this.save_purpose(host, window, cx),
+            InputEvent::Change => this.update_mention_picker(host, PickerBox::Purpose, input, cx),
             _ => {}
         })
         .detach();
@@ -348,6 +350,7 @@ impl WorkspaceView {
     fn save_purpose(&mut self, host: PageHost, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editing) = self.page_mut(host).editing.as_mut() else { return };
         let (id, Some(input)) = (editing.id, editing.purpose.take()) else { return };
+        self.close_mention_picker(host, PickerBox::Purpose, cx);
         let purpose = input.read(cx).value().trim_end().to_owned();
         let (editor, store) = (Editor::Purpose(id), FileStore::app());
         // The files added to it are kept with the ticket as it's saved.
@@ -377,6 +380,7 @@ impl WorkspaceView {
                 Editor::Purpose(editing.id).discard(&FileStore::app());
             }
         }
+        self.close_mention_picker(host, PickerBox::Purpose, cx);
         self.focus_board(window, cx);
         cx.notify();
     }
@@ -399,7 +403,7 @@ impl WorkspaceView {
             InputEvent::PressEnter { secondary: true, .. } => this.add_comment(host, window, cx),
             InputEvent::Change => {
                 super::board::keep_comment(id, &input.read(cx).value());
-                this.update_party_picker(host, input, cx);
+                this.update_mention_picker(host, PickerBox::Comment, input, cx);
             }
             _ => {}
         })
@@ -434,7 +438,7 @@ impl WorkspaceView {
         };
         if posted {
             self.page_mut(host).blocking = None;
-            self.page_mut(host).party_picker = None;
+            self.page_mut(host).mention_picker = None;
             editor.adopt(&store, id, &files);
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
@@ -618,9 +622,12 @@ impl WorkspaceView {
         let purpose = match purpose_input {
             Some(input) => {
                 let editor = Editor::Purpose(id);
-                Self::takes_files(v_flex().id("task-purpose-editor").gap_1().rounded_md().border_1(), editor, cx)
+                let purpose_editor =
+                    Self::takes_files(v_flex().id("task-purpose-editor").gap_1().rounded_md().border_1(), editor, cx);
+                Self::takes_picker_keys(host, purpose_editor, cx)
                     .border_color(gpui::transparent_black())
                     .child(task_files::textarea(&input))
+                    .children(self.render_mention_picker(host, PickerBox::Purpose, cx))
                     .child(
                         h_flex().gap_2().child(Self::attach_button(editor, "task-purpose-attach", cx)).child(
                             div()
@@ -688,6 +695,10 @@ impl WorkspaceView {
             .gap_6()
             .text(Text::Base, cx)
             .capture_action(cx.listener(move |this, _: &Escape, window, cx| {
+                // An open picker takes it first, in the box it's under.
+                if this.page(host).mention_picker.is_some() {
+                    return;
+                }
                 if this
                     .page(host)
                     .editing
@@ -1130,7 +1141,7 @@ impl WorkspaceView {
                         )
                     })
                     .child(task_files::textarea(&comment).appearance(false).disabled(read_only.is_some()))
-                    .children(self.render_party_picker(host, cx))
+                    .children(self.render_mention_picker(host, PickerBox::Comment, cx))
                     .child(
                         h_flex()
                             .gap_2()
