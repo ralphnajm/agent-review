@@ -27,6 +27,7 @@ same on Linux, macOS and Windows.
 
 ### Changed
 
+- A bot's Upcoming rows no longer open on a click to show what they send; their right-click menu still runs, pauses and deletes them.
 - A ticket's plan no longer has a section on its page: it's listed with the ticket's documents like any other document, and opens on the document's page, which has **Approve** and **Send back** in its header while the plan's newest version is proposed. **New plan**, beside Add subtask, writes a ticket's plan.
 - Picking another agent in the message box's model picker of a conversation that has started carries it over to that agent when you send, history included, and goes on past a usage limit's pause. Picking a model of the same agent switches it as before.
 - A repo's settings open in Repos, as a tab beside its files (from its right-click menu or the Settings button of its overview), with its worktrees, its agent's setup and Remove repo. Settings no longer has a Repos tab.

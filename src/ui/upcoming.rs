@@ -24,7 +24,7 @@ use crate::clock::now;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::resize_handle::{Split, workspace_width};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_store::automations::{Action, Automation, Upcoming, upcoming};
+use ar_store::automations::{Automation, Upcoming, upcoming};
 use ar_store::bots::Bot;
 use ar_store::ui_state::Pane;
 
@@ -57,7 +57,7 @@ impl WorkspaceView {
         let theme = cx.theme().clone();
         let split = Split::panel(Pane::BotUpcoming, gpui::px(300.), workspace_width(window, cx), window, cx);
         let rows: Vec<AnyElement> =
-            list.iter().enumerate().map(|(index, item)| self.render_upcoming_row(bot, index, item, cx)).collect();
+            list.iter().enumerate().map(|(index, item)| Self::render_upcoming_row(bot, index, item, cx)).collect();
         h_flex()
             .relative()
             .flex_1()
@@ -100,12 +100,10 @@ impl WorkspaceView {
     }
 
     /// One automation of the list: its name, when it runs and how
-    /// many runs it has left, with what it does once opened.
-    fn render_upcoming_row(&self, bot: &Bot, index: usize, item: &Upcoming, cx: &mut Context<Self>) -> AnyElement {
+    /// many runs it has left. Its right-click menu acts on it.
+    fn render_upcoming_row(bot: &Bot, index: usize, item: &Upcoming, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let automation = &item.automation;
-        let key = format!("{}/{}", bot.id, automation.id);
-        let open = self.upcoming_open.contains(&key);
         let paused = !automation.enabled;
         let (run, pause, delete) = (automation.clone(), automation.clone(), automation.clone());
         let (run_bot, pause_bot, delete_bot) = (bot.clone(), bot.clone(), bot.clone());
@@ -115,8 +113,6 @@ impl WorkspaceView {
             Some(left) => format!("{} · {left} runs left", item.when),
             None => item.when.clone(),
         };
-        let what = open.then(|| render_what(automation, cx));
-        let toggled = key.clone();
         v_flex()
             .id(("upcoming-row", index))
             .role(gpui::Role::ListItem)
@@ -124,16 +120,8 @@ impl WorkspaceView {
             .py_1p5()
             .gap_0p5()
             .rounded(theme.radius)
-            .cursor_pointer()
             .hover(|style| style.bg(theme.secondary))
-            .when(open, |this| this.bg(theme.secondary))
             .when(paused, |this| this.opacity(0.6))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.upcoming_open.remove(&toggled) {
-                    this.upcoming_open.insert(toggled.clone());
-                }
-                cx.notify();
-            }))
             .child(
                 h_flex().gap_2().text(Text::Sm, cx).child(
                     div()
@@ -158,7 +146,6 @@ impl WorkspaceView {
                     .text_color(if item.missed { theme.warning } else { theme.muted_foreground })
                     .child(SharedString::from(when)),
             )
-            .children(what)
             .context_menu(move |menu, _, _| {
                 let (run, run_bot, view) = (run.clone(), run_bot.clone(), view.clone());
                 let (pause, pause_bot, pause_view) = (pause.clone(), pause_bot.clone(), view.clone());
@@ -250,29 +237,4 @@ impl WorkspaceView {
                 )
         });
     }
-}
-
-/// What a run of `automation` does: the message it sends the bot, or the task it makes.
-fn render_what(automation: &Automation, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let (label, text) = match &automation.action {
-        Action::Message { text } => ("Message", text.clone()),
-        Action::CreateTask { title, purpose, .. } if purpose.is_empty() => ("Task", title.clone()),
-        Action::CreateTask { title, purpose, .. } => ("Task", format!("{title}\n\n{purpose}")),
-    };
-    v_flex()
-        .pl_6()
-        .pt_1()
-        .gap_0p5()
-        .text(Text::Sm, cx)
-        .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(label))
-        .child(
-            div()
-                .id("upcoming-what")
-                .role(gpui::Role::Label)
-                .aria_value(text.clone())
-                .text_color(theme.foreground)
-                .child(SharedString::from(text)),
-        )
-        .into_any_element()
 }

@@ -164,7 +164,6 @@ pub struct WorkspaceView {
     _bots: Entity<Live<Vec<Bot>>>,
     pub(super) automations: Entity<Live<Vec<ar_store::automations::StoredAutomation>>>,
     /// The rows opened in a bot's Upcoming, as `<bot>/<automation>`.
-    pub(super) upcoming_open: HashSet<String>,
     /// The reviews among them, as the chats show them.
     pub(super) reviews: Entity<Reviews>,
     _review_feedback: Entity<Live<Vec<ar_tasks::review_delivery::Incoming>>>,
@@ -452,7 +451,6 @@ impl WorkspaceView {
             _threads: threads,
             _bots: bots,
             automations,
-            upcoming_open: HashSet::new(),
             reviews,
             _review_feedback: review_feedback.clone(),
             review_git,
