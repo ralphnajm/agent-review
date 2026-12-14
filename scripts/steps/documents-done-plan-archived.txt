@@ -1,0 +1,42 @@
+# A ticket's plan is archived when the ticket is done: it leaves the Documents explorer, but
+# still opens from the ticket, is edited as any document, and is found by Ctrl+P.
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e00000028-1-0 "Done plan" "" idle "Keep the plan archived"
+# env: AR_TEST_THREAD=19e00000028-1-0
+item Keep the plan archived
+sh python3 scripts/mcp-call.py "Done plan" task_create '{"title":"Export the board","plan":"1. Add Export"}' AH-1
+sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'document' AND id = 'DOC-1' => active
+# Cancelling isn't done: the plan stays as it is.
+sh python3 scripts/mcp-call.py "Done plan" task_update '{"id":"t1","status":"cancelled"}' AH-1
+sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'document' AND id = 'DOC-1' => active
+sh python3 scripts/mcp-call.py "Done plan" task_update '{"id":"t1","status":"done"}' AH-1
+entity document id=DOC-1 state=archived
+# Gone from the explorer, with no Archived section there.
+click Documents
+text Search documents
+click Folder Plans
+notext AH-1 plan: Export the board
+notext Archived
+shot explorer
+# It opens from the ticket, still marked archived and with its Restore button.
+click Tasks
+key ctrl+p
+key Tab
+text Search Tickets
+type export the board
+key Return
+click Open DOC-1
+text Restore
+shot archived
+# It's edited as any document: what's typed is saved as one more version.
+click Document
+type  More steps
+within 9000 sql SELECT count(*) FROM entities WHERE kind = 'doc_version' AND json_extract(body, '$.document') = 'DOC-1' => 2
+entity document id=DOC-1 state=archived
+# An agent reads and updates it too.
+sh python3 scripts/mcp-call.py "Done plan" doc_get '{"key":"DOC-1"}' 'More steps'
+# Ctrl+P finds it by its title.
+key ctrl+p
+click Search Documents
+type export the board
+text AH-1 plan: Export the board
+shot search

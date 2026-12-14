@@ -712,7 +712,10 @@ impl WorkspaceView {
             .read(cx)
             .for_search()
             .into_iter()
-            .map(|(id, title, folder)| Row::new(Target::Document(id), title).detail(folder))
+            .map(|(id, title, folder, archived)| {
+                let detail = if archived { format!("{folder} · Archived") } else { folder };
+                Row::new(Target::Document(id), title).detail(detail)
+            })
             .collect();
         let inbox = tasks.review_inbox();
         let reviews = [

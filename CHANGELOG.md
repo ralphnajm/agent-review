@@ -21,6 +21,7 @@ same on Linux, macOS and Windows.
 
 ### Changed
 
+- A done ticket's plan is archived, and the Documents explorer lists only documents that aren't archived. Archived documents still open from links, are found by Ctrl+P and are edited as any other; the document shows a quiet "Archived" mark and a Restore button.
 - Repo folder terminology now matches across the app, settings and tools. Existing repo selections, conversation state and agent setup carry over on startup.
 - In a card in chat, a row with a review leads with the review (its state icon, key, title and state) and opens it, with its ticket as a small chip on the right that opens the ticket. A row no longer has an Open button for what a click on the row already opens.
 - Cards in chat no longer offer Approve or Request changes; open the review to answer it.

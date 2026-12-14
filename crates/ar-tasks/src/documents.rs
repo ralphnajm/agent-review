@@ -6,7 +6,7 @@ pub use store::{
     Applied, DocAction, Op, Written, backlinks, document, folder_path, folders, keep_plan_document, list, plan_of,
     version, versions,
 };
-pub(crate) use store::{link_plan, new_plan_document, put_plan_version};
+pub(crate) use store::{archive_plan, link_plan, new_plan_document, put_plan_version};
 
 use std::fmt;
 use std::str::FromStr;

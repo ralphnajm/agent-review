@@ -144,3 +144,35 @@ fn a_plans_document_stays_linked_to_its_ticket() {
     doc_op(&hub, &Role::Operator, DocOp::Attach { task: other, link }).unwrap();
     doc_op(&hub, &Role::Operator, DocOp::Detach { task: other, key: DocId(1) }).unwrap();
 }
+
+#[test]
+fn a_done_ticket_archives_its_plan_and_nothing_else() {
+    let hub = Hub::in_memory().unwrap();
+    let id = ticket(&hub, Some("1. Read"));
+    let _other = ticket(&hub, Some("1. Other"));
+    // A second document attached to the ticket is not its plan.
+    doc_op(
+        &hub,
+        &Role::Operator,
+        DocOp::Create { title: "Notes".into(), folder: None, text: "Notes".into(), ticket: Some((id, None)) },
+    )
+    .unwrap();
+    let state = |key: u64| hub.read(|read| Ok(documents::document(read, DocId(key))?.unwrap().state)).unwrap();
+    let status = |id: TaskId, status: crate::Status| {
+        task_op(&hub, &Role::Operator, Op::SetStatus { id, status, comment: None }).unwrap();
+    };
+    // Cancelled isn't done, and reopening restores nothing.
+    status(id, crate::Status::Cancelled);
+    status(id, crate::Status::ToDo);
+    assert_eq!([state(1), state(2), state(3)], [DocState::Active; 3]);
+    status(id, crate::Status::Done);
+    assert_eq!(state(1), DocState::Archived);
+    assert_eq!((state(2), state(3)), (DocState::Active, DocState::Active));
+    status(id, crate::Status::ToDo);
+    assert_eq!(state(1), DocState::Archived);
+    // The archived plan is edited as any plan: a version of it, by its ticket's rules.
+    doc_op(&hub, &Role::Operator, DocOp::Update { key: DocId(1), text: "1. Read\n2. More".into(), note: None })
+        .unwrap();
+    assert_eq!(state(1), DocState::Archived);
+    assert_eq!(states(&hub, id).len(), 2);
+}

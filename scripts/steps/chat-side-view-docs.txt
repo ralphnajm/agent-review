@@ -20,7 +20,7 @@ notext Document DOC-1 Release guide
 click last DOC-1
 text Open full
 text Close document
-text Archive
+notext Archive
 text Message Claude Code
 shot beside
 # What's typed is saved once the typing pauses, as one more version.

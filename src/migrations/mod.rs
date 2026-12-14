@@ -16,6 +16,8 @@ use ar_data::data_migrations::{self, Script};
 
 #[path = "2026_12_08_bots_without_access.rs"]
 mod bots_without_access;
+#[path = "2026_12_14_done_ticket_plans_archived.rs"]
+mod done_ticket_plans_archived;
 #[path = "2026_12_09_drop_done_fold.rs"]
 mod drop_done_fold;
 #[path = "2026_12_09_general_comments_as_comments.rs"]
@@ -121,6 +123,8 @@ pub const SCRIPTS: &[Script] = &[
     // Raw rows: a ticket's and a person's link to a tracker, in the shape the domain code reads.
     task_external_as_remote::SCRIPT,
     person_external_as_accounts::SCRIPT,
+    // Last: reads plan records and tickets as stored now.
+    done_ticket_plans_archived::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed.

@@ -221,7 +221,6 @@ impl DocPane {
     /// edits are waiting to be saved or an old version is shown.
     fn show_latest(&mut self, force: bool, cx: &mut Context<Self>) {
         let Some(detail) = &self.detail else { return };
-        let archived = detail.doc.state == DocState::Archived;
         let (latest, text) = (detail.doc.latest, detail.latest().map(|version| version.text.clone()));
         let editing = self.dirty_since.is_some() && !force;
         let past = self.viewing.is_some() && !force;
@@ -229,7 +228,7 @@ impl DocPane {
             if !editing && !past && (force || latest != self.loaded) {
                 editor.set_markdown(text.as_deref().unwrap_or_default(), cx);
             }
-            editor.set_read_only(archived || past, cx);
+            editor.set_read_only(past, cx);
         });
         if !editing && !past {
             self.loaded = latest;
@@ -278,7 +277,7 @@ impl DocPane {
         }
         cx.notify();
         let (Some(key), Some(detail)) = (self.key, &self.detail) else { return };
-        if self.viewing.is_some() || detail.doc.state == DocState::Archived {
+        if self.viewing.is_some() {
             return;
         }
         let text = self.editor.read(cx).markdown();
@@ -340,6 +339,14 @@ impl DocPane {
         if self.title.take().is_some() {
             self.editor.update(cx, |editor, cx| editor.focus(window, cx));
             cx.notify();
+        }
+    }
+
+    fn restore(&mut self, cx: &mut Context<Self>) {
+        if let Some(key) = self.key
+            && apply(&self.hub, Op::Restore { key }, cx).is_some()
+        {
+            done(format!("Restored {key}"), cx);
         }
     }
 
@@ -437,7 +444,16 @@ impl Render for DocPane {
             ))
             .child(icon(IconName::Folder, IconSize::Sm))
             .child(div().min_w_0().truncate().child(SharedString::from(detail.place.clone())))
-            .when(archived, |meta| meta.child(div().flex_none().text_color(theme.warning).child("Archived")));
+            .when(archived, |meta| {
+                meta.child(div().flex_none().child("Archived")).child(
+                    Button::new("document-restore")
+                        .ghost()
+                        .small()
+                        .icon(icon(IconName::ArchiveRestore, IconSize::Sm))
+                        .label("Restore")
+                        .on_click(cx.listener(|this, _, _, cx| this.restore(cx))),
+                )
+            });
         let past = self.viewing.and_then(|n| detail.versions.iter().find(|version| version.n == n));
         let strip = past.map(|version| {
             h_flex()
@@ -463,15 +479,13 @@ impl Render for DocPane {
                         .label("Back to current")
                         .on_click(cx.listener(|this, _, _, cx| this.back_to_current(cx))),
                 )
-                .when(!archived, |strip| {
-                    strip.child(
-                        Button::new("document-restore-version")
-                            .primary()
-                            .small()
-                            .label("Restore this version")
-                            .on_click(cx.listener(|this, _, _, cx| this.restore_version(cx))),
-                    )
-                })
+                .child(
+                    Button::new("document-restore-version")
+                        .primary()
+                        .small()
+                        .label("Restore this version")
+                        .on_click(cx.listener(|this, _, _, cx| this.restore_version(cx))),
+                )
         });
         div()
             .id("document-scroll")

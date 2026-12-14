@@ -423,7 +423,23 @@ fn write(
     if tasks.next_review_number() != before.next_review_number() {
         tx.put(&ReviewCounter { next: tasks.next_review_number() });
     }
-    write_plans(tx, role, before, tasks)
+    write_plans(tx, role, before, tasks)?;
+    archive_done_plans(tx, before, tasks)
+}
+
+/// Archives the plan of each ticket that just became done: its document leaves the Documents
+/// explorer but stays as it was otherwise. Cancelling archives nothing, nor does reopening restore.
+fn archive_done_plans(tx: &mut Tx<'_>, before: &Tasks, tasks: &Tasks) -> Result<(), DataRefused> {
+    for task in tasks.records() {
+        let was_done = before.get_including_deleted(task.id).is_some_and(|old| old.status == Status::Done);
+        if task.status != Status::Done || was_done {
+            continue;
+        }
+        if let Some(document) = tasks.plan(task.id).and_then(|plan| plan.document) {
+            documents::archive_plan(tx, document)?;
+        }
+    }
+    Ok(())
 }
 
 /// Keeps the Plans that changed in their documents: the document is made (in the Plans folder, linked to

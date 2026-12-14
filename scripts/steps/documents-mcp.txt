@@ -35,3 +35,8 @@ entity document id=DOC-1 folder=null state=active latest=3
 sh python3 scripts/mcp-call.py "Document library" doc_list '{"folder":null}' DOC-1
 sh python3 scripts/mcp-call.py "Document library" folder_delete '{"id":1}' '"id": 1'
 sql SELECT count(*) FROM entities WHERE kind = 'doc_folder' AND id = '1' => 0
+# Archived, it's still read and updated.
+sh python3 scripts/mcp-call.py "Document library" doc_archive '{"key":"DOC-1"}' DOC-1
+sh python3 scripts/mcp-call.py "Document library" doc_update '{"key":"DOC-1","text":"Fourth draft"}' '"version": 4'
+sh python3 scripts/mcp-call.py "Document library" doc_get '{"key":"DOC-1"}' '"text": "Fourth draft"'
+entity document id=DOC-1 state=archived latest=4

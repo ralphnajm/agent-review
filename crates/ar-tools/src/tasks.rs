@@ -691,14 +691,8 @@ fn document_answer(
     request: crate::documents::Call,
 ) -> std::result::Result<String, String> {
     if let crate::documents::Call::DocUpdate { key, text, note } = &request {
-        let found = base
-            .hub()
-            .read(|read| Ok((ar_tasks::documents::plan_of(read, *key)?, ar_tasks::documents::document(read, *key)?)))
-            .map_err(|err| err.to_string())?;
-        if let (Some(plan), Some(doc)) = found {
-            if doc.state == ar_tasks::documents::DocState::Archived {
-                return Err(format!("Restore {key} before editing it"));
-            }
+        let found = base.hub().read(|read| ar_tasks::documents::plan_of(read, *key)).map_err(|err| err.to_string())?;
+        if let Some(plan) = found {
             let (id, text, note) = (plan.task, text.clone(), note.clone());
             base.apply(role, Op::WritePlan { id, text, request: None, note })?;
             let version = base.tasks().plan(id).and_then(|plan| plan.latest()).map_or(0, |version| version.n);

@@ -55,19 +55,8 @@ fn indent(depth: usize) -> gpui::Pixels {
 
 /// One row of the tree: how deep it is, and what it shows.
 enum Row {
-    Folder {
-        folder: Folder,
-        depth: usize,
-    },
-    Document {
-        doc: Box<Document>,
-        depth: usize,
-        place: Option<String>,
-    },
-    /// The "Archived" heading.
-    Archived {
-        count: usize,
-    },
+    Folder { folder: Folder, depth: usize },
+    Document { doc: Box<Document>, depth: usize, place: Option<String> },
 }
 
 impl Documents {
@@ -127,18 +116,11 @@ impl Documents {
         self.search.read(cx).value().trim().to_lowercase()
     }
 
-    /// The rows to show: the folders opened with their documents, then Archived; or, while
-    /// searching, the documents matching.
+    /// The rows to show: the folders opened with their documents; or, while searching, the
+    /// documents matching. Archived documents aren't listed.
     fn rows(&self, cx: &App) -> Vec<Row> {
         let query = self.query(cx);
         let mut rows = Vec::new();
-        let archived: Vec<&Document> = self
-            .library
-            .docs
-            .iter()
-            .filter(|doc| doc.state == DocState::Archived)
-            .filter(|doc| query.is_empty() || matches_query(&query, &[&doc.title, &doc.id.key()]))
-            .collect();
         if query.is_empty() {
             self.folder_rows(None, 0, &mut rows);
         } else {
@@ -150,18 +132,8 @@ impl Documents {
             }
             rows.sort_by_key(|row| match row {
                 Row::Document { doc, .. } => doc.title.to_lowercase(),
-                _ => String::new(),
+                Row::Folder { .. } => String::new(),
             });
-        }
-        if !archived.is_empty() {
-            rows.push(Row::Archived { count: archived.len() });
-            if !query.is_empty() || self.is_open(&SidebarGroup::DocsArchived) {
-                rows.extend(archived.into_iter().map(|doc| Row::Document {
-                    doc: Box::new(doc.clone()),
-                    depth: 1,
-                    place: doc.folder.map(|folder| self.folder_path(folder)),
-                }));
-            }
         }
         rows
     }
@@ -191,7 +163,6 @@ impl Documents {
             list = list.child(match row {
                 Row::Folder { folder, depth } => self.render_folder(&folder, depth, cx),
                 Row::Document { doc, depth, place } => self.render_document_row(&doc, depth, place, cx),
-                Row::Archived { count } => self.render_archived(count, searching, cx),
             });
         }
         v_flex()
@@ -221,31 +192,6 @@ impl Documents {
             Item::Folder(id) if Some(id) != folder => self.move_folder(id, folder, cx),
             Item::Folder(_) => {}
         }
-    }
-
-    fn render_archived(&self, count: usize, searching: bool, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let open = searching || self.is_open(&SidebarGroup::DocsArchived);
-        h_flex()
-            .id("documents-archived")
-            .role(gpui::Role::ListItem)
-            .aria_label(SharedString::from(format!("Archived, {count}")))
-            .mx_1()
-            .mt_2()
-            .h_8()
-            .px_1p5()
-            .gap_1()
-            .rounded_md()
-            .tab_index(0)
-            .cursor_pointer()
-            .text_color(theme.muted_foreground)
-            .hover(|style| style.bg(theme.sidebar_accent))
-            .on_click(cx.listener(|this, _, _, cx| this.toggle(SidebarGroup::DocsArchived, cx)))
-            .child(icon(chevron(open), IconSize::Sm))
-            .child(icon(IconName::Archive, IconSize::Md))
-            .child(div().flex_1().child("Archived"))
-            .child(div().text(Text::Xs, cx).child(SharedString::from(count.to_string())))
-            .into_any_element()
     }
 
     fn render_folder(&self, folder: &Folder, depth: usize, cx: &mut Context<Self>) -> AnyElement {

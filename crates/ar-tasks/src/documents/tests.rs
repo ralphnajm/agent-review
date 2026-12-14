@@ -91,7 +91,6 @@ fn archived_documents_resolve_and_keep_their_versions() {
     assert_eq!(hub.read(|read| list(read, FolderFilter::Root, false, "ZÜRICH")).unwrap().len(), 1);
     operator(&hub, Op::Archive { key });
     operator(&hub, Op::Archive { key });
-    assert!(matches!(apply(&hub, &Role::Operator, update(key, "New", None)), Err(Error::Refused(Refused::Invalid(_)))));
     hub.read(|read| {
         assert_eq!(list(read, FolderFilter::All, false, "")?, []);
         assert_eq!(list(read, FolderFilter::All, true, "guide")?[0].state, DocState::Archived);
@@ -100,10 +99,16 @@ fn archived_documents_resolve_and_keep_their_versions() {
         Ok(())
     })
     .unwrap();
+    // Archived, it's edited as any other, and stays archived.
+    assert_eq!(operator(&hub, update(key, "New", None)), Applied::Document { key, version: 2 });
+    hub.read(|read| {
+        assert_eq!(document(read, key)?.unwrap().state, DocState::Archived);
+        Ok(())
+    })
+    .unwrap();
     operator(&hub, Op::Restore { key });
     operator(&hub, Op::Restore { key });
     assert_eq!(hub.read(|read| list(read, FolderFilter::All, false, "")).unwrap()[0].state, DocState::Active);
-    assert_eq!(operator(&hub, update(key, "New", None)), Applied::Document { key, version: 2 });
 }
 
 #[test]

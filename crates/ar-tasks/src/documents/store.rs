@@ -182,9 +182,6 @@ fn run(tx: &mut Tx<'_>, role: &Role, op: &Op) -> Result<Applied, Refused> {
         Op::Create { title, folder, text, ticket } => create(tx, role, title, *folder, text, ticket.as_ref()),
         Op::Update { key, text, note } => {
             let mut doc = require_document(&tx.read(), *key)?;
-            if doc.state == DocState::Archived {
-                return Err(Refused::Invalid(format!("Restore {key} before editing it")));
-            }
             // A plan's edit is a version of the plan, which its ticket's rules decide on:
             // approved as written by the operator or the assignee, else proposed.
             if let Some(plan) = plan_of(&tx.read(), *key).map_err(invalid)? {
@@ -348,6 +345,11 @@ fn write_version(tx: &mut Tx<'_>, doc: &Document, text: &str, role: &Role, note:
 
 fn doc_result(doc: &Document) -> Applied {
     Applied::Document { key: doc.id, version: doc.latest }
+}
+
+/// Archives the document of a done ticket's plan (nothing when it's archived already).
+pub(crate) fn archive_plan(tx: &mut Tx<'_>, key: DocId) -> Result<(), Refused> {
+    set_state(tx, key, DocState::Archived).map(drop)
 }
 
 fn set_state(tx: &mut Tx<'_>, key: DocId, state: DocState) -> Result<Applied, Refused> {

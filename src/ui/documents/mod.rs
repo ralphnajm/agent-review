@@ -88,12 +88,8 @@ impl Documents {
                 cx.notify();
             }
         });
-        let expanded = sidebar
-            .expanded
-            .iter()
-            .filter(|group| matches!(group, SidebarGroup::DocFolder(_) | SidebarGroup::DocsArchived))
-            .cloned()
-            .collect();
+        let expanded =
+            sidebar.expanded.iter().filter(|group| matches!(group, SidebarGroup::DocFolder(_))).cloned().collect();
         let mut this = Self {
             hub,
             _query: live,
@@ -155,9 +151,9 @@ impl Documents {
         apply_op(&self.hub, op, cx)
     }
 
-    /// The documents not archived, newest first, with the folders holding each
-    /// (`Guides/Releases`), for finding them from anywhere.
-    pub fn for_search(&self) -> Vec<(DocId, String, String)> {
+    /// The documents, archived ones too, newest first, with the folders holding each
+    /// (`Guides/Releases`) and whether it's archived, for finding them from anywhere.
+    pub fn for_search(&self) -> Vec<(DocId, String, String, bool)> {
         let folder_path = |mut at: Option<FolderId>| {
             let mut names = Vec::new();
             // Folders are never deep, and a loop in the data mustn't hang the app.
@@ -171,9 +167,11 @@ impl Documents {
             names.reverse();
             names.join("/")
         };
-        let mut docs: Vec<&Document> = self.library.docs.iter().filter(|doc| doc.state == DocState::Active).collect();
+        let mut docs: Vec<&Document> = self.library.docs.iter().collect();
         docs.sort_by_key(|doc| std::cmp::Reverse(doc.updated));
-        docs.into_iter().map(|doc| (doc.id, doc.title.clone(), folder_path(doc.folder))).collect()
+        docs.into_iter()
+            .map(|doc| (doc.id, doc.title.clone(), folder_path(doc.folder), doc.state == DocState::Archived))
+            .collect()
     }
 
     // ---- opening ----
