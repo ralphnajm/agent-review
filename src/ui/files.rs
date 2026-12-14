@@ -441,6 +441,8 @@ struct OpenFile {
 pub enum FileEvent {
     /// The user opened the file at this path, from the panel's lists.
     Opened(String),
+    /// The user went back from the open file, which is closed.
+    Back,
 }
 
 impl gpui::EventEmitter<FileEvent> for FilesPanel {}
@@ -1050,7 +1052,10 @@ impl FilesPanel {
                     .ghost()
                     .small()
                     .tooltip(self.back)
-                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close(cx);
+                        cx.emit(FileEvent::Back);
+                    })),
             )
             .child(
                 h_flex()

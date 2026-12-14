@@ -302,12 +302,47 @@ impl Repo {
     /// The latest `limit` commits of `HEAD`, newest first. Limited to the
     /// commits that change the reviewed folder, if any.
     pub fn history(&self, limit: usize) -> Result<Vec<Commit>> {
+        self.log(0, limit)
+    }
+
+    /// `limit` commits of `HEAD` after the newest `skip`, newest first: a page of the history.
+    pub fn log(&self, skip: usize, limit: usize) -> Result<Vec<Commit>> {
         if self.head().is_none() {
             return Ok(Vec::new());
         }
-        let limit = format!("--max-count={limit}");
-        let output = self.run(&["log", "-z", &limit, COMMIT_FORMAT, "HEAD"])?;
+        let (skip, limit) = (format!("--skip={skip}"), format!("--max-count={limit}"));
+        let output = self.run(&["log", "-z", &skip, &limit, COMMIT_FORMAT, "HEAD"])?;
         Ok(output.split(|b| *b == 0).filter_map(parse_commit).collect())
+    }
+
+    /// A page of the commits that changed `path` (relative to the top-level
+    /// folder), following it across renames, newest first, each with the
+    /// path the file had in it. Empty before the first commit.
+    pub fn file_log(&self, path: &str, skip: usize, limit: usize) -> Result<Vec<(Commit, String)>> {
+        if self.head().is_none() {
+            return Ok(Vec::new());
+        }
+        let (skip, limit) = (format!("--skip={skip}"), format!("--max-count={limit}"));
+        let output = self
+            .command()
+            .args(["log", "--follow", "--name-only", &skip, &limit])
+            .arg("--format=%x1e%H%x1f%an%x1f%ae%x1f%at%x1f%s")
+            .args(["HEAD", "--", path])
+            .output()
+            .context("Could not run git")?;
+        if !output.status.success() {
+            bail!("git log failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        Ok(text
+            .split('\x1e')
+            .filter_map(|record| {
+                let (head, files) = record.split_once('\n').unwrap_or((record, ""));
+                let commit = parse_commit(head.as_bytes())?;
+                let at = files.lines().find(|line| !line.is_empty()).unwrap_or(path).to_owned();
+                Some((commit, at))
+            })
+            .collect())
     }
 
     /// The commits on `HEAD` since `base`, newest first, at most `limit`.
@@ -696,6 +731,41 @@ mod tests {
         assert_eq!(main_checkout(&main.join("sub/dir")), Some(main.clone()));
         assert_eq!(main_checkout(&root.join("linked")), Some(main));
         assert_eq!(main_checkout(&root), None);
+    }
+
+    #[test]
+    fn pages_the_history_and_follows_a_file_across_renames() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q", "-b", "main"]);
+        let repo = Repo::discover(root).unwrap();
+        assert_eq!(repo.log(0, 10).unwrap().len(), 0);
+        assert_eq!(repo.file_log("a.txt", 0, 10).unwrap().len(), 0);
+        std::fs::write(root.join("a.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+        std::fs::write(root.join("b.txt"), "b\n").unwrap();
+        git(root, &["add", "."]);
+        git(root, &["commit", "-q", "-m", "Start"]);
+        git(root, &["mv", "a.txt", "c.txt"]);
+        git(root, &["commit", "-q", "-m", "Rename a"]);
+        std::fs::write(root.join("b.txt"), "b\nb\n").unwrap();
+        git(root, &["commit", "-qam", "Touch b"]);
+        std::fs::write(root.join("c.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
+        git(root, &["commit", "-qam", "Extend c"]);
+
+        let subjects = |commits: Vec<Commit>| commits.into_iter().map(|c| c.subject).collect::<Vec<_>>();
+        assert_eq!(subjects(repo.log(0, 2).unwrap()), ["Extend c", "Touch b"]);
+        assert_eq!(subjects(repo.log(2, 5).unwrap()), ["Rename a", "Start"]);
+        let file: Vec<(String, String)> =
+            repo.file_log("c.txt", 0, 10).unwrap().into_iter().map(|(c, path)| (c.subject, path)).collect();
+        assert_eq!(
+            file,
+            [
+                ("Extend c".to_owned(), "c.txt".to_owned()),
+                ("Rename a".to_owned(), "c.txt".to_owned()),
+                ("Start".to_owned(), "a.txt".to_owned()),
+            ]
+        );
+        assert_eq!(repo.file_log("c.txt", 1, 1).unwrap().len(), 1);
     }
 
     #[test]

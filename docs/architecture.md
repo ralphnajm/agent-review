@@ -231,6 +231,12 @@ for their threads), kept records for done threads, and the repo's `worktree_summ
 worktrees left and the disk each takes), which Settings shows and which a removal updates. It
 logs what it removes.
 
+Repos' history panel follows the same path: a `git_history` entity per repo and file
+([`ar_store::git_history`](../crates/ar-store/src/git_history.rs)), the commits read so far,
+asked for a page at a time (`GitHistoryAction::Ask`, a `git_history_request`) and read by the git
+connector, again when the repo's `HEAD` moves; what a commit changed there is `git_content`'s
+`Commit` content, shown with the diff view. Its tabs are kept in the sidebar's UI state (`repo_tabs`).
+
 What still runs outside the data layer, and why: the agents' sessions (the runner drives each
 agent's CLI under the supervisor; that's what a thread is), the repository watcher (it watches
 files and lists what git ignores, on its own thread), finding repos at the first run (it reads

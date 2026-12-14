@@ -1,0 +1,58 @@
+# Repos opens files in tabs and lists history beside them: the repo's commits
+# with nothing open, and with a file open, the commits that changed it. A
+# commit of the file's history opens what it changed in a tab of its own, the
+# file's tab staying. The panel collapsed and the tabs come back after a restart.
+# setup: printf 'Demo\nIt explains.\n' > "$REPO/README.md" && git -C "$REPO" -c user.name=Demo -c user.email=demo@example.com commit -qam 'Explain the demo'
+# setup: printf 'fn main() {\n    println!("Hello!");\n}\n' > "$REPO/src/main.rs" && git -C "$REPO" -c user.name=Demo -c user.email=demo@example.com commit -qam 'Greet louder'
+# setup: printf 'Demo\nIt explains.\nMIT.\n' > "$REPO/README.md" && git -C "$REPO" -c user.name=Demo -c user.email=demo@example.com commit -qam 'Mention the license'
+# setup: printf 'fn main() {\n    println!("Hello!");\n    println!("1 2 3");\n}\n' > "$REPO/src/main.rs" && git -C "$REPO" -c user.name=Demo -c user.email=demo@example.com commit -qam 'Count to three'
+text Repos
+click Repos
+text Add repo
+click demo · main
+text History · demo
+text Count to three
+text Greet louder
+text Mention the license
+text Explain the demo
+text Start the demo
+shot repo
+click Show files of demo
+click README.md
+text History · README.md
+text Mention the license
+text Explain the demo
+text Start the demo
+notext Greet louder
+notext Count to three
+shot file-a
+click src
+click main.rs
+text History · src/main.rs
+text Count to three
+text Greet louder
+notext Mention the license
+notext Explain the demo
+shot file-b
+click Count to three
+textmatch main\.rs @ [0-9a-f]{7}
+text Close README.md
+text Close main.rs
+text History · src/main.rs
+settled
+shot commit
+click Hide history
+notext History · src/main.rs
+restart
+textmatch main\.rs @ [0-9a-f]{7}
+text Close README.md
+text Close main.rs
+notext History · src/main.rs
+shot restored
+click Show history
+text History · src/main.rs
+sql SELECT count(*) FROM entities WHERE kind = 'ui_state' AND id = 'sidebar' AND body LIKE '%"type":"commit"%' => 1
+key Escape
+# Back to the file's tab: the diff's tab is gone from what's kept.
+sql SELECT count(*) FROM entities WHERE kind = 'ui_state' AND id = 'sidebar' AND body LIKE '%"type":"commit"%' => 0
+text History · src/main.rs

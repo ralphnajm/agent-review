@@ -17,12 +17,13 @@ use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use super::board::Rail;
 use super::empty::empty_state;
 use super::files::{FileEvent, FilesPanel};
+use super::resize_handle::{Side, pane_toggle};
 use super::sidebar::{chevron, path_name};
 use super::workspace::WorkspaceView;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_repo::worktree::{self, Listed};
-use ar_store::ui_state::{RepoPage, SidebarGroup, SidebarState};
+use ar_store::ui_state::{Pane, RepoPage, SidebarGroup, SidebarState};
 
 /// A repo's remote and worktrees, as last read for its overview.
 #[derive(Debug, Clone, Default)]
@@ -73,6 +74,7 @@ impl WorkspaceView {
         {
             self.read_repo_facts(&repo, cx);
         }
+        self.prepare_repo_tabs(cx);
     }
 
     /// Puts Repos back as it was: the file open, or the overview.
@@ -82,10 +84,9 @@ impl WorkspaceView {
             self.sidebar.repo_page = None;
             return;
         }
-        let panel = self.repo_panel(&page.repo, cx);
-        if let Some(file) = page.file {
-            panel.update(cx, |panel, cx| panel.reveal(file, None, cx));
-        }
+        self.repo_panel(&page.repo, cx);
+        self.restore_tabs(&page.repo, page.file);
+        self.tab_shown(&page.repo, cx);
     }
 
     /// Notes in `sidebar` the folders open in each repo's tree and the file open in Repos.
@@ -94,9 +95,6 @@ impl WorkspaceView {
             sidebar.expanded.retain(|group| !matches!(group, SidebarGroup::RepoFolder(of, _) if of == repo));
             let open = panel.read(cx).expanded().iter();
             sidebar.expanded.extend(open.map(|path| SidebarGroup::RepoFolder(repo.clone(), path.clone())));
-        }
-        if let Some(page) = &mut sidebar.repo_page {
-            page.file = self.repo_files.get(&page.repo).and_then(|panel| panel.read(cx).open_path().map(str::to_owned));
         }
     }
 
@@ -123,10 +121,8 @@ impl WorkspaceView {
         });
         let at = repo.to_path_buf();
         cx.subscribe(&panel, move |this, _, event: &FileEvent, cx| match event {
-            FileEvent::Opened(path) => {
-                this.sidebar.repo_page = Some(RepoPage { repo: at.clone(), file: Some(path.clone()) });
-                cx.notify();
-            }
+            FileEvent::Opened(path) => this.open_file_tab(&at, path, cx),
+            FileEvent::Back => this.close_active_tab(cx),
         })
         .detach();
         cx.observe(&panel, |_, _, cx| cx.notify()).detach();
@@ -137,8 +133,8 @@ impl WorkspaceView {
     /// Opens `path` of `repo` in Repos, as a file picked from its tree.
     pub(super) fn open_repo_file(&mut self, repo: &Path, path: String, cx: &mut Context<Self>) {
         let panel = self.repo_panel(repo, cx);
-        panel.update(cx, |panel, cx| panel.reveal(path.clone(), None, cx));
-        self.sidebar.repo_page = Some(RepoPage { repo: repo.to_path_buf(), file: Some(path) });
+        self.open_file_tab(repo, &path, cx);
+        panel.update(cx, |panel, cx| panel.reveal(path, None, cx));
         self.show_rail(Rail::Repos, cx);
     }
 
@@ -154,20 +150,15 @@ impl WorkspaceView {
 
     /// Opens `repo`'s overview in Repos.
     pub(super) fn open_repo_overview(&mut self, repo: &Path, cx: &mut Context<Self>) {
-        if let Some(panel) = self.repo_files.get(repo) {
-            panel.update(cx, FilesPanel::close);
-        }
         self.sidebar.repo_page = Some(RepoPage { repo: repo.to_path_buf(), file: None });
+        self.show_overview(repo, cx);
         self.read_repo_facts(repo, cx);
         self.show_rail(Rail::Repos, cx);
     }
 
-    /// Closes the file open in Repos, back to its repo's overview.
+    /// Closes the tab showing in Repos (Escape): the one beside it shows, or the repo's overview.
     pub(super) fn close_repo_file(&mut self, cx: &mut Context<Self>) {
-        let Some(page) = &self.sidebar.repo_page else { return };
-        if let Some(panel) = self.repo_files.get(&page.repo) {
-            panel.update(cx, FilesPanel::close);
-        }
+        self.close_active_tab(cx);
     }
 
     /// Reads `repo`'s remote and worktrees again, in the background.
@@ -383,6 +374,9 @@ impl WorkspaceView {
             .text(Text::Sm, cx)
             .child(icon(IconName::FolderGit2, IconSize::Sm).text_color(cx.theme().muted_foreground))
             .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
+            .when(self.sidebar.repo_page.is_some(), |bar| {
+                bar.child(div().flex_1()).child(pane_toggle(Pane::RepoHistory, Side::Right, "history"))
+            })
             .into_any_element()
     }
 
@@ -401,17 +395,12 @@ impl WorkspaceView {
                 .child(empty_state(IconName::FolderGit2, title, hint, None, cx))
                 .into_any_element();
         };
-        let file = self
-            .repo_files
-            .get(&page.repo)
-            .cloned()
-            .and_then(|panel| panel.update(cx, |panel, cx| panel.render_file(None, window, cx)));
-        let body = file.unwrap_or_else(|| self.render_repo_overview(&page.repo, cx));
+        let body = self.render_repo_tabs(&page.repo, window, cx);
         div().flex_1().min_w_0().h_full().child(body).into_any_element()
     }
 
     /// A repo at a glance: where it is, its branch and remote, its worktrees and a way to its settings.
-    fn render_repo_overview(&self, repo: &Path, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_repo_overview(&self, repo: &Path, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let folder = self.folders.get(repo).map(|folder| folder.read(cx));
         let is_repo = folder.is_none_or(|folder| folder.info.root.is_some());

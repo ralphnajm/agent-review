@@ -23,6 +23,7 @@ use ar_data::{Action, Effect, Entity as _};
 use ar_repo::worktree::NotRemoved;
 use ar_store::git_content::{self, ContentRequest, GitContentAction};
 use ar_store::git_data::{self, GitAction, GitRequest, GitState};
+use ar_store::git_history::{self, GitHistoryAction, HistoryRequest};
 use ar_store::mcp::{self as mcp_data, McpAction, McpServer, McpSignIn};
 use ar_store::processes;
 use ar_store::thread_data;
@@ -450,6 +451,50 @@ impl GitConnector {
         Ok(actions)
     }
 
+    /// The histories Repos' panel asked for, read; and those kept for a repo
+    /// of `read` (folders just read, as their files or refs changed) read
+    /// again from the top when its `HEAD` moved.
+    fn histories(read: &[GitState], ctx: &Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError> {
+        let (requests, kept) = ctx.read(|read| Ok((git_history::requests(read)?, git_history::all(read)?)))?;
+        let mut actions: Vec<Box<dyn Action>> = Vec::new();
+        let mut done = Vec::new();
+        let answer = |root: &Path, path: Option<&str>, want: usize, kept: Option<&git_history::GitHistory>| {
+            let result = git_history::read(root, path, want, kept, now()).map(Box::new).map_err(|err| {
+                tracing::warn!("Couldn't read the history of {} from git: {err:#}", root.display());
+                format!("{err:#}")
+            });
+            Box::new(GitHistoryAction::Read { root: root.to_path_buf(), path: path.map(str::to_owned), want, result })
+                as Box<dyn Action>
+        };
+        for request in requests {
+            if ctx.is_stopping() {
+                return Ok(actions);
+            }
+            let held = kept.iter().find(|held| held.root == request.root && held.path == request.path);
+            actions.push(answer(&request.root, request.path.as_deref(), request.want, held));
+            done.push((request.root, request.path));
+        }
+        for held in &kept {
+            let followed = read.iter().any(|state| {
+                [&state.info.root, &state.info.worktree_of, &Some(state.folder.clone())]
+                    .into_iter()
+                    .flatten()
+                    .any(|folder| git_data::same_path(folder, &held.root))
+            });
+            if !followed || done.contains(&(held.root.clone(), held.path.clone())) {
+                continue;
+            }
+            if ctx.is_stopping() {
+                break;
+            }
+            if ar_repo::git::Repo::discover(&held.root).is_ok_and(|repo| repo.head() == held.head) {
+                continue;
+            }
+            actions.push(answer(&held.root, held.path.as_deref(), held.commits.len().max(git_history::PAGE), None));
+        }
+        Ok(actions)
+    }
+
     /// The reviews asked for (pinned, or read again), the merge claims
     /// checked, and the followed reviews read again where their branches
     /// moved: in a repository of `read` (folders just read, as their files
@@ -542,6 +587,7 @@ impl Connector for GitConnector {
             triggers: vec![
                 Trigger::Change(GitRequest::KIND),
                 Trigger::Change(ContentRequest::KIND),
+                Trigger::Change(HistoryRequest::KIND),
                 Trigger::Change(ReviewGitRequest::KIND),
                 Trigger::Change(MergeClaim::KIND),
             ],
@@ -576,6 +622,7 @@ impl Connector for GitConnector {
             actions.push(Box::new(GitAction::Read { state: Box::new(state), asked_at: started }));
         }
         actions.extend(self.fetch_content(ctx)?);
+        actions.extend(Self::histories(&read, ctx)?);
         actions.extend(self.reviews(&read, ctx)?);
         self.on_screen_due.set(None);
         Ok(actions)
@@ -752,6 +799,7 @@ mod tests {
                 "src/ui/hover_card.rs",
                 "src/ui/task_detail.rs",
                 "src/ui/lightbox.rs",
+                "src/ui/repo_history.rs",
                 "crates/ar-tasks/src/data.rs",
                 "crates/ar-tasks/src/review.rs",
                 "crates/ar-tasks/src/reviews.rs",
@@ -774,6 +822,7 @@ mod tests {
             "pinned::review_range",
             "git_content::fetch",
             "git_content::range",
+            "git_history::read(",
             "review_git::read(",
             "review_git::pin(",
             "review_git::check(",
@@ -796,7 +845,13 @@ mod tests {
                     stack.push(path);
                 } else if path.extension().is_some_and(|ext| ext == "rs") && !path.ends_with("src/connectors.rs") {
                     let text = std::fs::read_to_string(&path).unwrap();
-                    for call in ["review_git::read(", "review_git::pin(", "review_git::check(", "git_content::fetch("] {
+                    for call in [
+                        "review_git::read(",
+                        "review_git::pin(",
+                        "review_git::check(",
+                        "git_content::fetch(",
+                        "git_history::read(",
+                    ] {
                         assert!(!text.contains(call), "{} calls {call}", path.display());
                     }
                 }

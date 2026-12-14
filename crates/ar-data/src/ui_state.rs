@@ -477,6 +477,34 @@ pub struct RepoPage {
     pub file: Option<String>,
 }
 
+/// A tab of Repos' main area.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RepoTab {
+    /// A file of the repo, relative to it.
+    File { path: String },
+    /// What one commit changed in a file: its diff against the commit's first parent.
+    Commit { commit: String, path: String },
+}
+
+impl RepoTab {
+    /// The file's path, relative to the repo.
+    pub fn path(&self) -> &str {
+        match self {
+            Self::File { path } | Self::Commit { path, .. } => path,
+        }
+    }
+}
+
+/// The tabs open in a repo in Repos, left to right, and the one showing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RepoTabs {
+    pub tabs: Vec<RepoTab>,
+    /// The tab showing; none with the repo's overview showing.
+    pub active: Option<usize>,
+}
+
 /// The window-width ranges that have independent pane preferences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -498,6 +526,8 @@ pub enum Pane {
     /// A review, ticket or document beside a chat.
     #[serde(rename = "review_side")]
     ChatSide,
+    /// Repos' commit history, beside the file or diff open.
+    RepoHistory,
 }
 
 /// The sidebar's state: the section it shows, how it's laid out, what's open in it.
@@ -517,6 +547,9 @@ pub struct SidebarState {
     pub bot_worker: Option<(PathBuf, String)>,
     /// What Repos shows in the main area, once a repo or file was opened.
     pub repo_page: Option<RepoPage>,
+    /// The tabs open in each repo in Repos. A repo with none but a file in
+    /// `repo_page` (saved before tabs) opens that file as its one tab.
+    pub repo_tabs: BTreeMap<PathBuf, RepoTabs>,
     /// The document open in Documents, by its key (such as `DOC-3`).
     pub document: Option<String>,
     /// The project open in Projects, by its key (such as `p3`).
@@ -540,6 +573,7 @@ impl Default for SidebarState {
             history_query: String::new(),
             bot_worker: None,
             repo_page: None,
+            repo_tabs: BTreeMap::new(),
             document: None,
             project: None,
             review: None,
@@ -952,7 +986,18 @@ mod tests {
             history_open: true,
             history_query: "export".into(),
             bot_worker: Some((repo.clone(), "t1".into())),
-            repo_page: Some(RepoPage { repo, file: Some("src/main.rs".into()) }),
+            repo_page: Some(RepoPage { repo: repo.clone(), file: Some("src/main.rs".into()) }),
+            repo_tabs: [(
+                repo,
+                RepoTabs {
+                    tabs: vec![
+                        RepoTab::File { path: "src/main.rs".into() },
+                        RepoTab::Commit { commit: "1a2b3c4d".into(), path: "src/main.rs".into() },
+                    ],
+                    active: Some(1),
+                },
+            )]
+            .into(),
             document: Some("DOC-3".into()),
             project: Some("p3".into()),
             review: Some(3),
