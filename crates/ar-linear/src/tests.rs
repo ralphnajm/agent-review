@@ -3,13 +3,14 @@ use std::path::Path;
 
 use ar_data::{Actor, Hub};
 use ar_tasks::connection::ConnectionAction;
+use ar_tasks::hosted::open_remote_ids;
 use ar_tasks::{Assignee, Status};
 
 use super::*;
 
 fn answer(file: &str, status: u16) -> Response {
     let path = format!("{}/tests/fixtures/{file}", env!("CARGO_MANIFEST_DIR"));
-    Response { retry_after: None, status, body: std::fs::read_to_string(path).unwrap() }
+    Response::new(status, std::fs::read_to_string(path).unwrap())
 }
 
 fn data(file: &str) -> Value {
@@ -31,14 +32,11 @@ fn a_refused_key_is_rejected_and_other_failures_are_not() {
         let refused = parse(&answer("not_authenticated.json", status), "lin_api_x");
         assert!(matches!(&refused, Err(Failure::Rejected(message)) if message.contains("not authenticated")));
     }
-    let down = parse(&Response { retry_after: None, status: 503, body: "upstream down".into() }, "lin_api_x");
+    let down = parse(&Response::new(503, "upstream down"), "lin_api_x");
     assert!(matches!(down, Err(Failure::Failed(_))));
     // A malformed query is a 400 too, but it isn't the key's fault.
-    let bad = Response {
-        retry_after: None,
-        status: 400,
-        body: r#"{"errors":[{"message":"Syntax Error","extensions":{"code":"GRAPHQL_PARSE_FAILED"}}]}"#.into(),
-    };
+    let bad =
+        Response::new(400, r#"{"errors":[{"message":"Syntax Error","extensions":{"code":"GRAPHQL_PARSE_FAILED"}}]}"#);
     assert!(matches!(parse(&bad, "lin_api_x"), Err(Failure::Failed(_))));
 }
 
@@ -50,11 +48,7 @@ fn the_rate_limit_is_a_failure_to_try_again_not_a_refused_key() {
 
 #[test]
 fn what_linear_echoes_of_the_key_never_reaches_the_message() {
-    let response = Response {
-        retry_after: None,
-        status: 401,
-        body: r#"{"errors":[{"message":"bad key lin_api_SECRET"}]}"#.into(),
-    };
+    let response = Response::new(401, r#"{"errors":[{"message":"bad key lin_api_SECRET"}]}"#);
     let Err(Failure::Rejected(message)) = parse(&response, "lin_api_SECRET") else { panic!("not rejected") };
     assert!(!message.contains("SECRET"), "{message}");
 }
@@ -72,7 +66,10 @@ fn it_has_no_status_to_report_without_a_key() {
 fn the_reference_data_gives_each_teams_states_in_linears_order() {
     let found = wire::reference(&data("reference.json"));
     assert_eq!(found.viewer.as_ref().and_then(|viewer| viewer.login.as_deref()), Some("ada"));
-    let ww = &found.teams[0];
+    let states = wire::states(&data("states.json"));
+    assert_eq!(states.next, None);
+    let teams = wire::teams(states.found);
+    let ww = teams.iter().find(|team| team.id == WW).unwrap();
     let names: Vec<_> = ww.states.iter().map(|state| state.name.as_str()).collect();
     assert_eq!(names, ["Backlog", "Todo", "In Progress", "In Review", "QA", "Done", "Canceled"]);
     assert_eq!(found.users.len(), 3);
@@ -91,8 +88,9 @@ fn an_issue_is_read_with_its_comments_and_what_it_refers_to() {
     );
     assert_eq!(one.state.as_ref().map(|state| state.name.as_str()), Some("In Progress"));
     assert_eq!(one.updated - one.created, 9 * 24 * 60 * 60 + 60 * 60);
-    assert_eq!(page.comments.len(), 2);
-    assert_eq!(page.comments[0].issue, "iss-1");
+    let said = wire::comments(&data("issue_comments.json"));
+    assert_eq!(said.comments.len(), 2);
+    assert_eq!(said.comments[0].issue, "iss-1");
     // Only a `blocks` relation blocks; a related issue doesn't.
     assert_eq!((two.parent.as_deref(), two.blocked_by.as_slice()), (Some("iss-1"), ["iss-3".to_owned()].as_slice()));
     assert_eq!(two.description, "");
@@ -148,11 +146,29 @@ fn connected() -> Hub {
 /// One pull as the connector makes it, with the app's side read from `hub`: what it returns is
 /// applied as the connector, and the cursor comes back.
 fn pull(hub: &Hub, http: &Http, cursor: Cursor, now: i64, fresh: Vec<String>) -> Result<Cursor, Failure> {
+    pull_paced(&Pacer::new(Duration::ZERO), hub, http, cursor, now, fresh)
+}
+
+/// What the requests asked, the question without the key: one entry for each.
+fn bodies(dir: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(dir.join("state/fake-curl.bodies")).unwrap_or_default();
+    text.split("\n--\n").filter(|body| !body.trim().is_empty()).map(str::to_owned).collect()
+}
+
+/// [`pull`] through `pacer`, which is kept from one pull to the next as the connector's is.
+fn pull_paced(
+    pacer: &Pacer,
+    hub: &Hub,
+    http: &Http,
+    cursor: Cursor,
+    now: i64,
+    fresh: Vec<String>,
+) -> Result<Cursor, Failure> {
     let linked = hub.read(|read| connection(read, Host::Linear)).unwrap().unwrap();
     let stored = |id: &str| hub.read(|read| task_by_remote(read, Host::Linear, id)).unwrap().is_some();
     let open = || hub.read(|read| open_remote_ids(read, Host::Linear)).unwrap().into_iter().map(|(_, id)| id).collect();
     let mut env = Env { now, connection: &linked, cursor, stored: &stored, fresh, open: &open };
-    let actions = run(http, KEY, &mut env)?;
+    let actions = run(&Net { http, pacer, key: KEY }, &mut env)?;
     let connector = Actor::Connector { name: "linear".into() };
     for action in actions {
         hub.apply(&connector, &*action).unwrap();
@@ -169,10 +185,10 @@ fn the_import_goes_page_by_page_then_follows_changes_and_archives_what_is_gone()
     let dir = tempfile::tempdir().unwrap();
     let hub = connected();
 
-    // The first pull checks the key, reads the reference data and one page of issues.
+    // The first pull checks the key, reads the reference data (users, then states) and one page of issues.
     let http = linear(dir.path(), "");
     let cursor = pull(&hub, &http, Cursor::default(), NOW, Vec::new()).unwrap();
-    assert_eq!(asked(dir.path()), ["Workspace", "Reference", "Issues", "IssuesById"]);
+    assert_eq!(asked(dir.path()), ["Workspace", "Reference", "States", "Issues", "IssuesById"]);
     assert_eq!(cursor.import.as_ref().and_then(|import| import.after.as_deref()), Some("cursor-1"));
     assert!(cursor.teams.is_empty(), "the import isn't done");
     let one = task(&hub, "iss-1").unwrap();
@@ -187,9 +203,17 @@ fn the_import_goes_page_by_page_then_follows_changes_and_archives_what_is_gone()
     let two = task(&hub, "iss-2").unwrap();
     assert_eq!((two.parent, two.blocked_by.clone()), (Some(one.id), vec![task(&hub, "iss-3").unwrap().id]));
 
-    // The next page finishes the import: mid-import the key isn't asked about again.
+    // The comments of that page are read next, apart from its issues; mid-import the key isn't
+    // asked about again.
     let cursor = pull(&hub, &http, cursor, NOW + 1, Vec::new()).unwrap();
-    assert_eq!(&asked(dir.path())[4..], ["Issues"]);
+    assert_eq!(&asked(dir.path())[5..], ["IssueComments"]);
+    assert!(cursor.import.as_ref().is_some_and(|import| import.comments.is_none()));
+    // Then the next page of issues, and its comments finish the import.
+    let cursor = pull(&hub, &http, cursor, NOW + 2, Vec::new()).unwrap();
+    assert_eq!(&asked(dir.path())[6..], ["Issues"]);
+    assert!(cursor.import.as_ref().is_some_and(|import| import.issues_done && import.comments.is_some()));
+    let cursor = pull(&hub, &http, cursor, NOW + 3, Vec::new()).unwrap();
+    assert_eq!(&asked(dir.path())[7..], ["IssueComments"]);
     assert!(cursor.import.is_none() && cursor.teams.contains(WW) && cursor.issues_after.is_some());
     let four = task(&hub, "iss-4").unwrap();
     assert!(four.deleted && four.status == Status::Done, "archived and done there");
@@ -242,9 +266,10 @@ fn the_ticket_on_screen_is_read_again_and_answers_the_request_for_it() {
     let hub = connected();
     let http = linear(dir.path(), "");
     let mut cursor = Cursor::default();
-    for step in 0..2 {
+    for step in 0..4 {
         cursor = pull(&hub, &http, cursor, NOW + step, Vec::new()).unwrap();
     }
+    assert!(cursor.import.is_none(), "imported");
     let id = task(&hub, "iss-1").unwrap().id;
     hub.apply(&Actor::App, &HostedAction::Refresh { task: id }).unwrap();
     assert_eq!(hub.read(requests).unwrap().len(), 1);
@@ -275,9 +300,9 @@ fn a_rate_limit_and_a_refused_key_are_told_apart() {
     let limited = linear(dir.path(), "ratelimited");
     let error = pull(&hub, &limited, Cursor::default(), NOW, Vec::new()).unwrap_err();
     assert!(matches!(&error, Failure::Failed(message) if message.contains("rate limit")), "{error:?}");
+    let http = linear(dir.path(), "");
     let refused = run(
-        &linear(dir.path(), ""),
-        "lin_api_bad",
+        &Net { http: &http, pacer: &Pacer::new(Duration::ZERO), key: "lin_api_bad" },
         &mut Env {
             now: NOW,
             connection: &Connection::new(Host::Linear),
@@ -304,4 +329,353 @@ fn the_cursor_round_trips_and_a_team_dropped_from_the_scope_stops_being_followed
     assert!(cursor.busy(&more), "a team just chosen is imported at once");
     cursor.comments_page = Some("p".into());
     assert!(cursor.busy(&wanted), "a page to go is pulled at once");
+}
+
+/// The pulls an import takes (its pages, and their comments), the cursor at the end.
+fn imported(dir: &Path, hub: &Hub, http: &Http) -> Cursor {
+    let mut cursor = Cursor::default();
+    for step in 0..4 {
+        cursor = pull(hub, http, cursor, NOW + step, Vec::new()).unwrap();
+    }
+    assert!(cursor.import.is_none(), "imported: {:?}", asked(dir));
+    cursor
+}
+
+/// A quarter of Linear's cap of 10,000 points a query.
+const COMPLEXITY_BUDGET: f64 = 2_500.0;
+
+// Linear's complexity formula: a property is 0.1 point, an object 1, and a connection multiplies
+// what it holds by its page size (50 without one).
+#[derive(Debug)]
+struct Field {
+    name: String,
+    first: Option<f64>,
+    children: Vec<Field>,
+}
+
+fn tokens(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let (mut out, mut at) = (Vec::new(), 0);
+    while at < chars.len() {
+        match chars[at] {
+            '{' | '}' => {
+                out.push(chars[at].to_string());
+                at += 1;
+            }
+            '(' => {
+                let (start, mut depth) = (at, 0);
+                loop {
+                    depth += i32::from(chars[at] == '(') - i32::from(chars[at] == ')');
+                    if depth == 0 {
+                        break;
+                    }
+                    at += 1;
+                }
+                out.push(chars[start..=at].iter().collect());
+                at += 1;
+            }
+            c if c.is_whitespace() || c == ',' => at += 1,
+            _ => {
+                let start = at;
+                while at < chars.len() && !matches!(chars[at], '{' | '}' | '(' | ',') && !chars[at].is_whitespace() {
+                    at += 1;
+                }
+                out.push(chars[start..at].iter().collect());
+            }
+        }
+    }
+    out
+}
+
+fn selection(tokens: &[String], at: &mut usize) -> Vec<Field> {
+    let mut fields = Vec::new();
+    while tokens[*at] != "}" {
+        let name = tokens[*at].clone();
+        *at += 1;
+        let mut first = None;
+        if tokens[*at].starts_with('(') {
+            let args = &tokens[*at];
+            first = args
+                .split("first:")
+                .nth(1)
+                .and_then(|rest| rest.trim_start().split(|c: char| !c.is_ascii_digit()).next()?.parse::<f64>().ok());
+            *at += 1;
+        }
+        let mut children = Vec::new();
+        if tokens[*at] == "{" {
+            *at += 1;
+            children = selection(tokens, at);
+        }
+        fields.push(Field { name, first, children });
+    }
+    *at += 1;
+    fields
+}
+
+fn points(fields: &[Field]) -> f64 {
+    fields
+        .iter()
+        .map(|field| {
+            if field.children.is_empty() {
+                return 0.1;
+            }
+            let connection = field.children.iter().any(|child| child.name == "nodes");
+            if !connection {
+                return 1.0 + points(&field.children);
+            }
+            let size = field.first.unwrap_or(50.0);
+            field
+                .children
+                .iter()
+                .map(|child| {
+                    if child.name == "nodes" {
+                        size * (1.0 + points(&child.children))
+                    } else {
+                        1.0 + points(&child.children)
+                    }
+                })
+                .sum()
+        })
+        .sum()
+}
+
+/// What Linear would make of `query`: fragments spread, then the formula, rounded up.
+fn complexity(query: &str) -> f64 {
+    let (operation, fragments) = query.split_once("fragment ").unwrap_or((query, ""));
+    let mut operation = operation.to_owned();
+    if let (Some(start), Some(end)) = (fragments.find('{'), fragments.rfind('}')) {
+        let name = fragments.split_whitespace().next().unwrap();
+        operation = operation.replace(&format!("...{name}"), &fragments[start + 1..end]);
+    }
+    let tokens = tokens(&operation);
+    let mut at = tokens.iter().position(|token| token == "{").unwrap() + 1;
+    points(&selection(&tokens, &mut at)).ceil()
+}
+
+#[test]
+fn every_query_stays_under_a_quarter_of_linears_complexity_cap() {
+    let key = "k";
+    let teams = vec!["t".to_owned()];
+    let ids: Vec<String> = (0..queries::IDS_PER_REQUEST).map(|n| format!("id-{n}")).collect();
+    let asked = [
+        queries::workspace(key),
+        queries::reference(Some("c"), key),
+        queries::states(Some("c"), key),
+        queries::import_page(&teams, "2026-09-15T00:00:00Z", Some("c"), key),
+        queries::changed_issues(&teams, "2026-09-15T00:00:00Z", Some("c"), key),
+        queries::changed_comments(&teams, "2026-09-15T00:00:00Z", Some("c"), key),
+        queries::issue_comments(&ids, Some("c"), key),
+        queries::issues_by_id(&ids, None, key),
+        queries::issues_by_id(&ids, Some(&teams), key),
+    ];
+    for request in asked {
+        let body: Value = serde_json::from_str(request.body.as_deref().unwrap()).unwrap();
+        let (name, query) = (body["operationName"].as_str().unwrap(), body["query"].as_str().unwrap());
+        let cost = complexity(query);
+        assert!(cost <= COMPLEXITY_BUDGET, "{name} costs {cost} points");
+        assert!(cost > 1.0, "{name} is estimated");
+    }
+    // The check bites: the first reference query (250 teams with 100 states each) was far over
+    // the cap of 10,000.
+    let old = "query Reference($after: String) {
+  viewer { id name }
+  teams(first: 250) { nodes { id key name states(first: 100) { nodes { id name type color position } } } }
+}";
+    assert!(complexity(old) > 10_000.0, "{}", complexity(old));
+}
+
+#[test]
+fn an_answer_with_errors_is_not_stored_and_does_not_move_the_cursor() {
+    let partial = answer("issues_partial_error.json", 200);
+    assert!(partial.json().unwrap()["data"]["issues"]["nodes"][0]["description"].is_null());
+    let refused = answered(&partial, KEY);
+    assert!(matches!(&refused, Err(Failure::Failed(message)) if message.contains("Failed to load")), "{refused:?}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let hub = connected();
+    let cursor = imported(dir.path(), &hub, &linear(dir.path(), ""));
+    let before = task(&hub, "iss-1").unwrap();
+    assert_eq!(before.purpose, "The board should follow Linear.");
+
+    // The changes come with errors: nothing is stored, the description stays.
+    let http = linear(dir.path(), "partial");
+    let linked = hub.read(|read| connection(read, Host::Linear)).unwrap().unwrap();
+    let mut env = Env {
+        now: NOW + 60,
+        connection: &linked,
+        cursor: cursor.clone(),
+        stored: &|_| true,
+        fresh: Vec::new(),
+        open: &Vec::<String>::new,
+    };
+    let result = run(&Net { http: &http, pacer: &Pacer::new(Duration::ZERO), key: KEY }, &mut env);
+    assert!(matches!(&result, Err(Failure::Failed(_))), "{:?}", result.map(|actions| actions.len()));
+    assert_eq!(env.cursor, cursor, "the cursor stays where it was");
+    assert_eq!(task(&hub, "iss-1").unwrap(), before);
+}
+
+#[test]
+fn a_rate_limited_import_waits_and_resumes_from_its_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = connected();
+    let http = linear(dir.path(), "limit-once");
+    let pacer = Pacer::new(Duration::ZERO);
+    let first = pull_paced(&pacer, &hub, &http, Cursor::default(), NOW, Vec::new()).unwrap();
+    let cursor = pull_paced(&pacer, &hub, &http, first, NOW + 1, Vec::new()).unwrap();
+    assert_eq!(cursor.import.as_ref().and_then(|import| import.after.as_deref()), Some("cursor-1"));
+
+    // The second page of issues is answered with HTTP 429 and a Retry-After: the pull fails,
+    // and the pacer holds back.
+    let limited = pull_paced(&pacer, &hub, &http, cursor.clone(), NOW + 2, Vec::new()).unwrap_err();
+    assert!(matches!(&limited, Failure::Failed(message) if message.contains("rate limit")), "{limited:?}");
+    let until = pacer.held_until().expect("held after the limit");
+    let wait = until.saturating_duration_since(Instant::now());
+    assert!(wait > Duration::ZERO && wait <= Duration::from_secs(2), "{wait:?}");
+    assert!(task(&hub, "iss-4").is_none(), "nothing of the page that was refused is stored");
+
+    // While it's held, nothing is sent.
+    let sent = asked(dir.path()).len();
+    assert!(pull_paced(&pacer, &hub, &http, cursor.clone(), NOW + 3, Vec::new()).is_err());
+    assert_eq!(asked(dir.path()).len(), sent);
+
+    // When it ends the import resumes at the page it was at, not at the first.
+    pacer.release();
+    let resumed = pull_paced(&pacer, &hub, &http, cursor, NOW + 4, Vec::new()).unwrap();
+    assert!(task(&hub, "iss-4").is_some());
+    assert!(resumed.import.as_ref().is_some_and(|import| import.issues_done));
+    let pages: Vec<String> = bodies(dir.path()).into_iter().filter(|body| body.contains("query Issues(")).collect();
+    assert_eq!(pages.len(), 3, "the first page, the refused one, and its retry");
+    assert!(!pages[0].contains("cursor-1") && pages[1].contains("cursor-1") && pages[2].contains("cursor-1"));
+}
+
+#[test]
+fn an_issue_with_more_comments_than_a_page_has_them_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = connected();
+    let http = linear(dir.path(), "many-comments");
+    let mut cursor = pull(&hub, &http, Cursor::default(), NOW, Vec::new()).unwrap();
+    // The comments are read after the issues, a page at a time, before the next page of issues.
+    cursor = pull(&hub, &http, cursor, NOW + 1, Vec::new()).unwrap();
+    let step = cursor.import.as_ref().and_then(|import| import.comments.as_ref()).expect("a page of comments to go");
+    assert_eq!(step.after.as_deref(), Some("comments-2"));
+    cursor = pull(&hub, &http, cursor, NOW + 2, Vec::new()).unwrap();
+    let import = cursor.import.as_ref().unwrap();
+    assert!(import.comments.is_none() && import.after.as_deref() == Some("cursor-1"));
+    let one = task(&hub, "iss-1").unwrap();
+    let said = hub
+        .read(|read| ar_tasks::data::history(read, one.id))
+        .unwrap()
+        .iter()
+        .filter(|entry| matches!(entry.change, ar_tasks::history::Change::Comment { .. }))
+        .count();
+    assert_eq!(said, 35, "all of them, not the first page");
+}
+
+#[test]
+fn a_team_turned_off_mid_import_is_not_fetched_any_more() {
+    const OPS: &str = "b84e1d7c-62a9-4f30-a1d5-3c7e90f2b684";
+    let dir = tempfile::tempdir().unwrap();
+    let hub = connected();
+    hub.apply(&Actor::Operator, &ConnectionAction::SetTeam { host: Host::Linear, team: OPS.into(), on: true }).unwrap();
+    let http = linear(dir.path(), "");
+    let cursor = pull(&hub, &http, Cursor::default(), NOW, Vec::new()).unwrap();
+    let first = bodies(dir.path()).into_iter().find(|body| body.contains("query Issues(")).unwrap();
+    assert!(first.contains(WW) && first.contains(OPS));
+
+    hub.apply(&Actor::Operator, &ConnectionAction::SetTeam { host: Host::Linear, team: OPS.into(), on: false })
+        .unwrap();
+    let cursor = pull(&hub, &http, cursor, NOW + 1, Vec::new()).unwrap();
+    let import = cursor.import.as_ref().unwrap();
+    assert_eq!(import.teams, [WW]);
+    let asked_now = bodies(dir.path());
+    let last = asked_now.last().unwrap();
+    // It starts again for the team that's left: its page cursor was for the question about both.
+    assert!(last.contains("query Issues(") && last.contains(WW), "{last}");
+    assert!(!last.contains(OPS) && !last.contains("cursor-1"), "{last}");
+}
+
+/// A stored ticket of team WW, remote id `id`.
+fn stored_ticket(id: &str, n: u32) -> PulledTicket {
+    PulledTicket {
+        id: id.into(),
+        key: format!("WW-{n}"),
+        url: None,
+        team: WW.into(),
+        title: format!("Ticket {n}"),
+        description: String::new(),
+        state: None,
+        assignee: None,
+        creator: None,
+        subscribers: Vec::new(),
+        priority: 3,
+        parent: None,
+        blocked_by: Vec::new(),
+        previous_keys: Vec::new(),
+        created: 1_000,
+        updated: 2_000,
+        archived: false,
+    }
+}
+
+/// `count` tickets `t-01`.. stored as a pull stores them.
+fn store_tickets(hub: &Hub, count: u32) -> Vec<String> {
+    let ids: Vec<String> = (1..=count).map(|n| format!("t-{n:02}")).collect();
+    let mut page = Pulled::new(Host::Linear);
+    page.tickets = ids.iter().zip(1..).map(|(id, n)| stored_ticket(id, n)).collect();
+    hub.apply(&Actor::Connector { name: "linear".into() }, &HostedAction::store(page)).unwrap();
+    ids
+}
+
+/// A cursor of an import that's done, whose times are `at`.
+fn following(at: i64) -> Cursor {
+    Cursor {
+        teams: [WW.to_owned()].into(),
+        issues_after: Some(at),
+        comments_after: Some(at),
+        reference_at: at,
+        archive_at: at,
+        ..Cursor::default()
+    }
+}
+
+#[test]
+fn a_batch_of_refreshes_answers_only_the_requests_it_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = connected();
+    let http = linear(dir.path(), "");
+    let ids = store_tickets(&hub, 26);
+    for id in &ids {
+        hub.apply(&Actor::App, &HostedAction::Refresh { task: task(&hub, id).unwrap().id }).unwrap();
+    }
+    assert_eq!(hub.read(requests).unwrap().len(), 26);
+    // The hub stamps a request with the real time, so a read that starts after that answers it.
+    let later = jiff::Timestamp::now().as_second() + 1;
+    // A read names at most a batch of ids: the rest of the queue is left.
+    let cursor = pull(&hub, &http, following(later), later, ids.clone()).unwrap();
+    let left = hub.read(requests).unwrap();
+    assert_eq!(left.len(), 1, "{}", ids.len());
+    assert_eq!(left[0].task, task(&hub, "t-26").unwrap().id);
+    // The next read has it.
+    pull(&hub, &http, cursor, later + 1, vec!["t-26".into()]).unwrap();
+    assert_eq!(hub.read(requests).unwrap().len(), 0);
+}
+
+#[test]
+fn the_archive_pass_goes_on_where_it_was_though_the_tickets_it_archived_are_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = connected();
+    let http = linear(dir.path(), "");
+    let ids = store_tickets(&hub, 30);
+    let later = jiff::Timestamp::now().as_second() + 1;
+    // Linear returns none of the first batch of 25 (it answers about other issues): archived.
+    let cursor = pull(&hub, &http, Cursor { archive_at: 0, ..following(later) }, later, Vec::new()).unwrap();
+    assert!(ids[..25].iter().all(|id| task(&hub, id).unwrap().deleted));
+    assert!(ids[25..].iter().all(|id| !task(&hub, id).unwrap().deleted), "not asked about yet");
+    assert_eq!(cursor.archive_after.as_deref(), Some("t-25"));
+    // The next batch starts after the last id asked about, not 25 rows into what's left.
+    let cursor = pull(&hub, &http, cursor, later + 1, Vec::new()).unwrap();
+    let batch = bodies(dir.path()).into_iter().rfind(|body| body.contains("query IssuesById(")).unwrap();
+    assert!(batch.contains("t-26") && batch.contains("t-30") && !batch.contains("t-25"), "{batch}");
+    assert!(ids.iter().all(|id| task(&hub, id).unwrap().deleted), "all checked");
+    assert_eq!((cursor.archive_after, cursor.archive_at), (None, later + 1));
 }

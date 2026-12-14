@@ -97,6 +97,12 @@ It applies pulled actions as `Actor::Connector` and saves the cursor after the b
 Pull actions must be replayable if the app stops partway through a batch. Connectors report
 availability to pause work offline or while sign-in is required.
 
+A connector that talks to a web API sends every request through an `ar_http::pace::Pacer`, so a
+sync is many small requests, spaced out and one at a time, which slow down as the provider's
+rate-limit headers run low and stop for a while after its limit is reached. The pacer sleeps, so
+it only runs on the connector's worker, never on the UI thread; a pull that fails stores nothing
+and keeps its cursor, so the next one resumes where it was.
+
 Each worker takes its outbox effects in insertion order. A retry holds the head of the queue
 until its persisted deadline, with exponential backoff and jitter. Exhausted effects stay in
 the outbox as failed. After an interrupted push, the worker can send the same effect ID again,

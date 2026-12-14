@@ -1,6 +1,8 @@
 //! Linear's answers, read into what `ar_tasks::hosted` stores. Anything the
 //! answer lacks is left out rather than guessed: an issue without an id isn't one.
 
+use std::collections::BTreeMap;
+
 use ar_tasks::connection::WorkflowState;
 use ar_tasks::hosted::{PulledComment, PulledPerson, PulledTeam, PulledTicket};
 use serde_json::Value;
@@ -46,47 +48,83 @@ fn state(value: &Value) -> Option<WorkflowState> {
     })
 }
 
-/// What a reference read found.
+/// What a reference read found: the viewer and a page of users.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Reference {
     pub viewer: Option<PulledPerson>,
-    pub teams: Vec<PulledTeam>,
     pub users: Vec<PulledPerson>,
     pub next_users: Option<String>,
 }
 
+/// Where the next page starts, when there is one.
+fn next(info: &Value) -> Option<String> {
+    if info["hasNextPage"].as_bool() == Some(true) { text(&info["endCursor"]) } else { None }
+}
+
 pub fn reference(data: &Value) -> Reference {
-    let teams = nodes(&data["teams"]).filter_map(|team| {
-        let id = text(&team["id"])?;
-        // In Linear's order, which its positions give.
-        let mut states: Vec<(f64, WorkflowState)> = nodes(&team["states"])
-            .filter_map(|node| Some((node["position"].as_f64().unwrap_or(0.0), state(node)?)))
-            .collect();
-        states.sort_by(|a, b| a.0.total_cmp(&b.0));
-        Some(PulledTeam { id, states: states.into_iter().map(|(_, state)| state).collect() })
-    });
-    let info = &data["users"]["pageInfo"];
     Reference {
         viewer: person(&data["viewer"]),
-        teams: teams.collect(),
         users: nodes(&data["users"]).filter_map(person).collect(),
-        next_users: if info["hasNextPage"].as_bool() == Some(true) { text(&info["endCursor"]) } else { None },
+        next_users: next(&data["users"]["pageInfo"]),
     }
 }
 
-/// A page of issues with their comments.
+/// A workflow state, the team it's of, and where it is in the team's order.
+#[derive(Debug, PartialEq)]
+pub struct Positioned {
+    pub team: String,
+    pub position: f64,
+    pub state: WorkflowState,
+}
+
+/// A page of workflow states.
+#[derive(Debug, Default, PartialEq)]
+pub struct States {
+    pub found: Vec<Positioned>,
+    pub next: Option<String>,
+}
+
+pub fn states(data: &Value) -> States {
+    let connection = &data["workflowStates"];
+    let found = nodes(connection)
+        .filter_map(|node| {
+            Some(Positioned {
+                team: text(&node["team"]["id"])?,
+                position: node["position"].as_f64().unwrap_or(0.0),
+                state: state(node)?,
+            })
+        })
+        .collect();
+    States { found, next: next(&connection["pageInfo"]) }
+}
+
+/// The teams' states, gathered from all the pages, each team's in Linear's order (its positions).
+pub fn teams(found: Vec<Positioned>) -> Vec<PulledTeam> {
+    let mut by_team: BTreeMap<String, Vec<(f64, WorkflowState)>> = BTreeMap::new();
+    for Positioned { team, position, state } in found {
+        by_team.entry(team).or_default().push((position, state));
+    }
+    by_team
+        .into_iter()
+        .map(|(id, mut states)| {
+            states.sort_by(|a, b| a.0.total_cmp(&b.0));
+            PulledTeam { id, states: states.into_iter().map(|(_, state)| state).collect() }
+        })
+        .collect()
+}
+
+/// A page of issues. Their comments are asked for apart.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Issues {
     pub tickets: Vec<PulledTicket>,
-    pub comments: Vec<PulledComment>,
     /// Where the next page starts, when there is one.
     pub next: Option<String>,
 }
 
-fn comment(node: &Value, issue: Option<&str>) -> Option<PulledComment> {
+fn comment(node: &Value) -> Option<PulledComment> {
     Some(PulledComment {
         id: text(&node["id"])?,
-        issue: issue.map(str::to_owned).or_else(|| text(&node["issue"]["id"]))?,
+        issue: text(&node["issue"]["id"])?,
         url: text(&node["url"]),
         author: text(&node["user"]["id"]),
         body: text(&node["body"]).unwrap_or_default(),
@@ -126,11 +164,9 @@ pub fn issues(data: &Value) -> Issues {
     let mut page = Issues::default();
     for node in nodes(connection) {
         let Some(found) = ticket(node) else { continue };
-        page.comments.extend(nodes(&node["comments"]).filter_map(|node| comment(node, Some(&found.id))));
         page.tickets.push(found);
     }
-    let info = &connection["pageInfo"];
-    page.next = if info["hasNextPage"].as_bool() == Some(true) { text(&info["endCursor"]) } else { None };
+    page.next = next(&connection["pageInfo"]);
     page
 }
 
@@ -145,10 +181,9 @@ pub struct Comments {
 
 pub fn comments(data: &Value) -> Comments {
     let connection = &data["comments"];
-    let info = &connection["pageInfo"];
     Comments {
-        comments: nodes(connection).filter_map(|node| comment(node, None)).collect(),
-        next: if info["hasNextPage"].as_bool() == Some(true) { text(&info["endCursor"]) } else { None },
+        comments: nodes(connection).filter_map(comment).collect(),
+        next: next(&connection["pageInfo"]),
         newest: nodes(connection).filter_map(|node| seconds(&node["updatedAt"])).max(),
     }
 }

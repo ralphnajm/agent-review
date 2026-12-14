@@ -107,6 +107,8 @@ pub struct Pulled {
     pub missing: Vec<String>,
     /// When the read that found it started (Unix seconds): refresh requests asked before it are answered.
     pub asked_at: Option<i64>,
+    /// The remote ids that read asked for: only the refresh requests for these are answered by it.
+    pub asked: Vec<String>,
 }
 
 impl Pulled {
@@ -121,6 +123,7 @@ impl Pulled {
             comments: Vec::new(),
             missing: Vec::new(),
             asked_at: None,
+            asked: Vec::new(),
         }
     }
 }
@@ -163,6 +166,16 @@ pub fn open_remote_ids(read: &Reader<'_>, host: Host) -> Result<Vec<(TaskId, Str
     Ok(found.into_iter().filter_map(|task| Some((task.id, task.remote?.id?))).collect())
 }
 
+/// The ids of the open hosted tickets of `host` whose scope (a Linear team) is in `scopes`.
+pub fn open_remote_ids_in(read: &Reader<'_>, host: Host, scopes: &BTreeSet<String>) -> Result<Vec<String>, Error> {
+    let found = read.filter::<Task>(
+        "json_extract(body, '$.remote.host') = ?2 AND json_extract(body, '$.deleted') IS NOT 1",
+        &[&host.key()],
+    )?;
+    let in_scope = |remote: &Remote| remote.scope.as_ref().is_some_and(|scope| scopes.contains(scope));
+    Ok(found.into_iter().filter_map(|task| task.remote.filter(in_scope)?.id).collect())
+}
+
 /// Changes a connector makes from what its host said, and the asks to read again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostedAction {
@@ -201,7 +214,9 @@ impl Action for HostedAction {
                     return Err(Refused::NotAllowed("Only the app asks for a ticket to be read again".into()));
                 }
                 let found = tx.read().get::<Task>(&task.key()).map_err(invalid)?;
-                if found.is_none_or(|task| task.remote.is_none()) {
+                let Some(remote) = found.and_then(|task| task.remote) else { return Ok(()) };
+                // A ticket of a team that's turned off isn't read any more.
+                if !synced_scope(&tx.read(), remote.host, remote.scope.as_deref()).map_err(invalid)? {
                     return Ok(());
                 }
                 tx.put(&HostRefreshRequest { task: *task, at: tx.now() });
@@ -209,6 +224,16 @@ impl Action for HostedAction {
             }
         }
     }
+}
+
+/// Whether what `host` has in `scope` (a Linear team's id) is synced: Linear's teams are
+/// chosen, one turned off stops being pulled, by its running import or by id.
+fn synced_scope(read: &Reader<'_>, host: Host, scope: Option<&str>) -> Result<bool, Error> {
+    if host != Host::Linear {
+        return Ok(true);
+    }
+    let Some(conn) = connection(read, host)?.filter(|conn| conn.on) else { return Ok(false) };
+    Ok(scope.is_some_and(|team| conn.scope.teams.contains(team)))
 }
 
 fn store(tx: &mut Tx<'_>, host: Host, pulled: &Pulled) -> Result<(), Refused> {
@@ -222,29 +247,49 @@ fn store(tx: &mut Tx<'_>, host: Host, pulled: &Pulled) -> Result<(), Refused> {
         tx.put(&conn);
     }
     let people = store_people(tx, host, pulled)?;
+    // What a page asked before its team was turned off is not stored.
+    let tickets: Vec<&PulledTicket> = pulled
+        .tickets
+        .iter()
+        .filter(|ticket| host != Host::Linear || conn.scope.teams.contains(&ticket.team))
+        .collect();
     let mut ids = BTreeMap::new();
-    for ticket in &pulled.tickets {
+    for ticket in &tickets {
         let id = match task_by_remote(&tx.read(), host, &ticket.id).map_err(invalid)? {
             Some(task) => task.id,
             None => next_hosted_task(tx).map_err(invalid)?,
         };
         ids.insert(ticket.id.clone(), id);
     }
-    for ticket in &pulled.tickets {
+    for ticket in &tickets {
         store_ticket(tx, host, &conn, &people, &ids, ticket)?;
     }
-    store_comments(tx, host, &people, &ids, pulled)?;
+    store_comments(tx, host, &conn, &people, &ids, pulled)?;
     for id in &pulled.missing {
         archive(tx, host, id)?;
     }
     if let Some(asked_at) = pulled.asked_at {
         for request in requests(&tx.read()).map_err(invalid)? {
-            if request.at <= asked_at {
+            if request.at <= asked_at && answered(tx, host, pulled, &request)? {
                 tx.delete::<HostRefreshRequest>(&request.task.key());
             }
         }
     }
     Ok(())
+}
+
+/// Whether the read `pulled` answers `request`: it asked for that ticket, or nothing will (the
+/// ticket is gone, another host's, or of a team that's turned off). The rest of the queue waits.
+fn answered(tx: &Tx<'_>, host: Host, pulled: &Pulled, request: &HostRefreshRequest) -> Result<bool, Refused> {
+    let found = tx.read().get::<Task>(&request.task.key()).map_err(invalid)?;
+    let Some(remote) = found.and_then(|task| task.remote) else { return Ok(true) };
+    if remote.host != host {
+        return Ok(false);
+    }
+    if remote.id.as_ref().is_some_and(|id| pulled.asked.contains(id)) {
+        return Ok(true);
+    }
+    Ok(!synced_scope(&tx.read(), host, remote.scope.as_deref()).map_err(invalid)?)
 }
 
 /// The teams' states, from the reference data and from the states issues were in.
@@ -285,6 +330,14 @@ fn store_people(tx: &mut Tx<'_>, host: Host, pulled: &Pulled) -> Result<People, 
         match at {
             Some(at) => stored[at] = operator,
             None => stored.push(operator),
+        }
+        // An account is one person's: a teammate imported earlier who is the viewer now (the
+        // key was switched to theirs) is the operator, not them as well.
+        for person in stored.iter_mut().filter(|person| !person.is_operator()) {
+            if person.accounts.get(&host).is_some_and(|account| account.id == viewer.id) {
+                person.accounts.remove(&host);
+                tx.put(&*person);
+            }
         }
     }
     let viewer_id = pulled.viewer.as_ref().map(|viewer| viewer.id.as_str());
@@ -336,8 +389,11 @@ fn store_people(tx: &mut Tx<'_>, host: Host, pulled: &Pulled) -> Result<People, 
             }
         }
     }
+    // The operator last, so an account that two people carry (stored before this was kept
+    // unique) is the operator's.
     let mut people = People::new();
-    for person in &stored {
+    for person in stored.iter().filter(|person| !person.is_operator()).chain(stored.iter().filter(|p| p.is_operator()))
+    {
         if let Some(account) = person.accounts.get(&host) {
             people.insert(account.id.clone(), person.id.clone());
         }
@@ -584,6 +640,7 @@ fn changes(host: Host, old: &Task, new: &Task) -> Vec<Entry> {
 fn store_comments(
     tx: &mut Tx<'_>,
     host: Host,
+    conn: &Connection,
     people: &People,
     ids: &BTreeMap<String, TaskId>,
     pulled: &Pulled,
@@ -602,6 +659,12 @@ fn store_comments(
             None => task_by_remote(&tx.read(), host, issue).map_err(invalid)?.map(|task| task.id),
         };
         let Some(task) = task else { continue };
+        if host == Host::Linear {
+            let scope = tx.read().get::<Task>(&task.key()).map_err(invalid)?.and_then(|task| task.remote?.scope);
+            if !scope.is_some_and(|team| conn.scope.teams.contains(&team)) {
+                continue;
+            }
+        }
         let key = task.key();
         let kept: Vec<HistoryEntry> =
             tx.read().filter("json_extract(body, '$.task') = ?2", &[&key]).map_err(invalid)?;

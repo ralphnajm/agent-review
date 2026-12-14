@@ -147,6 +147,12 @@ same on Linux, macOS and Windows.
 - Ticket and review links in a conversation, such as AH-12 or Review CR-3, are links a screen reader can find and follow by their name.
 
 ### Fixed
+- Connecting Linear no longer fails with "query too complex". Linear is read gradually, in many small requests a fraction of its size limit, spaced at least 0.4 s apart and one at a time, with an issue's comments and a team's workflow states asked for on their own. Agent Hub slows down when Linear's rate-limit headers say little is left, and when Linear says its limit is reached it waits (a little longer each time) and picks up where it left off.
+- An issue with more than 30 comments gets all of them from Linear, not only the first 30.
+- A reply from Linear with an error in it is no longer stored, so a ticket's description isn't cleared by a read that failed.
+- A Linear team you turn off stops syncing at once, even in the middle of its first import, and its tickets aren't read again when you open them.
+- After you switch the Linear API key to a teammate's, their issues and comments are yours, no longer shown as the teammate's.
+- Opening many Linear tickets at once no longer loses requests to read some of them again, and the check for tickets that Linear no longer has no longer skips some after others were archived.
 - A ticket a bot made for another bot now shows its thread only under the bot it's assigned to in the sidebar, not under both.
 
 - A bot hears when a ticket is assigned to it, whether it was created for it or reassigned to it (by a bot, you, or a Linear sync): it gets a notice naming who assigned it, the ticket, its status and its priority, unless the bot did it itself. A bot given by name (`bot:Genie`) or by id reaches the same bot.

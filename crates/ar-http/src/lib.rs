@@ -5,12 +5,15 @@
 //! read it. No HTTP crate and no async runtime: a request blocks the thread
 //! it's made on, so make it on a connector's worker.
 
+use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use serde_json::Value;
+
+pub mod pace;
 
 /// Set (in debug builds) to the program that stands in for `curl`, for the
 /// UI checks, which must never reach a real service.
@@ -106,7 +109,10 @@ fn quoted(text: &str) -> String {
 pub struct Response {
     pub status: u16,
     pub body: String,
+    /// Seconds the service asked to wait before the next request (`Retry-After`).
     pub retry_after: Option<u64>,
+    /// The response headers, names in lower case (the last value of a repeated one).
+    pub headers: BTreeMap<String, String>,
 }
 
 impl fmt::Debug for Response {
@@ -116,11 +122,27 @@ impl fmt::Debug for Response {
             .field("status", &self.status)
             .field("body_len", &self.body.len())
             .field("retry_after", &self.retry_after)
+            .field("headers", &self.headers.len())
             .finish()
     }
 }
 
 impl Response {
+    /// An answer with `status` and `body` and no headers.
+    pub fn new(status: u16, body: impl Into<String>) -> Self {
+        Self { status, body: body.into(), retry_after: None, headers: BTreeMap::new() }
+    }
+
+    /// The header `name` (lower case), if the answer had it.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).map(String::as_str)
+    }
+
+    /// The header `name` as a number, if it is one.
+    pub fn header_number(&self, name: &str) -> Option<f64> {
+        self.header(name)?.trim().parse().ok()
+    }
+
     pub fn ok(&self) -> bool {
         (200..300).contains(&self.status)
     }
@@ -150,6 +172,18 @@ impl Response {
         let text: String = text.trim().chars().take(120).collect();
         if text.is_empty() { format!("HTTP {}", self.status) } else { text }
     }
+}
+
+/// curl's `%{header_json}`: an object of header names to lists of values.
+fn parse_headers(json: &str) -> BTreeMap<String, String> {
+    let Ok(Value::Object(found)) = serde_json::from_str::<Value>(json.trim()) else { return BTreeMap::new() };
+    found
+        .into_iter()
+        .filter_map(|(name, values)| {
+            let value = values.as_array().and_then(|values| values.last()).unwrap_or(&values).as_str()?.to_owned();
+            Some((name.to_ascii_lowercase(), value))
+        })
+        .collect()
 }
 
 /// `text` without `secret`.
@@ -206,7 +240,7 @@ impl Http {
         loop {
             let started = Command::new(&self.curl)
                 .args(["--silent", "--show-error", "--config", "-", "--max-time", timeout])
-                .args(["--write-out", "\nretry-after:%header{retry-after}\n%{http_code}"])
+                .args(["--write-out", "\nheaders:%{header_json}\n%{http_code}"])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -244,9 +278,10 @@ impl Http {
         let out = String::from_utf8_lossy(&output.stdout);
         let (body, status) = out.rsplit_once('\n').unwrap_or(("", &out));
         let status = status.trim().parse().map_err(|_| Error::Failed("Unreadable answer".into()))?;
-        let (body, retry_after) =
-            body.rsplit_once("\nretry-after:").map_or((body, None), |(body, delay)| (body, delay.trim().parse().ok()));
-        Ok(Response { status, body: body.to_owned(), retry_after })
+        let (body, headers) =
+            body.rsplit_once("\nheaders:").map_or((body, BTreeMap::new()), |(body, json)| (body, parse_headers(json)));
+        let retry_after = headers.get("retry-after").and_then(|delay| delay.trim().parse().ok());
+        Ok(Response { status, body: body.to_owned(), retry_after, headers })
     }
 }
 
@@ -307,11 +342,10 @@ mod tests {
 
     #[test]
     fn a_reason_is_short_and_never_has_the_secret() {
-        let response =
-            Response { retry_after: None, status: 400, body: format!("Echoed: Bearer tok_123 {}", "x".repeat(500)) };
+        let response = Response::new(400, format!("Echoed: Bearer tok_123 {}", "x".repeat(500)));
         let reason = response.reason("tok_123");
         assert!(!reason.contains("tok_123"));
         assert!(reason.chars().count() <= 120);
-        assert_eq!(Response { retry_after: None, status: 502, body: String::new() }.reason("t"), "HTTP 502");
+        assert_eq!(Response::new(502, "").reason("t"), "HTTP 502");
     }
 }

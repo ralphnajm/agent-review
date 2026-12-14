@@ -258,6 +258,19 @@ providers' limits for one user.
 Both connectors read the rate-limit headers of each response and return `RetryAfter` or lengthen
 their next pull when little is left.
 
+**Gradual.** A sync is many small, spaced requests, never a few big ones. Every request of a
+connector goes through one `ar_http::pace::Pacer` (free of any one provider, so the GitHub
+connector uses it as is): a minimum gap between requests (400 ms for Linear), one in flight at a
+time, a longer gap when the `X-RateLimit-*` headers (Linear's `-Requests-` and `-Complexity-`,
+GitHub's plain ones) say under a tenth is left, a hold until the reset when none is, and on a 429
+or a `RATELIMITED` body a hold of `Retry-After` (else 30 s, doubling to 15 min) with jitter. The
+pacer sleeps, so it's only called on the connector's worker, never the UI thread. A failed pull
+stores nothing and leaves the cursor, so the next one resumes from the page it was at. Every
+query is kept to a quarter of Linear's 10,000-point complexity cap (a test applies its formula to
+each): 25 issues a page without their comments, which are read apart (100 a page, all pages, for
+the issues just imported), and the workflow states apart from the teams. A reply with `errors` in
+it is a failure, even with `data`, and nothing of it is stored.
+
 **Initial import.** A pull with no cursor pages through everything in scope, oldest update first,
 100 items a page. Each page is one `HostedAction::Store` and then the cursor moves, so stopping the
 app midway loses at most a page, and that page is fetched again. Storing is an upsert by
@@ -731,9 +744,8 @@ detail is.
 
 ### 4. Linear pull: issues, comments and teammates
 
-- **Built** (AH-242). Limits it keeps: Linear's rate-limit headers aren't read (the curl helper returns
-  none), so a `RATELIMITED` answer is a failed pull that backs off; an issue's first 30 comments, 20
-  subscribers and 20 relations come with it (later comments arrive through the comment poll); an issue
+- **Built** (AH-242, corrected in AH-275: small paced queries, see "Pull"). Limits it keeps: an issue's
+  20 subscribers and 20 relations come with it, its comments are read apart, all of them; an issue
   something refers to is fetched one level deep, and only for chosen teams. Pulled changes never notify,
   route work or start an agent. The read-only rule is in `permissions::admit` and the page controls, each
   marked `until AH-243 (ticket 5)`.

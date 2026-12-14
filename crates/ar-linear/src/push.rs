@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use ar_data::Effect;
 use ar_data::sync::{Context, Outcome, SyncError};
+use ar_http::pace::{Paced, Pacer};
 use ar_http::{Http, Request, Response};
 use ar_tasks::hosted::linear_edits::{
     CommentCreate, CommentEdit, IssueEdit, IssueField, LinearEditAction, connection_on,
@@ -55,10 +56,13 @@ impl Edit {
     }
 }
 
-fn send_http(http: &Http, request: &Request, key: &str) -> Result<Response, SyncError> {
-    http.send(request).map_err(|error| match error {
-        ar_http::Error::Offline(_) => SyncError::Offline,
-        ar_http::Error::Failed(reason) => SyncError::Failed(ar_http::redact(&reason, key)),
+fn send_http(http: &Http, pacer: &Pacer, request: &Request, key: &str) -> Result<Response, SyncError> {
+    // Paced: it waits out the gap to the last request, on the sync worker (never the UI), and
+    // sends nothing while Linear has asked to be left alone.
+    pacer.send(http, request).map_err(|stopped| match stopped {
+        Paced::Held(_) => SyncError::Failed(LIMITED.into()),
+        Paced::Failed(ar_http::Error::Offline(_)) => SyncError::Offline,
+        Paced::Failed(ar_http::Error::Failed(reason)) => SyncError::Failed(ar_http::redact(&reason, key)),
     })
 }
 
@@ -105,7 +109,13 @@ fn allow_send(ctx: &Context<'_>, edit: &Edit) -> Result<bool, SyncError> {
     })?)
 }
 
-pub(super) fn send(http: &Http, key: &str, effect: &Effect, ctx: &Context<'_>) -> Result<Outcome, SyncError> {
+pub(super) fn send(
+    http: &Http,
+    pacer: &Pacer,
+    key: &str,
+    effect: &Effect,
+    ctx: &Context<'_>,
+) -> Result<Outcome, SyncError> {
     let Some(edit) = Edit::decode(effect) else {
         return Ok(Outcome::Rejected { message: "Unrecognized Linear edit".into() });
     };
@@ -128,7 +138,7 @@ pub(super) fn send(http: &Http, key: &str, effect: &Effect, ctx: &Context<'_>) -
             ("CommentUpdate", UPDATE, json!({"id": edit.comment, "input": {"body": edit.value}}), "commentUpdate")
         }
     };
-    let response = send_http(http, &request(operation, query, &variables, key), key)?;
+    let response = send_http(http, pacer, &request(operation, query, &variables, key), key)?;
     let data = match response.json() {
         Ok(data) => data,
         Err(error) if response.ok() => return Err(SyncError::Failed(error.to_string())),
@@ -140,7 +150,7 @@ pub(super) fn send(http: &Http, key: &str, effect: &Effect, ctx: &Context<'_>) -
         if let (Edit::Create(create), Outcome::Rejected { .. }) = (&edit, &outcome) {
             // A create can have committed before its response was lost. Look up
             // our UUID even if the provider did not name the duplicate error.
-            return verify_create(http, key, ctx, effect, create, outcome);
+            return verify_create(http, pacer, key, ctx, effect, create, outcome);
         }
         return Ok(outcome);
     }
@@ -163,6 +173,7 @@ fn identity(id: String, comment: &Value) -> RemoteId {
 
 fn verify_create(
     http: &Http,
+    pacer: &Pacer,
     key: &str,
     ctx: &Context<'_>,
     effect: &Effect,
@@ -170,7 +181,7 @@ fn verify_create(
     rejected: Outcome,
 ) -> Result<Outcome, SyncError> {
     let id = create.remote_id(effect).to_string();
-    let answer = send_http(http, &request("FindComment", COMMENT, &json!({"id": id}), key), key)?;
+    let answer = send_http(http, pacer, &request("FindComment", COMMENT, &json!({"id": id}), key), key)?;
     let data = answer.json().unwrap_or_default();
     let comment = &data["data"]["comment"];
     if answer.ok() && comment["id"] == id && comment["issue"]["id"] == create.issue {
@@ -193,11 +204,8 @@ mod tests {
 
     #[test]
     fn limits_use_the_provider_delay_and_permanent_refusals_do_not_retry() {
-        let mut response = Response {
-            status: 429,
-            body: include_str!("../tests/fixtures/ratelimited.json").into(),
-            retry_after: Some(17),
-        };
+        let mut response = Response::new(429, include_str!("../tests/fixtures/ratelimited.json"));
+        response.retry_after = Some(17);
         assert_eq!(
             failure(&response, "key"),
             Ok(Outcome::RetryAfter { delay: Duration::from_secs(17), message: LIMITED.into() })

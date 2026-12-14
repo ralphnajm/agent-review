@@ -6,13 +6,19 @@
 //! What it asks, and when (docs/integrations.md, "Pull"):
 //!
 //! - every pull checks the key (viewer and teams);
-//! - the reference data every 15 minutes;
+//! - the reference data every 15 minutes: the users, then the workflow states, a page each;
 //! - a team just chosen is imported first, a page of issues a pull: every open
-//!   issue, and those closed in the last 90 days;
+//!   issue, and those closed in the last 90 days, each page's comments read after it, a
+//!   page at a time, until all are;
 //! - after that, the issues and comments changed since the cursor, every minute;
 //! - the tickets on screen, or asked for, every 15 seconds;
 //! - every 15 minutes the open hosted tickets are asked for by id, and those
 //!   Linear no longer returns are archived here.
+//!
+//! Gradually: every query is small (see `queries`), and every request goes through one
+//! [`Pacer`], which keeps a gap between them, slows down when Linear's rate-limit headers
+//! say little is left, and holds back after its rate limit is reached. A pull that fails
+//! stores nothing and leaves the cursor where it was, so the next one resumes from there.
 
 mod push;
 mod queries;
@@ -25,10 +31,11 @@ use std::time::{Duration, Instant};
 
 use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, SyncError, Trigger};
 use ar_data::{Action, Effect, Entity as _};
+use ar_http::pace::{Paced, Pacer};
 use ar_http::{Http, Request, Response};
 use ar_tasks::connection::{Connection, Team, connection};
 use ar_tasks::hosted::{
-    HostRefreshRequest, HostedAction, Pulled, PulledTicket, open_remote_ids, requests, task_by_remote,
+    HostRefreshRequest, HostedAction, Pulled, PulledComment, PulledTicket, open_remote_ids_in, requests, task_by_remote,
 };
 use ar_tasks::{Account, ConnectionAction, Host, Task, TaskId};
 use serde::{Deserialize, Serialize};
@@ -44,6 +51,10 @@ const CLOSED_FOR: i64 = 90 * 24 * 60 * 60;
 /// Each change query asks from this long before the newest it has seen: storing is an upsert,
 /// so what comes twice changes nothing.
 const OVERLAP: i64 = 1;
+/// The least time between two requests to Linear.
+const MIN_GAP: Duration = Duration::from_millis(400);
+/// How many pages of comments a read of tickets by id follows (the rest come with the changes).
+const COMMENT_PAGES: usize = 5;
 /// How often the ticket on screen is read again.
 const ON_SCREEN_EVERY: Duration = Duration::from_secs(15);
 /// How often everything is looked at for changes.
@@ -82,8 +93,8 @@ fn error_code(response: &Response) -> Option<String> {
 fn refusal(response: &Response, key: &str) -> Failure {
     let code = error_code(response);
     let reason = response.reason(key);
-    if code.as_deref() == Some("RATELIMITED") {
-        return Failure::Failed("Linear's rate limit is reached, trying again later".into());
+    if code.as_deref() == Some("RATELIMITED") || response.status == 429 {
+        return Failure::Failed(LIMITED.into());
     }
     // Linear answers a bad key with 400 or 401 and an authentication error in the body.
     if response.unauthorized() || code.as_deref() == Some("AUTHENTICATION_ERROR") {
@@ -115,15 +126,50 @@ fn parse(response: &Response, key: &str) -> Result<Workspace, Failure> {
     Ok(Workspace { viewer: account, teams })
 }
 
-/// Sends `request` and returns its `data`.
-fn call(http: &Http, request: &Request, key: &str) -> Result<Value, Failure> {
-    let response = http.send(request).map_err(Failure::Unreachable)?;
-    let data = response.json().ok().map(|json| json["data"].clone()).filter(|data| !data.is_null());
+/// The `data` of an answer that has some and no `errors`: with errors (GraphQL can answer 200
+/// with part of the data and a null where a field failed) it isn't to be stored, a null
+/// description would clear the real one.
+fn answered(response: &Response, key: &str) -> Result<Value, Failure> {
+    let json = response.json().ok();
+    let errors = json.as_ref().is_some_and(|json| json["errors"].as_array().is_some_and(|errors| !errors.is_empty()));
+    let data = json.map(|json| json["data"].clone()).filter(|data| !data.is_null());
     match data {
-        Some(data) if response.ok() => Ok(data),
-        _ => Err(refusal(&response, key)),
+        Some(data) if response.ok() && !errors => Ok(data),
+        _ => Err(refusal(response, key)),
     }
 }
+
+/// How a pull talks to Linear: the key, and the one pacer every request goes through.
+pub struct Net<'a> {
+    pub http: &'a Http,
+    pub pacer: &'a Pacer,
+    pub key: &'a str,
+}
+
+impl Net<'_> {
+    /// Sends `request` and returns its `data`.
+    fn call(&self, request: &Request) -> Result<Value, Failure> {
+        let response = self.pacer.send(self.http, request).map_err(stopped)?;
+        answered(&response, self.key)
+    }
+
+    /// The comments of the issues `issues`, up to `pages` pages of them.
+    fn comments(&self, issues: &[String], pages: usize) -> Result<Vec<PulledComment>, Failure> {
+        let mut found = Vec::new();
+        let mut after: Option<String> = None;
+        for _ in 0..pages {
+            let page = wire::comments(&self.call(&queries::issue_comments(issues, after.as_deref(), self.key))?);
+            found.extend(page.comments);
+            after = page.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        Ok(found)
+    }
+}
+
+const LIMITED: &str = "Linear's rate limit is reached, trying again later";
 
 /// What the connector keeps between pulls (the engine saves it after each pull's actions).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,11 +198,13 @@ pub struct Cursor {
     #[serde(default)]
     pub reference_at: i64,
     /// When the open tickets were last checked for having disappeared, and where the pass
-    /// that's going on is in them.
+    /// that's going on is in them: the last id it asked about, as the tickets are asked about
+    /// in the order of their ids. (An offset would skip tickets once those already checked
+    /// were archived, which shrinks the list.)
     #[serde(default)]
     pub archive_at: i64,
     #[serde(default)]
-    pub archive_from: usize,
+    pub archive_after: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +215,20 @@ pub struct Import {
     pub started: i64,
     /// Issues closed before this aren't imported.
     pub since: i64,
+    pub after: Option<String>,
+    /// The comments of the page of issues just stored, which are read before the next page.
+    #[serde(default)]
+    pub comments: Option<CommentsStep>,
+    /// Every page of issues is read.
+    #[serde(default)]
+    pub issues_done: bool,
+}
+
+/// Reading the comments of some issues, a page at a time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentsStep {
+    /// The remote ids of the issues.
+    pub issues: Vec<String>,
     pub after: Option<String>,
 }
 
@@ -180,7 +242,7 @@ impl Cursor {
         self.import.is_some()
             || self.issues_page.is_some()
             || self.comments_page.is_some()
-            || self.archive_from > 0
+            || self.archive_after.is_some()
             || wanted.difference(&self.teams).next().is_some()
     }
 }
@@ -199,142 +261,224 @@ pub struct Env<'a> {
     pub open: &'a dyn Fn() -> Vec<String>,
 }
 
+/// The pull's stop for a request that wasn't sent or got no answer.
+fn stopped(paced: Paced) -> Failure {
+    match paced {
+        Paced::Held(_) => Failure::Failed(LIMITED.into()),
+        Paced::Failed(error) => Failure::Unreachable(error),
+    }
+}
+
+/// What a team turned off (or gone from Linear) stops: its import, and the pages of the changes
+/// being read, which were asked for with it.
+fn stop_unwanted(cursor: &mut Cursor, wanted: &BTreeSet<String>) {
+    let before = cursor.teams.len();
+    cursor.teams.retain(|team| wanted.contains(team));
+    if cursor.teams.len() != before {
+        // A page cursor belongs to the question it came from.
+        cursor.issues_page = None;
+        cursor.comments_page = None;
+    }
+    if let Some(import) = cursor.import.as_mut() {
+        let before = import.teams.len();
+        import.teams.retain(|team| wanted.contains(team));
+        if import.teams.len() != before {
+            import.after = None;
+            import.comments = None;
+            import.issues_done = false;
+        }
+    }
+    if cursor.import.as_ref().is_some_and(|import| import.teams.is_empty()) {
+        cursor.import = None;
+    }
+}
+
 /// One pull: what to store, with `env.cursor` moved on. Reads and writes nothing of the app
 /// itself.
-pub fn run(http: &Http, key: &str, env: &mut Env<'_>) -> Result<Vec<Box<dyn Action>>, Failure> {
+pub fn run(net: &Net<'_>, env: &mut Env<'_>) -> Result<Vec<Box<dyn Action>>, Failure> {
     let mut actions: Vec<Box<dyn Action>> = Vec::new();
     let host = Host::Linear;
     let mut wanted = env.connection.scope.teams.clone();
     let mid_work = env.cursor.busy(&wanted) && env.connection.viewer.is_some();
     // Mid-import the key isn't asked about again at every page.
     if !mid_work {
-        let Workspace { viewer, teams } = workspace(http, key)?;
+        let response = net.pacer.send(net.http, &queries::workspace(net.key)).map_err(stopped)?;
+        let Workspace { viewer, teams } = parse(&response, net.key)?;
         wanted.retain(|team| teams.iter().any(|known| known.id == *team));
+        // Another account's key: who the operator is gets read again now, not in a quarter of an hour.
+        if env.connection.viewer.as_ref().is_none_or(|known| known.id != viewer.id) {
+            env.cursor.reference_at = 0;
+        }
         actions.push(Box::new(ConnectionAction::Verified { host, viewer, teams, repos: Vec::new(), from_cli: false }));
     }
-    env.cursor.teams.retain(|team| wanted.contains(team));
+    stop_unwanted(&mut env.cursor, &wanted);
     if wanted.is_empty() || !env.connection.on {
         return Ok(actions);
     }
     let teams: Vec<String> = wanted.iter().cloned().collect();
 
     if env.cursor.reference_at == 0 || env.now - env.cursor.reference_at >= REFERENCE_EVERY {
-        actions.push(Box::new(read_reference(http, key)?));
+        actions.push(Box::new(read_reference(net)?));
         env.cursor.reference_at = env.now;
     }
 
     // The tickets on screen, or asked for, whatever else is going on.
     if !env.fresh.is_empty() {
-        let mut ids = env.fresh.clone();
-        ids.truncate(queries::IDS_PER_REQUEST);
-        let data = call(http, &queries::issues_by_id(&ids, None, key), key)?;
-        let page = wire::issues(&data);
-        let mut pulled = pulled(page.tickets, page.comments);
+        let ids: Vec<String> = env.fresh.iter().take(queries::IDS_PER_REQUEST).cloned().collect();
+        let page = wire::issues(&net.call(&queries::issues_by_id(&ids, Some(&teams), net.key))?);
+        let found: Vec<String> = page.tickets.iter().map(|ticket| ticket.id.clone()).collect();
+        let comments = if found.is_empty() { Vec::new() } else { net.comments(&found, COMMENT_PAGES)? };
+        let mut pulled = pulled(page.tickets, comments);
         pulled.asked_at = Some(env.now);
+        // Only the requests for what was asked here are answered: the rest of the queue waits.
+        pulled.asked = ids;
         actions.push(Box::new(HostedAction::store(pulled)));
     }
 
     if env.cursor.import.is_none() {
         let pending: Vec<String> = wanted.difference(&env.cursor.teams).cloned().collect();
         if !pending.is_empty() {
-            env.cursor.import =
-                Some(Import { teams: pending, started: env.now, since: env.now - CLOSED_FOR, after: None });
+            env.cursor.import = Some(Import {
+                teams: pending,
+                started: env.now,
+                since: env.now - CLOSED_FOR,
+                after: None,
+                comments: None,
+                issues_done: false,
+            });
         }
     }
     if let Some(import) = env.cursor.import.clone() {
-        // One page a pull: the cursor moves with each, so stopping loses at most a page.
-        let request = queries::import_page(&import.teams, &wire::iso(import.since), import.after.as_deref(), key);
-        let page = wire::issues(&call(http, &request, key)?);
-        store_page(http, key, env, &teams, &mut actions, page.tickets, page.comments)?;
-        if let Some(next) = page.next {
-            env.cursor.import = Some(Import { after: Some(next), ..import });
-        } else {
-            {
-                env.cursor.teams.extend(import.teams);
-                env.cursor.import = None;
-                env.cursor.issues_after.get_or_insert(import.started - OVERLAP);
-                env.cursor.comments_after.get_or_insert(import.started - OVERLAP);
-                env.cursor.archive_at = env.now;
-            }
-        }
+        import_step(net, env, &teams, &mut actions, import)?;
         return Ok(actions);
     }
 
     let imported: Vec<String> = env.cursor.teams.iter().cloned().collect();
+    let key = net.key;
     if let Some(after) = env.cursor.issues_after {
         let request =
             queries::changed_issues(&imported, &wire::iso(after - OVERLAP), env.cursor.issues_page.as_deref(), key);
-        let page = wire::issues(&call(http, &request, key)?);
+        let page = wire::issues(&net.call(&request)?);
         let newest = page.tickets.iter().map(|ticket| ticket.updated).max().unwrap_or(0);
         env.cursor.issues_newest = env.cursor.issues_newest.max(newest);
-        store_page(http, key, env, &teams, &mut actions, page.tickets, page.comments)?;
+        let referred = store_page(net, env, &teams, &mut actions, page.tickets)?;
+        if !referred.is_empty() {
+            // Issues a ticket refers to come without their comments, which the changes don't bring.
+            let comments = net.comments(&referred, COMMENT_PAGES)?;
+            actions.push(Box::new(HostedAction::store(pulled(Vec::new(), comments))));
+        }
         if let Some(next) = page.next {
             env.cursor.issues_page = Some(next);
         } else {
-            {
-                env.cursor.issues_after = Some(after.max(env.cursor.issues_newest));
-                env.cursor.issues_page = None;
-                env.cursor.issues_newest = 0;
-            }
+            env.cursor.issues_after = Some(after.max(env.cursor.issues_newest));
+            env.cursor.issues_page = None;
+            env.cursor.issues_newest = 0;
         }
     }
     if let Some(after) = env.cursor.comments_after {
         let request =
             queries::changed_comments(&imported, &wire::iso(after - OVERLAP), env.cursor.comments_page.as_deref(), key);
-        let page = wire::comments(&call(http, &request, key)?);
+        let page = wire::comments(&net.call(&request)?);
         env.cursor.comments_newest = env.cursor.comments_newest.max(page.newest.unwrap_or(0));
         actions.push(Box::new(HostedAction::store(pulled(Vec::new(), page.comments))));
         if let Some(next) = page.next {
             env.cursor.comments_page = Some(next);
         } else {
-            {
-                env.cursor.comments_after = Some(after.max(env.cursor.comments_newest));
-                env.cursor.comments_page = None;
-                env.cursor.comments_newest = 0;
-            }
+            env.cursor.comments_after = Some(after.max(env.cursor.comments_newest));
+            env.cursor.comments_page = None;
+            env.cursor.comments_newest = 0;
         }
     }
-    if env.now - env.cursor.archive_at >= ARCHIVE_EVERY || env.cursor.archive_from > 0 {
-        archive_pass(http, key, env, &mut actions)?;
+    if env.now - env.cursor.archive_at >= ARCHIVE_EVERY || env.cursor.archive_after.is_some() {
+        archive_pass(net, env, &mut actions)?;
     }
     Ok(actions)
 }
 
-fn pulled(tickets: Vec<PulledTicket>, comments: Vec<ar_tasks::hosted::PulledComment>) -> Pulled {
+/// One request of the import: a page of the issues, or a page of the comments of the issues
+/// just stored (all of them, however many an issue has). The cursor moves with each, so stopping
+/// loses at most a page.
+fn import_step(
+    net: &Net<'_>,
+    env: &mut Env<'_>,
+    teams: &[String],
+    actions: &mut Vec<Box<dyn Action>>,
+    mut import: Import,
+) -> Result<(), Failure> {
+    if let Some(step) = import.comments.take() {
+        let page = wire::comments(&net.call(&queries::issue_comments(&step.issues, step.after.as_deref(), net.key))?);
+        actions.push(Box::new(HostedAction::store(pulled(Vec::new(), page.comments))));
+        import.comments = page.next.map(|next| CommentsStep { issues: step.issues, after: Some(next) });
+    } else {
+        let request = queries::import_page(&import.teams, &wire::iso(import.since), import.after.as_deref(), net.key);
+        let page = wire::issues(&net.call(&request)?);
+        let mut issues: Vec<String> = page.tickets.iter().map(|ticket| ticket.id.clone()).collect();
+        issues.extend(store_page(net, env, teams, actions, page.tickets)?);
+        import.comments = (!issues.is_empty()).then_some(CommentsStep { issues, after: None });
+        match page.next {
+            Some(more) => import.after = Some(more),
+            None => import.issues_done = true,
+        }
+    }
+    if import.issues_done && import.comments.is_none() {
+        env.cursor.teams.extend(import.teams);
+        env.cursor.import = None;
+        env.cursor.issues_after.get_or_insert(import.started - OVERLAP);
+        env.cursor.comments_after.get_or_insert(import.started - OVERLAP);
+        env.cursor.archive_at = env.now;
+    } else {
+        env.cursor.import = Some(import);
+    }
+    Ok(())
+}
+
+fn pulled(tickets: Vec<PulledTicket>, comments: Vec<PulledComment>) -> Pulled {
     let mut pulled = Pulled::new(Host::Linear);
     pulled.tickets = tickets;
     pulled.comments = comments;
     pulled
 }
 
-/// The reference data: the viewer, the teams and their states, and the people (all their pages).
-fn read_reference(http: &Http, key: &str) -> Result<HostedAction, Failure> {
-    let mut found = wire::reference(&call(http, &queries::reference(None, key), key)?);
-    let mut next = found.next_users.take();
-    for _ in 1..queries::USER_PAGES {
-        let Some(after) = next else { break };
-        let more = wire::reference(&call(http, &queries::reference(Some(&after), key), key)?);
-        found.users.extend(more.users);
-        next = more.next_users;
-    }
+/// The reference data: the viewer and the people, then the teams' workflow states (all their
+/// pages, a request each).
+fn read_reference(net: &Net<'_>) -> Result<HostedAction, Failure> {
     let mut reference = Pulled::new(Host::Linear);
-    reference.teams = found.teams;
-    reference.people = found.users;
-    reference.viewer = found.viewer;
+    let mut after: Option<String> = None;
+    for page in 0..queries::REFERENCE_PAGES {
+        let found = wire::reference(&net.call(&queries::reference(after.as_deref(), net.key))?);
+        if page == 0 {
+            reference.viewer = found.viewer;
+        }
+        reference.people.extend(found.users);
+        after = found.next_users;
+        if after.is_none() {
+            break;
+        }
+    }
+    let mut states = Vec::new();
+    let mut after: Option<String> = None;
+    for _ in 0..queries::REFERENCE_PAGES {
+        let page = wire::states(&net.call(&queries::states(after.as_deref(), net.key))?);
+        states.extend(page.found);
+        after = page.next;
+        if after.is_none() {
+            break;
+        }
+    }
+    reference.teams = wire::teams(states);
     Ok(HostedAction::store(reference))
 }
 
 /// Adds a page of issues to `actions`, after the issues it refers to (parents and blockers not
-/// stored yet, of the chosen teams), which a ticket can only point at once they're stored.
+/// stored yet, of the chosen teams), which a ticket can only point at once they're stored. The
+/// ids of the issues it referred to are returned.
 fn store_page(
-    http: &Http,
-    key: &str,
+    net: &Net<'_>,
     env: &Env<'_>,
     teams: &[String],
     actions: &mut Vec<Box<dyn Action>>,
     tickets: Vec<PulledTicket>,
-    comments: Vec<ar_tasks::hosted::PulledComment>,
-) -> Result<(), Failure> {
+) -> Result<Vec<String>, Failure> {
     let here: BTreeSet<&str> = tickets.iter().map(|ticket| ticket.id.as_str()).collect();
     let mut missing: BTreeSet<String> = BTreeSet::new();
     for ticket in &tickets {
@@ -344,35 +488,43 @@ fn store_page(
             }
         }
     }
+    let mut referred_ids = Vec::new();
     if !missing.is_empty() {
         let ids: Vec<String> = missing.into_iter().take(queries::IDS_PER_REQUEST).collect();
-        let data = call(http, &queries::issues_by_id(&ids, Some(teams), key), key)?;
-        let referred = wire::issues(&data);
-        actions.push(Box::new(HostedAction::store(pulled(referred.tickets, referred.comments))));
+        let referred = wire::issues(&net.call(&queries::issues_by_id(&ids, Some(teams), net.key))?);
+        referred_ids = referred.tickets.iter().map(|ticket| ticket.id.clone()).collect();
+        actions.push(Box::new(HostedAction::store(pulled(referred.tickets, Vec::new()))));
     }
-    actions.push(Box::new(HostedAction::store(pulled(tickets, comments))));
-    Ok(())
+    actions.push(Box::new(HostedAction::store(pulled(tickets, Vec::new()))));
+    Ok(referred_ids)
 }
 
 /// Asks for a batch of the open hosted tickets by id: those returned are stored (their
 /// archived flag may have changed), those not returned are gone from Linear, so archived here.
-fn archive_pass(http: &Http, key: &str, env: &mut Env<'_>, actions: &mut Vec<Box<dyn Action>>) -> Result<(), Failure> {
-    let open = (env.open)();
-    let from = env.cursor.archive_from.min(open.len());
-    let batch: Vec<String> = open.iter().skip(from).take(queries::IDS_PER_REQUEST).cloned().collect();
+/// The batches go in the order of the ids, each after the last id of the one before.
+fn archive_pass(net: &Net<'_>, env: &mut Env<'_>, actions: &mut Vec<Box<dyn Action>>) -> Result<(), Failure> {
+    let mut open = (env.open)();
+    open.sort();
+    let after = env.cursor.archive_after.clone();
+    let batch: Vec<String> = open
+        .into_iter()
+        .filter(|id| after.as_ref().is_none_or(|after| id > after))
+        .take(queries::IDS_PER_REQUEST)
+        .collect();
     if !batch.is_empty() {
-        let found = wire::issues(&call(http, &queries::issues_by_id(&batch, None, key), key)?);
+        let found = wire::issues(&net.call(&queries::issues_by_id(&batch, None, net.key))?);
         let returned: BTreeSet<&str> = found.tickets.iter().map(|ticket| ticket.id.as_str()).collect();
         let mut gone = Pulled::new(Host::Linear);
         gone.missing = batch.iter().filter(|id| !returned.contains(id.as_str())).cloned().collect();
         gone.tickets = found.tickets;
         actions.push(Box::new(HostedAction::store(gone)));
     }
-    if from + batch.len() >= open.len() {
-        env.cursor.archive_at = env.now;
-        env.cursor.archive_from = 0;
-    } else {
-        env.cursor.archive_from = from + batch.len();
+    match batch.last() {
+        Some(last) if batch.len() == queries::IDS_PER_REQUEST => env.cursor.archive_after = Some(last.clone()),
+        _ => {
+            env.cursor.archive_at = env.now;
+            env.cursor.archive_after = None;
+        }
     }
     Ok(())
 }
@@ -391,7 +543,8 @@ pub struct LinearConnector {
     /// When to read the tickets on screen next, while there are some.
     on_screen_due: Cell<Option<Instant>>,
     pull_after_push: Cell<bool>,
-    rate_limit_until: Cell<Option<Instant>>,
+    /// Every request to Linear, the pull's and the push's, goes through it.
+    pacer: Pacer,
 }
 
 impl std::fmt::Debug for LinearConnector {
@@ -408,7 +561,7 @@ impl LinearConnector {
             on_screen: Arc::new(Vec::new),
             on_screen_due: Cell::new(None),
             pull_after_push: Cell::new(false),
-            rate_limit_until: Cell::new(None),
+            pacer: Pacer::new(MIN_GAP),
         }
     }
 
@@ -425,20 +578,33 @@ impl LinearConnector {
         self
     }
 
-    /// The issue ids of the hosted tickets on screen or asked for.
-    fn fresh(&self, ctx: &Context<'_>) -> Vec<String> {
-        let mut tasks: Vec<TaskId> = (self.on_screen)();
-        tasks.extend(ctx.read(requests).unwrap_or_default().into_iter().map(|request| request.task));
+    /// The issue ids of the Linear tickets among `tasks`, of the teams that are `on`: a ticket of
+    /// a team turned off isn't read.
+    fn issue_ids(ctx: &Context<'_>, mut tasks: Vec<TaskId>, on: &BTreeSet<String>) -> Vec<String> {
         tasks.sort();
         tasks.dedup();
         let mut ids = Vec::new();
         for task in tasks {
             let found = ctx.read(|read| read.get::<Task>(&task.key())).ok().flatten();
+            let remote = found.and_then(|task| task.remote).filter(|remote| remote.host == Host::Linear);
             ids.extend(
-                found.and_then(|task| task.remote).filter(|remote| remote.host == Host::Linear).and_then(|r| r.id),
+                remote.filter(|remote| remote.scope.as_ref().is_some_and(|team| on.contains(team))).and_then(|r| r.id),
             );
         }
         ids
+    }
+
+    /// The issue ids of the tickets asked for (not yet answered).
+    fn requested(ctx: &Context<'_>, on: &BTreeSet<String>) -> Vec<String> {
+        let asked = ctx.read(requests).unwrap_or_default().into_iter().map(|request| request.task).collect();
+        Self::issue_ids(ctx, asked, on)
+    }
+
+    /// The issue ids of the hosted tickets on screen or asked for.
+    fn fresh(&self, ctx: &Context<'_>, on: &BTreeSet<String>) -> Vec<String> {
+        let mut tasks: Vec<TaskId> = (self.on_screen)();
+        tasks.extend(ctx.read(requests).unwrap_or_default().into_iter().map(|request| request.task));
+        Self::issue_ids(ctx, tasks, on)
     }
 }
 
@@ -475,10 +641,13 @@ impl Connector for LinearConnector {
             .flatten()
             .filter(|connection| connection.on)
             .map(|connection| connection.scope.teams)?;
-        if let Some(until) = self.rate_limit_until.get().filter(|until| *until > Instant::now()) {
+        // Held back by Linear's rate limit: resumes when that ends, from the cursor.
+        if let Some(until) = self.pacer.held_until() {
             return Some(until);
         }
-        if self.pull_after_push.get() || Cursor::of(ctx.cursor()).busy(&wanted) {
+        // A request that a pull left unanswered (it asks for a batch of them) is for the next.
+        let waiting = !Self::requested(ctx, &wanted).is_empty();
+        if self.pull_after_push.get() || waiting || Cursor::of(ctx.cursor()).busy(&wanted) {
             return Some(Instant::now());
         }
         let deadline = (!(self.on_screen)().is_empty())
@@ -489,7 +658,7 @@ impl Connector for LinearConnector {
 
     fn pull(&self, ctx: &mut Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError> {
         let Some(key) = (self.key)() else { return Err(SyncError::NeedsSignIn) };
-        if self.rate_limit_until.get().is_some_and(|until| until > Instant::now()) {
+        if self.pacer.held_until().is_some() {
             return Err(SyncError::Failed(push::LIMITED.into()));
         }
         self.pull_after_push.set(false);
@@ -497,17 +666,18 @@ impl Connector for LinearConnector {
         let host = Host::Linear;
         let linked = ctx.read(|read| connection(read, host))?.unwrap_or_else(|| Connection::new(host));
         let stored = |id: &str| ctx.read(|read| task_by_remote(read, host, id)).ok().flatten().is_some();
-        let open =
-            || ctx.read(|read| open_remote_ids(read, host)).unwrap_or_default().into_iter().map(|(_, id)| id).collect();
+        // Only the teams that are on are checked for tickets that have gone.
+        let open = || ctx.read(|read| open_remote_ids_in(read, host, &linked.scope.teams)).unwrap_or_default();
         let mut env = Env {
             now: jiff::Timestamp::now().as_second(),
             connection: &linked,
             cursor: Cursor::of(ctx.cursor()),
             stored: &stored,
-            fresh: self.fresh(ctx),
+            fresh: self.fresh(ctx, &linked.scope.teams),
             open: &open,
         };
-        match run(&self.http, &key, &mut env) {
+        let net = Net { http: &self.http, pacer: &self.pacer, key: &key };
+        match run(&net, &mut env) {
             Ok(actions) => {
                 let cursor = serde_json::to_value(&env.cursor).ok();
                 ctx.set_cursor(cursor);
@@ -526,15 +696,12 @@ impl Connector for LinearConnector {
 
     fn push(&self, effect: &Effect, ctx: &Context<'_>) -> Result<Outcome, SyncError> {
         let Some(key) = (self.key)() else { return Err(SyncError::NeedsSignIn) };
-        if let Some(delay) = self.rate_limit_until.get().and_then(|until| until.checked_duration_since(Instant::now()))
-        {
+        if let Some(delay) = self.pacer.held_until().and_then(|until| until.checked_duration_since(Instant::now())) {
             return Ok(Outcome::RetryAfter { delay, message: push::LIMITED.into() });
         }
-        let outcome = push::send(&self.http, &key, effect, ctx)?;
-        match outcome {
-            Outcome::Done | Outcome::AlreadyApplied => self.pull_after_push.set(true),
-            Outcome::RetryAfter { delay, .. } => self.rate_limit_until.set(Instant::now().checked_add(delay)),
-            Outcome::Rejected { .. } => {}
+        let outcome = push::send(&self.http, &self.pacer, &key, effect, ctx)?;
+        if matches!(outcome, Outcome::Done | Outcome::AlreadyApplied) {
+            self.pull_after_push.set(true);
         }
         Ok(outcome)
     }

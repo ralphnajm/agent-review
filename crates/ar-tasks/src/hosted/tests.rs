@@ -71,11 +71,17 @@ fn comment(id: &str, issue: &str, author: Option<&str>, body: &str) -> PulledCom
     }
 }
 
-/// A hub with Linear connected, as the Settings do.
+/// A hub with Linear connected and the team `team-ww` chosen, as the Settings do.
 fn hub() -> Hub {
     let hub = Hub::in_memory().unwrap();
     hub.apply(&DataActor::App, &ConnectionAction::TokenSaved { host: LINEAR }).unwrap();
+    enable_team(&hub);
     hub
+}
+
+fn disable_team(hub: &Hub) {
+    let pick = ConnectionAction::SetTeam { host: LINEAR, team: "team-ww".into(), on: false };
+    hub.apply(&DataActor::Operator, &pick).unwrap();
 }
 
 fn page(tickets: Vec<PulledTicket>) -> Pulled {
@@ -434,12 +440,128 @@ fn a_refresh_request_is_answered_by_a_read_that_started_after_it() {
     let at = asked[0].at;
     let mut early = Pulled::new(LINEAR);
     early.asked_at = Some(at - 1);
+    early.asked = vec!["i-1".into()];
     store(&hub, early);
     assert_eq!(hub.read(requests).unwrap().len(), 1, "a read from before it doesn't answer it");
     let mut late = Pulled::new(LINEAR);
     late.asked_at = Some(at);
+    late.asked = vec!["i-1".into()];
     store(&hub, late);
     assert_eq!(hub.read(requests).unwrap().len(), 0);
+}
+
+#[test]
+fn a_read_answers_the_requests_for_what_it_asked_and_the_rest_of_the_queue_waits() {
+    let hub = hub();
+    let ids: Vec<String> = (1..=101).map(|n| format!("i-{n:03}")).collect();
+    store(&hub, page(ids.iter().zip(1..).map(|(id, n)| ticket(id, &format!("WW-{n}"), "s-todo")).collect()));
+    for id in &ids {
+        hub.apply(&DataActor::App, &HostedAction::Refresh { task: task_of(&hub, id).id }).unwrap();
+    }
+    assert_eq!(hub.read(requests).unwrap().len(), 101);
+    let at = hub.read(requests).unwrap().iter().map(|request| request.at).max().unwrap();
+    // A read of 100 ids (the most a request names) answers 100 requests, not 101.
+    let mut read = Pulled::new(LINEAR);
+    read.asked_at = Some(at);
+    read.asked = ids[..100].to_vec();
+    store(&hub, read);
+    let left = hub.read(requests).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].task, task_of(&hub, "i-101").id);
+}
+
+#[test]
+fn a_team_turned_off_is_no_longer_stored_nor_read_by_id() {
+    let hub = hub();
+    store(&hub, page(vec![ticket("i-1", "WW-1", "s-todo")]));
+    let before = task_of(&hub, "i-1");
+    // Opened while the team was on: a request is waiting for a read.
+    hub.apply(&DataActor::App, &HostedAction::Refresh { task: before.id }).unwrap();
+    assert_eq!(hub.read(requests).unwrap().len(), 1);
+    disable_team(&hub);
+    enable_other_team(&hub);
+
+    // What the running import fetched of the team before it was turned off isn't stored: not
+    // a change to a ticket it had, not a new ticket, and not a comment.
+    let mut changed = ticket("i-1", "WW-1", "s-todo");
+    changed.title = "Edited there".into();
+    changed.updated = 3_000;
+    let mut new = ticket("i-2", "WW-2", "s-todo");
+    new.updated = 3_000;
+    let mut other = ticket("i-3", "OPS-1", "s-todo");
+    other.team = "team-ops".into();
+    let mut pulled = page(vec![changed, new, other]);
+    pulled.comments = vec![comment("c-1", "i-1", None, "late")];
+    store(&hub, pulled);
+    assert_eq!(task_of(&hub, "i-1"), before);
+    assert!(hub.read(|read| task_by_remote(read, LINEAR, "i-2")).unwrap().is_none());
+    assert!(task_of(&hub, "i-3").remote.is_some_and(|remote| remote.scope.as_deref() == Some("team-ops")));
+    assert!(history(&hub, &before).iter().all(|entry| !matches!(entry.change, Change::Comment { .. })));
+
+    // And opening it asks for nothing: no refresh request is made for a team that's off, and one
+    // made before is dropped by the next read.
+    hub.apply(&DataActor::App, &HostedAction::Refresh { task: before.id }).unwrap();
+    let mut read = Pulled::new(LINEAR);
+    read.asked_at = Some(i64::MAX);
+    store(&hub, read);
+    assert_eq!(hub.read(requests).unwrap().len(), 0);
+    let task = task_of(&hub, "i-3").id;
+    hub.apply(&DataActor::App, &HostedAction::Refresh { task }).unwrap();
+    assert_eq!(hub.read(requests).unwrap().len(), 1, "a ticket of a team that's on is asked for");
+}
+
+fn enable_other_team(hub: &Hub) {
+    let pick = ConnectionAction::SetTeam { host: LINEAR, team: "team-ops".into(), on: true };
+    hub.apply(&DataActor::Operator, &pick).unwrap();
+}
+
+#[test]
+fn the_operator_keeps_the_account_when_the_key_is_switched_to_a_teammates() {
+    let hub = hub();
+    // Zora was imported as a teammate, with her issue and a comment of hers.
+    let mut zora = person("u-zora", "Zora Neale", "zora@example.test");
+    zora.name = "Zora".into();
+    let mut first = page(vec![{
+        let mut mine = ticket("i-1", "WW-1", "s-todo");
+        mine.assignee = Some("u-zora".into());
+        mine
+    }]);
+    first.people.push(zora);
+    first.comments = vec![comment("c-1", "i-1", Some("u-zora"), "from Zora")];
+    store(&hub, first);
+    let zora_id = hub.read(crate::people::all).unwrap().into_iter().find(|person| person.name == "Zora").unwrap().id;
+    assert_eq!(task_of(&hub, "i-1").assignee, Assignee::Person { id: zora_id.clone() });
+
+    // The key is switched to hers: the viewer is Zora now.
+    let mut second = page(vec![{
+        let mut mine = ticket("i-2", "WW-2", "s-todo");
+        mine.assignee = Some("u-zora".into());
+        mine
+    }]);
+    second.viewer = Some(person("u-zora", "Zora Neale", "zora@example.test"));
+    second.people =
+        vec![person("u-zora", "Zora Neale", "zora@example.test"), person("u-ada", "Ada", "ada@example.test")];
+    second.comments = vec![comment("c-2", "i-2", Some("u-zora"), "new from the account")];
+    store(&hub, second);
+    let people = hub.read(crate::people::all).unwrap();
+    let carrying: Vec<_> =
+        people.iter().filter(|person| person.accounts.get(&LINEAR).is_some_and(|a| a.id == "u-zora")).collect();
+    assert_eq!(carrying.len(), 1, "an account is one person's: {people:?}");
+    assert!(carrying[0].is_operator());
+    // Her own issues, and her new comments, are the operator's.
+    assert_eq!(task_of(&hub, "i-2").assignee, Assignee::operator());
+    let entry =
+        history(&hub, &task_of(&hub, "i-2")).into_iter().find(|entry| matches!(entry.change, Change::Comment { .. }));
+    assert_eq!(entry.map(|entry| entry.actor), Some(Actor::Operator));
+    // And when the page that follows doesn't name a viewer, the lookup is the same.
+    let mut third = page(vec![{
+        let mut mine = ticket("i-3", "WW-3", "s-todo");
+        mine.assignee = Some("u-zora".into());
+        mine
+    }]);
+    third.viewer = None;
+    store(&hub, third);
+    assert_eq!(task_of(&hub, "i-3").assignee, Assignee::operator());
 }
 
 /// A pulled change never notifies, routes work or starts an agent: those follow a `TaskAction`'s
@@ -620,6 +742,7 @@ fn hosted_edits_refuse_disconnected_teams_and_workflow_operations_without_a_dele
     let hub = hub();
     store(&hub, page(vec![ticket("i-1", "WW-1", "s-todo")]));
     let id = task_of(&hub, "i-1").id;
+    disable_team(&hub);
     let run = |op| hub.apply(&DataActor::Operator, &TaskAction::new(Role::Operator, op));
     let rename = Op::Edit { id, edit: Edit { title: Some("Edited".into()), ..Edit::default() } };
     assert!(run(rename.clone()).is_err());

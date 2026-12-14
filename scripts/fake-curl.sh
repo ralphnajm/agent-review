@@ -21,14 +21,17 @@ auth=$(sed -n 's/^header = "Authorization: \(.*\)"$/\1/p' <<< "$config" | head -
 # Which requests were made, never with what they were made with.
 [ -z "${XDG_STATE_HOME:-}" ] || printf '%s\n' "$url" >> "$XDG_STATE_HOME/fake-curl.log"
 
+# answer <crate> <fixture> <status> [<headers as JSON, as curl's %{header_json}>]
 answer() {
     cat "$root/crates/$1/tests/fixtures/$2"
+    [ -z "${4:-}" ] || printf '\nheaders:%s' "$4"
     printf '\n%s' "$3"
 }
 
 # Linear: the answer follows the operation named in the body. A step switches what Linear says
-# by writing a word to $XDG_STATE_HOME/linear-stage: `updated` (WW-1 moved to QA, a new comment)
-# or `ratelimited`.
+# by writing a word to $XDG_STATE_HOME/linear-stage: `updated` (WW-1 moved to QA, a new comment),
+# `ratelimited`, or `limit-once` (the second page of the import is answered with HTTP 429 and
+# Retry-After once, then all is as normal).
 linear() {
     [ "$auth" = lin_api_good ] || { answer ar-linear not_authenticated.json 401; return; }
     local stage=""
@@ -36,7 +39,24 @@ linear() {
     local op
     op=$(grep -o 'operationName\\":\\"[A-Za-z]*' <<< "$config" | head -1 | sed 's/.*"//')
     [ -z "${XDG_STATE_HOME:-}" ] || printf '%s\n' "$op" >> "$XDG_STATE_HOME/fake-curl.ops"
+    # What was asked, for the tests that check it: the request without its headers (the key).
+    [ -z "${XDG_STATE_HOME:-}" ] || { grep -v '^header' <<< "$config"; printf '\n--\n'; } >> "$XDG_STATE_HOME/fake-curl.bodies"
     if [ "$stage" = ratelimited ] && [ "$op" != Workspace ]; then answer ar-linear ratelimited.json 400; return; fi
+    if [ "$stage" = limit-once ] && [ "$op" = Issues ] && grep -q cursor-1 <<< "$config" && [ ! -f "$XDG_STATE_HOME/linear-limited" ]; then
+        : > "$XDG_STATE_HOME/linear-limited"
+        answer ar-linear ratelimited.json 429 '{"retry-after":["1"],"x-ratelimit-requests-remaining":["0"]}'
+        return
+    fi
+    # `partial`: the changed issues come with data and errors, the description null where it failed.
+    if [ "$stage" = partial ] && [ "$op" = Issues ] && ! grep -q completedAt <<< "$config"; then
+        answer ar-linear issues_partial_error.json 200
+        return
+    fi
+    # `many-comments`: WW-1 has 35 comments, in two pages.
+    if [ "$stage" = many-comments ] && [ "$op" = IssueComments ] && grep -q 'iss-1' <<< "$config"; then
+        if grep -q comments-2 <<< "$config"; then answer ar-linear issue_comments_many_2.json 200; else answer ar-linear issue_comments_many_1.json 200; fi
+        return
+    fi
     case "$op" in
         IssueUpdate | CommentCreate | CommentUpdate | FindComment)
             local mode
@@ -45,6 +65,13 @@ linear() {
             ;;
         Workspace) answer ar-linear viewer_and_teams.json 200 ;;
         Reference) answer ar-linear reference.json 200 ;;
+        States) answer ar-linear states.json 200 ;;
+        IssueComments)
+            # The comments of WW-1, when it's one of the issues asked about.
+            if ! grep -q 'iss-1' <<< "$config"; then answer ar-linear comments_empty.json 200
+            elif [ "$stage" = updated ]; then answer ar-linear issue_comments_updated.json 200
+            else answer ar-linear issue_comments.json 200; fi
+            ;;
         IssuesById)
             if [ "$stage" = updated ]; then
                 answer ar-linear issues_updated.json 200

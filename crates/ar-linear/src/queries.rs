@@ -7,25 +7,36 @@ use serde_json::{Value, json};
 
 use crate::API;
 
-/// Issues to a page. Each carries its comments, subscribers and blockers, so keep the
-/// nested lists short: Linear refuses a query that's too complex.
-pub const ISSUES_PER_PAGE: u32 = 50;
-const COMMENTS_PER_PAGE: u32 = 100;
+/// Linear refuses a query whose complexity is over 10,000 points (a connection multiplies what
+/// it holds by its page size, 50 when it has none). Every query here stays under a quarter of
+/// that, so a sync is many small requests, which a test checks with Linear's formula: the nested
+/// lists are short, and what would be big (comments, workflow states) is a request of its own.
+/// Issues to a page.
+pub const ISSUES_PER_PAGE: u32 = 25;
+/// Comments to a page.
+pub const COMMENTS_PER_PAGE: u32 = 100;
 /// The ids one request names.
-pub const IDS_PER_REQUEST: usize = 100;
-/// How many users a reference read follows through its pages.
-pub const USER_PAGES: usize = 10;
+pub const IDS_PER_REQUEST: usize = 25;
+/// How many pages of users or states a reference read follows.
+pub const REFERENCE_PAGES: usize = 10;
 
 pub const WORKSPACE: &str =
     "query Workspace { viewer { id name displayName email url } teams(first: 250) { nodes { id key name } } }";
 
-/// The viewer, every team with its workflow states, and the workspace's users (deactivated too,
-/// they may still have issues).
+/// The viewer, and the workspace's users (deactivated too, they may still have issues).
 pub const REFERENCE: &str = "query Reference($after: String) {
   viewer { id name displayName email url avatarUrl }
-  teams(first: 250) { nodes { id key name states(first: 100) { nodes { id name type color position } } } }
   users(first: 100, after: $after, includeDisabled: true) {
     nodes { id name displayName email url avatarUrl active }
+    pageInfo { hasNextPage endCursor }
+  }
+}";
+
+/// The workflow states of every team, a page at a time: asked for apart from the teams, which
+/// would multiply them.
+pub const STATES: &str = "query States($after: String) {
+  workflowStates(first: 100, after: $after) {
+    nodes { id name type color position team { id } }
     pageInfo { hasNextPage endCursor }
   }
 }";
@@ -38,7 +49,6 @@ const ISSUE_FIELDS: &str = "fragment IssueFields on Issue {
   subscribers(first: 20) { nodes { id } }
   inverseRelations(first: 20) { nodes { type issue { id } } }
   previousIdentifiers
-  comments(first: 30) { nodes { id url body createdAt user { id } } }
 }";
 
 fn issues_query() -> String {
@@ -64,9 +74,9 @@ fn issues_by_id_query() -> String {
     )
 }
 
-fn comments_query() -> String {
+fn comments_query(operation: &str) -> String {
     format!(
-        "query Comments($filter: CommentFilter, $after: String) {{
+        "query {operation}($filter: CommentFilter, $after: String) {{
   comments(first: {COMMENTS_PER_PAGE}, after: $after, filter: $filter, includeArchived: true) {{
     nodes {{ id url body createdAt updatedAt user {{ id }} issue {{ id }} }}
     pageInfo {{ hasNextPage endCursor }}
@@ -87,6 +97,10 @@ pub fn workspace(key: &str) -> Request {
 
 pub fn reference(after: Option<&str>, key: &str) -> Request {
     request("Reference", REFERENCE, &json!({ "after": after }), key)
+}
+
+pub fn states(after: Option<&str>, key: &str) -> Request {
+    request("States", STATES, &json!({ "after": after }), key)
 }
 
 /// The issues of `teams` to import: every open one, and those closed since `closed_since` (an
@@ -112,7 +126,14 @@ pub fn changed_issues(teams: &[String], since: &str, after: Option<&str>, key: &
 /// The comments of `teams`' issues changed after `since`, a page at a time.
 pub fn changed_comments(teams: &[String], since: &str, after: Option<&str>, key: &str) -> Request {
     let filter = json!({ "issue": { "team": { "id": { "in": teams } } }, "updatedAt": { "gt": since } });
-    request("Comments", &comments_query(), &json!({ "filter": filter, "after": after }), key)
+    request("Comments", &comments_query("Comments"), &json!({ "filter": filter, "after": after }), key)
+}
+
+/// The comments of the issues `issues` (their ids), a page at a time: each import page's
+/// comments are asked for apart from its issues, so an issue with many has them all.
+pub fn issue_comments(issues: &[String], after: Option<&str>, key: &str) -> Request {
+    let filter = json!({ "issue": { "id": { "in": issues } } });
+    request("IssueComments", &comments_query("IssueComments"), &json!({ "filter": filter, "after": after }), key)
 }
 
 /// These issues, by id, archived ones too. Only those of `teams` when it names some (an issue
