@@ -152,16 +152,7 @@ pub struct ItemsPrepended(pub usize);
 #[derive(Debug, Clone, Copy)]
 pub struct ItemsChanged(pub usize);
 
-/// The operator approved the plan the agent asked about in request
-/// `request`, or had it keep planning: its ticket's Plan records it.
-#[derive(Debug, Clone)]
-pub struct PlanAnswered {
-    pub request: String,
-    pub approve: bool,
-}
-
 impl EventEmitter<SaveThread> for ThreadRunner {}
-impl EventEmitter<PlanAnswered> for ThreadRunner {}
 impl EventEmitter<MoveWorkspace> for ThreadRunner {}
 impl EventEmitter<ItemsChanged> for ThreadRunner {}
 impl EventEmitter<ItemsPrepended> for ThreadRunner {}
@@ -201,9 +192,6 @@ pub struct ThreadRunner {
     finished_at: Option<i64>,
     /// Whether the thread's first session starts in a new git worktree, which its agent makes.
     pub in_worktree: bool,
-    /// Whether the thread's next new session starts by planning, where its
-    /// agent can: a ticket's first ([`StartOptions::plan_first`]).
-    pub plan_first: bool,
     /// The folder the agent's session was started in, when it isn't the
     /// repo's: the session of an agent that carries the thread on starts
     /// in the folder the thread works in, and is resumed there.
@@ -442,11 +430,9 @@ impl BotLink {
 
 /// How a restored thread's first session starts: as its first message decided
 /// when it was saved, a ticket's with no decision kept (saved before they were)
-/// in a worktree where its agent can, and planning; any other as a new one.
+/// in a worktree where its agent can; any other as a new one.
 fn restored_start(saved: Option<FirstStart>, first_ticket_message: bool, worktrees: bool) -> FirstStart {
-    saved
-        .filter(|_| first_ticket_message)
-        .unwrap_or(FirstStart { worktree: first_ticket_message && worktrees, plan_first: first_ticket_message })
+    saved.filter(|_| first_ticket_message).unwrap_or(FirstStart { worktree: first_ticket_message && worktrees })
 }
 
 impl ThreadRunner {
@@ -543,7 +529,6 @@ impl ThreadRunner {
             stop_note: None,
             finished_at: meta.as_ref().filter(|meta| meta.state == ThreadState::Done).map(ThreadMeta::finished_at),
             in_worktree: first_start.worktree,
-            plan_first: first_start.plan_first,
             session_folder,
             unsaved_from: None,
             session: None,
@@ -746,11 +731,7 @@ impl ThreadRunner {
             checkpoint: self.transcript.checkpoint.clone(),
             paused: self.pause.clone(),
             participants: self.participants.clone(),
-            first_start: self
-                .transcript
-                .session_id
-                .is_none()
-                .then_some(FirstStart { worktree: self.in_worktree, plan_first: self.plan_first }),
+            first_start: self.transcript.session_id.is_none().then_some(FirstStart { worktree: self.in_worktree }),
         })
     }
 
@@ -1249,34 +1230,29 @@ impl ThreadRunner {
         message
     }
 
-    /// Asks a question and a plan, as Claude Code would, for screenshots.
+    /// Asks questions, as Claude Code would, for screenshots.
     #[cfg(debug_assertions)]
     pub fn test_prompts(&mut self, cx: &mut Context<Self>) {
         use ar_agents::{Choice, PermissionRequest, Prompt, Question, ToolKind, transcript::Tool};
         let choice = |label: &str, description: &str| Choice { label: label.into(), description: description.into() };
-        let prompts = [
-            Prompt::Questions {
-                questions: vec![
-                    Question {
-                        question: "Where should the settings move?".into(),
-                        header: "Folder".into(),
-                        options: vec![choice("~/.config/agent-hub", "The new name"), choice("Keep both", "")],
-                        multiple: false,
-                    },
-                    Question {
-                        question: "Which platforms should I test?".into(),
-                        header: "Platforms".into(),
-                        options: vec![choice("Linux", ""), choice("macOS", ""), choice("Windows", "")],
-                        multiple: true,
-                    },
-                ],
-            },
-            Prompt::Plan {
-                plan: "1. Read the settings from `~/.config/agent-hub`\n2. Move the old folder over on first start\n3. Test on Linux and macOS".into(),
-            },
-        ];
+        let prompts = [Prompt::Questions {
+            questions: vec![
+                Question {
+                    question: "Where should the settings move?".into(),
+                    header: "Folder".into(),
+                    options: vec![choice("~/.config/agent-hub", "The new name"), choice("Keep both", "")],
+                    multiple: false,
+                },
+                Question {
+                    question: "Which platforms should I test?".into(),
+                    header: "Platforms".into(),
+                    options: vec![choice("Linux", ""), choice("macOS", ""), choice("Windows", "")],
+                    multiple: true,
+                },
+            ],
+        }];
         for (number, prompt) in prompts.into_iter().enumerate() {
-            let tool = if matches!(prompt, Prompt::Plan { .. }) { "ExitPlanMode" } else { "AskUserQuestion" };
+            let tool = "AskUserQuestion";
             let request = PermissionRequest {
                 id: format!("test-{number}"),
                 tool_call_id: None,
@@ -2258,9 +2234,8 @@ impl ThreadRunner {
             worktree: (self.in_worktree && self.transcript.session_id.is_none())
                 .then(|| worktree_name(&self.id, message)),
             resume_at: self.resume_at.take(),
-            // A ticket's sessions get its agent's helpers for the work, and its first plans first.
+            // A ticket's sessions get its agent's helpers for the work.
             ticket: self.task_party.is_some(),
-            plan_first: std::mem::take(&mut self.plan_first) && self.transcript.session_id.is_none(),
             ..StartOptions::default()
         };
         // Every MCP server of the user's that's on, as they are now, behind the app's
@@ -2979,24 +2954,12 @@ impl ThreadRunner {
     }
 
     /// Answers what the agent asks through the tool call at `index`: its
-    /// questions, or its plan. The operator joins if it is not assigned to a task.
+    /// questions. The operator joins if it is not assigned to a task.
     pub fn answer_prompt(&mut self, index: usize, answer: &PromptAnswer, cx: &mut Context<Self>) {
         if self.task_party.is_none() {
             self.join(Participant::Operator, cx);
         }
-        let plan = match self.transcript.items.get(index) {
-            Some(Item::Tool(tool)) => match &tool.status {
-                ToolStatus::Asking(request) if matches!(request.prompt, Some(ar_agents::Prompt::Plan { .. })) => {
-                    Some(request.id.clone())
-                }
-                _ => None,
-            },
-            _ => None,
-        };
         self.reply(index, &Reply::Prompt(answer.clone()), cx);
-        if let Some(request) = plan {
-            cx.emit(PlanAnswered { request, approve: *answer == PromptAnswer::Approve });
-        }
     }
 
     /// Passes `reply` on to the agent for the request of the tool call at `index`.
@@ -3687,16 +3650,15 @@ mod tests {
 
     #[test]
     fn a_restored_first_message_starts_as_it_was_decided() {
-        let approved = FirstStart { worktree: false, plan_first: false };
-        // An approved plan and no worktree survive the restart.
-        assert_eq!(restored_start(Some(approved), true, true), approved);
+        let kept = FirstStart { worktree: false };
+        // No worktree survives the restart.
+        assert_eq!(restored_start(Some(kept), true, true), kept);
         // A record from before the decision was kept starts as a new ticket does.
-        assert_eq!(restored_start(None, true, true), FirstStart { worktree: true, plan_first: true });
-        assert_eq!(restored_start(None, true, false), FirstStart { worktree: false, plan_first: true });
+        assert_eq!(restored_start(None, true, true), FirstStart { worktree: true });
+        assert_eq!(restored_start(None, true, false), FirstStart { worktree: false });
         // Not a ticket's first message: nothing to start specially.
-        assert_eq!(restored_start(Some(approved), false, true), approved);
-        let planning = FirstStart { worktree: true, plan_first: true };
-        assert_eq!(restored_start(Some(planning), false, true), approved);
+        assert_eq!(restored_start(Some(kept), false, true), kept);
+        assert_eq!(restored_start(Some(FirstStart { worktree: true }), false, true), kept);
     }
 
     #[test]
@@ -4608,12 +4570,12 @@ mod continue_tests {
         bench.send("draft it");
         bench.wait("Claude's reply", |runner| answered(runner, "OK: draft it"));
         let go_on = |bench: &mut Bench, to: &ContinueWith| {
-            let setup = Some("opusplan".to_owned());
+            let setup = Some("sonnet".to_owned());
             bench.runner.update(&mut bench.cx, |runner, cx| runner.continue_with(to, None, setup, cx)).unwrap();
             bench.wait("the handoff's reply", |runner| !runner.transcript.busy);
             bench.read(|runner| runner.model_choice.clone())
         };
-        assert_eq!(go_on(&mut bench, &to(AgentKind::Claude)).as_deref(), Some("opusplan"));
+        assert_eq!(go_on(&mut bench, &to(AgentKind::Claude)).as_deref(), Some("sonnet"));
         let named = ContinueWith { model: Some("sonnet".into()), ..to(AgentKind::Claude) };
         assert_eq!(go_on(&mut bench, &named).as_deref(), Some("sonnet"));
     }

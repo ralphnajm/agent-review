@@ -36,7 +36,7 @@ mod notifications;
 #[allow(dead_code)]
 mod orb;
 mod places;
-mod plans;
+mod planner;
 mod process_tools;
 pub(crate) mod processes;
 mod projects_page;

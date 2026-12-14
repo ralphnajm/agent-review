@@ -68,9 +68,12 @@ Each user message plays a recorded turn picked by a word in it:
     whichsetup         the reply "Model: <--model>; mode: <--permission-mode>; agents:
                        <names, with their models, of --agents>.", "default" for
                        what it wasn't given, "none" without agents
-    planfirst          asks to approve its plan (PLAN) as plan mode's ExitPlanMode does
-                       (question.jsonl's turn, asking that instead); approved, the
-                       reply "Going ahead with the plan."
+    Plan for <ticket>: <title> …   a ticket's planner (what Agent Hub starts for a ticket moved to
+                       Planning), and each message to it after (a plan sent back, an owner's
+                       comment, "is in Planning again"): it writes the next version of the ticket's
+                       Plan with Agent Hub's task_plan, "Plan v<n> of <ticket>: …", and replies
+                       "Wrote plan v<n> of <ticket>."; `nowrite` in the ticket's purpose has it reply
+                       without writing
     anything else     the reply "OK: <the message>"
 
 Asked to continue a turn cut short by its usage limit, it replies "Back at it."
@@ -113,8 +116,10 @@ VERSION = os.environ.get("AR_FAKE_CLAUDE_VERSION", "2.1.332")
 FIXTURES = os.environ.get("AR_FAKE_CLAUDE_FIXTURES", os.path.join(ROOT, "crates/ar-claude/tests/fixtures", VERSION))
 # How Agent Hub's message forwarding a worker's request to its bot begins (ar_tools::threads::FORWARDED).
 FORWARDED = "A thread working for you waits on you."
-# The plan the `planfirst` turn asks to approve.
-PLAN = "1. Read the README\n2. Fix the typo in its first line"
+# How Agent Hub's first message to a ticket's planner begins (ar_tasks::sync::planner_message), and what
+# the messages after it say: a plan sent back, or an owner's answer (ar_tasks::sync).
+PLANNER = "Plan for "
+PLANNER_AGAIN = ("was sent back by", "whose plan waits on them", "is in Planning again")
 
 # What opens the restart message's account of questions the user answered after the restart.
 HELD_NOTE = "Don't ask them again:"
@@ -188,6 +193,8 @@ class Session:
         if not settings.lstrip().startswith("{"):
             settings = Path(settings).read_text()
         self.denied_servers = {entry.get("serverName") for entry in json.loads(settings).get("deniedMcpServers", [])}
+        # The versions it wrote of the plans it was asked for, as a planner, by ticket.
+        self.plans = {}
         # Set by a message with `limit` and `briefly`: the limit resets in 2 s rather than an hour.
         self.brief_limit = False
         self.buffer = b""
@@ -597,51 +604,6 @@ class Session:
             given.append(f"{question}={', '.join(parts)}")
         return "Answers: " + "; ".join(given)
 
-    def plan_first(self):
-        """question.jsonl's turn asking to approve PLAN with ExitPlanMode instead of its question:
-        approved, the reply "Going ahead with the plan.\""""
-        lines = [line for line in load("question")
-                 if line.get("event", {}).get("delta", {}).get("type") != "input_json_delta"]
-        for line in [line for line in lines if line.get("type") == "control_request"]:
-            for previous in (line["request_id"], line["request"]["tool_use_id"]):
-                replacement = str(uuid.uuid4())
-                lines = [json.loads(json.dumps(entry).replace(previous, replacement)) for entry in lines]
-        recorded = next((line.get("session_id") for line in lines if line.get("session_id")), None)
-        approved = False
-        reply = "Going ahead with the plan."
-        for line in lines:
-            if line.get("type") == "control_response":
-                continue
-            line = self.own(line, recorded)
-            if line.get("type") == "control_request":
-                line["request"]["tool_name"] = "ExitPlanMode"
-                line["request"]["input"] = {"plan": PLAN}
-            elif line.get("type") == "assistant":
-                for block in line["message"]["content"]:
-                    if block.get("type") == "tool_use":
-                        block["name"] = "ExitPlanMode"
-                        block["input"] = {"plan": PLAN}
-                    elif block.get("type") == "text" and approved:
-                        block["text"] = reply
-            elif approved and line.get("type") == "user":
-                line["message"]["content"][0]["content"] = "User has approved your plan."
-                line.pop("tool_use_result", None)
-            elif approved and line.get("event", {}).get("delta", {}).get("type") == "text_delta":
-                line["event"]["delta"]["text"] = reply
-            elif approved and isinstance(line.get("result"), str):
-                line["result"] = reply
-            self.emit(line)
-            if line.get("type") == "control_request":
-                answer = self.wait_for(line["request_id"])
-                if answer is None:
-                    return self.end()
-                if answer.get("response", {}).get("response", {}).get("behavior") == "deny":
-                    return self.denied(line)
-                approved = True
-            elif self.interrupted(0.02):
-                return self.end()
-        return None
-
     def denied(self, request):
         """The rest of a turn whose tool the app denied: the tool's error, then a short reply."""
         tool_id = request.get("request", {}).get("tool_use_id") or "toolu_denied"
@@ -745,6 +707,8 @@ class Session:
             return self.replay("spend-limit")
         if text.startswith(CONTINUATION):
             return self.reply(carried_on(text).split(), 0.01)
+        if text.startswith(PLANNER) or any(words in text for words in PLANNER_AGAIN) and "task_plan" in text:
+            return self.plan(text)
         if "Reply from thread " in text and "**Checked:** the index is ready." in text:
             return self.reply(["Noted."], 0.01)
         merge = re.search(r"Squash-merge (\S+) into (\S+) as one commit", text)
@@ -789,8 +753,6 @@ class Session:
             return self.call_through(called.group(1), called.group(2), {"text": called.group(3).strip()})
         if "whichsetup" in lowered:
             return self.reply(self.setup.split(), 0.01)
-        if "planfirst" in lowered:
-            return self.plan_first()
         if "serveit" in lowered:
             # A small server, started through Agent Hub's process_start as an agent would.
             started = self.call_tool("process_start", {
@@ -831,6 +793,20 @@ class Session:
             if word in lowered:
                 return self.replay(name)
         return self.reply(("OK: " + text).split(), 0.01)
+
+    def plan(self, text):
+        """A ticket's planner (Agent Hub's message begins PLANNER, or answers a version): writes the next
+        version of its ticket's Plan with task_plan, and says so."""
+        ticket = re.search(r"\b(AH-\d+)\b", text)
+        ticket = ticket.group(1) if ticket else "AH-?"
+        if "nowrite" in text.lower():
+            return self.reply(f"Read the code for {ticket}.".split(), 0.01)
+        n = self.plans.get(ticket, 0) + 1
+        self.plans[ticket] = n
+        answer = self.call_tool("task_plan", {
+            "id": ticket,
+            "plan": f"Plan v{n} of {ticket}\n\n1. Read the README\n2. Fix the typo in its first line"})
+        return self.reply(f"Wrote plan v{n} of {ticket}. {answer}".split(), 0.01)
 
     def run(self):
         while True:

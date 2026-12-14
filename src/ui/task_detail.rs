@@ -1008,17 +1008,18 @@ impl WorkspaceView {
 
     fn thread_rows(&self, task: &Task, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
-        let threads: Vec<(ThreadRef, bool)> = task
+        let threads: Vec<(ThreadRef, &str)> = task
             .threads
             .executing
             .iter()
-            .map(|thread| (thread.clone(), true))
-            .chain(task.threads.attached.iter().map(|thread| (thread.clone(), false)))
+            .map(|thread| (thread.clone(), "working on it"))
+            .chain(task.threads.planner.iter().map(|thread| (thread.clone(), "planning it")))
+            .chain(task.threads.attached.iter().map(|thread| (thread.clone(), "attached")))
             .collect();
         threads
             .into_iter()
             .enumerate()
-            .map(|(index, (thread, executing))| {
+            .map(|(index, (thread, role))| {
                 let meta = self.workspace.thread(&thread.repo, &thread.id);
                 let title = meta.map_or_else(|| "New thread".to_owned(), |meta| meta.title.clone());
                 let mark = meta.map_or_else(
@@ -1044,11 +1045,7 @@ impl WorkspaceView {
                     .on_click(cx.listener(move |this, _, window, cx| this.open_task_thread(&opened, window, cx)))
                     .child(mark)
                     .child(div().flex_1().min_w_0().truncate().child(SharedString::from(title)))
-                    .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(if executing {
-                        "working on it"
-                    } else {
-                        "attached"
-                    }))
+                    .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(role))
                     .into_any_element()
             })
             .collect()
@@ -1477,6 +1474,17 @@ impl WorkspaceView {
             task.agent.is_none(),
             cx,
         );
+        let planner = chip(
+            self,
+            Field::Planner,
+            Self::agent_avatar(task.planner.as_ref(), IconSize::Md, cx),
+            match &task.planner {
+                Some(spec) => self.agent_spec_name(spec, cx),
+                None => "Default planner".to_owned(),
+            },
+            task.planner.is_none(),
+            cx,
+        );
         let repo = chip(
             self,
             Field::Repo,
@@ -1541,6 +1549,7 @@ impl WorkspaceView {
                     .child(priority)
                     .child(assignee)
                     .child(agent)
+                    .child(planner)
                     .children(self.ran_line(task, cx))
                     .child(repo)
                     .child(in_project),
@@ -1747,6 +1756,8 @@ fn describe_with(change: &Change, shown: &dyn Fn(&str) -> String) -> String {
             (Field::Documents, _) => "changed the linked documents".into(),
             (Field::Agent, Value::Null) => "removed the agent".into(),
             (Field::Agent, _) => "changed the agent".into(),
+            (Field::Planner, Value::Null) => "removed the planner".into(),
+            (Field::Planner, _) => "changed the planner".into(),
             (Field::Review, _) => "changed who it goes to when finished".into(),
             (Field::StartWhenUnblocked, _) => "changed when it starts".into(),
             (Field::Outcome, _) => "recorded the outcome".into(),

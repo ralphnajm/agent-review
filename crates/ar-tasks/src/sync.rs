@@ -21,7 +21,7 @@ use std::path::Path;
 use crate::files::FileStore;
 use crate::history::{Cause, Change, Entry, Field, PlanEvent};
 use crate::model::{Actor, Assignee, Priority, ReviewChange, ReviewRequest, Status, Task, TaskId, ThreadRef};
-use crate::plan::{PlanState, PlanVersion};
+use crate::plan::PlanVersion;
 use crate::review::{ReviewId, ReviewNews};
 use crate::tasks::{Applied, Op, Tasks};
 
@@ -77,10 +77,9 @@ pub enum Effect {
     Stalled { task: TaskId, thread: ThreadRef, to: Actor, text: String },
     /// Start the task's agent on it: the task was moved into development.
     Start(TaskId),
-    /// Answer request `request`, which the agent of `thread` waits on with
-    /// the version of the task's Plan it proposed (plan mode's): the version
-    /// was approved or sent back (with `note`) on the ticket.
-    AnswerPlan { task: TaskId, thread: ThreadRef, request: String, approve: bool, note: Option<String> },
+    /// Start the task's planner on it, or wake the one it has: the task was
+    /// moved into Planning.
+    Plan(TaskId),
     /// Send a message about a review to the agent of the thread that asked
     /// for it, as soon as it can take it.
     ReviewDeliver { review: ReviewId, thread: ThreadRef, text: String },
@@ -129,11 +128,12 @@ pub fn on_thread(tasks: &Tasks, thread: &ThreadRef, event: &ThreadEvent) -> Vec<
 
 /// Whether its agent at work (`event`) moves a task in `status` into
 /// development: not one already there, nor a blocked one (it waits on
-/// someone else, whatever its agent does meanwhile), nor one in review
-/// while its agent answers a comment on it.
+/// someone else, whatever its agent does meanwhile), nor one being planned
+/// (its worker isn't at work), nor one in review while its agent answers a
+/// comment on it.
 fn moves_with_agent(status: Status, event: &ThreadEvent) -> bool {
     match status {
-        Status::InDevelopment | Status::Blocked => false,
+        Status::InDevelopment | Status::Blocked | Status::Planning => false,
         Status::InReview => !matches!(event, ThreadEvent::Corresponding),
         _ => true,
     }
@@ -216,7 +216,7 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
             Change::Status { from, to, cause } => {
                 if let Some(thread) = executing.clone().filter(|_| !by_executor) {
                     if *from == Status::InDevelopment
-                        && matches!(to, Status::Backlog | Status::ToDo | Status::Cancelled)
+                        && matches!(to, Status::Backlog | Status::ToDo | Status::Planning | Status::Cancelled)
                     {
                         effects.push(Effect::StopTurn(thread.clone()));
                     }
@@ -274,7 +274,9 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                 // The bot a ticket is for runs its worker, as the operator runs theirs.
                 let from_owner =
                     from_operator || matches!(entry.actor, Actor::Bot { .. }) && task.assignee.is(&entry.actor);
-                if let Some(thread) = executing.filter(|_| from_owner) {
+                // While its plan is being made, its planner hears them, not a worker.
+                let heard_by = if task.in_plan_flow() { task.threads.planner.clone() } else { executing };
+                if let Some(thread) = heard_by.filter(|_| from_owner) {
                     effects.push(if task.status == Status::InReview {
                         let text = format!("{text}\n\n{}", in_review_hint(task.id));
                         Effect::AnswerComment { task: task.id, thread, text }
@@ -297,31 +299,50 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
         }
     }
     effects.extend(review_effects(tasks, applied));
+    // Its plan is made or the ticket moved on: the planner is done.
+    for id in &applied.planning_ended {
+        if let Some(thread) = tasks.get(*id).and_then(|task| task.threads.planner.clone()) {
+            effects.push(Effect::StopTurn(thread.clone()));
+            effects.push(Effect::MarkThreadDone(thread));
+        }
+    }
     effects.extend(applied.start.iter().map(|id| Effect::Start(*id)));
+    effects.extend(applied.plan.iter().map(|id| Effect::Plan(*id)));
     dedup(effects)
 }
 
 /// What follows from `event` on version `version` of `task`'s Plan, by
-/// `actor`. A proposal reaches its assignee, unless it came as a request,
-/// which reaches them as requests do. A decision on the ticket answers the
-/// request it came as; on a version its worker proposed otherwise, the
-/// worker hears it. A plan approved by someone else reaches the worker on it.
+/// `actor`. A proposal reaches its owner (and for its planner's, says the
+/// ticket is blocked on them). A decision reaches the thread that wrote the
+/// version when it was sent back, or when it's its worker's: the planner is
+/// done once it's approved. A plan approved by someone else reaches the worker on it.
 fn plan_effects(tasks: &Tasks, task: &Task, version: u32, event: &PlanEvent, actor: &Actor) -> Vec<Effect> {
     let Some(written) = tasks.plan(task.id).and_then(|plan| plan.version(version)) else { return Vec::new() };
     let executing = task.threads.executing.clone().filter(|_| task.is_open());
-    let worker = executing.clone().map(|thread| Actor::Agent { thread });
     let mut effects = Vec::new();
+    let by_planner =
+        matches!(&written.author, Actor::Agent { thread } if task.threads.planner.as_ref() == Some(thread));
     match event {
         PlanEvent::Proposed => {
-            let to = task.assignee.actor().unwrap_or(Actor::Operator);
-            if written.request.is_none() && to != *actor {
-                let text = format!(
-                    "{} proposed version {version} of the plan of {} ({}). Read it with task_plan, then approve it \
-                     with task_plan (decision approve) or send it back with what to change (decision reject, note).",
-                    capitalised(&actor_name(actor)),
-                    task.id,
-                    task.title
-                );
+            let to = owner(task);
+            if to != *actor {
+                let by = capitalised(&actor_name(actor));
+                let text = if by_planner {
+                    format!(
+                        "The plan for {} ({}) is ready: version {version}. The ticket is blocked on you. Read it \
+                         with task_plan, then approve it with task_plan (decision approve: the ticket moves to To do) \
+                         or send it back with what to change (decision reject, note: its planner writes the next \
+                         version).",
+                        task.id, task.title
+                    )
+                } else {
+                    format!(
+                        "{by} proposed version {version} of the plan of {} ({}). Read it with task_plan, then \
+                         approve it with task_plan (decision approve) or send it back with what to change (decision \
+                         reject, note).",
+                        task.id, task.title
+                    )
+                };
                 tell(&mut effects, task.id, [to], &text, &Notice::Plan);
             }
         }
@@ -331,15 +352,25 @@ fn plan_effects(tasks: &Tasks, task: &Task, version: u32, event: &PlanEvent, act
                 PlanEvent::Rejected { note } => note.clone(),
                 _ => None,
             };
-            // Decided as its request was answered: the agent has its answer.
-            if *actor == Actor::App {
-                return effects;
-            }
-            if let (Some(request), Actor::Agent { thread }) = (&written.request, &written.author) {
-                let request = request.clone();
-                effects.push(Effect::AnswerPlan { task: task.id, thread: thread.clone(), request, approve, note });
-            } else if let Some(thread) = executing.clone().filter(|_| worker.as_ref() == Some(&written.author)) {
-                let by = actor_name(actor);
+            let author = match &written.author {
+                Actor::Agent { thread } if task.is_open() => Some(thread.clone()),
+                _ => None,
+            };
+            let worker = author.filter(|thread| executing.as_ref() == Some(thread));
+            let planner = author_planner(task, by_planner);
+            let by = actor_name(actor);
+            if let Some(thread) = planner {
+                // Approved, it's done: the planner's run ends. Sent back, it writes the next version.
+                if !approve {
+                    let said = note.map_or_default(|note| format!(": {note}"));
+                    let text = format!(
+                        "Version {version} of your plan for {} was sent back by {by}{said}\n\nWrite the next \
+                         version with task_plan (plan), then end your turn.",
+                        task.id
+                    );
+                    effects.push(Effect::Deliver { task: task.id, thread, text });
+                }
+            } else if let Some(thread) = worker {
                 let text = if approve {
                     format!("Version {version} of your plan for {} was approved by {by}: go on with it.", task.id)
                 } else {
@@ -352,41 +383,28 @@ fn plan_effects(tasks: &Tasks, task: &Task, version: u32, event: &PlanEvent, act
                 };
                 effects.push(Effect::Deliver { task: task.id, thread, text });
             } else if approve {
-                effects.extend(plan_changed(tasks, task, written, executing, actor));
+                effects.extend(plan_changed(task, written, executing, actor));
             }
         }
-        PlanEvent::Written => effects.extend(plan_changed(tasks, task, written, executing, actor)),
+        PlanEvent::Written => effects.extend(plan_changed(task, written, executing, actor)),
     }
     effects
 }
 
+/// The planner thread of `task`, when `by_planner` says it wrote the version and the task is open.
+fn author_planner(task: &Task, by_planner: bool) -> Option<ThreadRef> {
+    task.threads.planner.clone().filter(|_| by_planner && task.is_open())
+}
+
 /// The worker on `task` hears that `actor` (not itself) approved `written`,
-/// the plan to work to from now on; a plan of its own it waits on the
-/// approval of (plan mode's), which `written` superseded, is approved first,
-/// so it goes on to work to this one.
-fn plan_changed(
-    tasks: &Tasks,
-    task: &Task,
-    written: &PlanVersion,
-    executing: Option<ThreadRef>,
-    actor: &Actor,
-) -> Vec<Effect> {
+/// the plan to work to from now on.
+fn plan_changed(task: &Task, written: &PlanVersion, executing: Option<ThreadRef>, actor: &Actor) -> Vec<Effect> {
     let Some(thread) = executing.filter(|thread| *actor != Actor::Agent { thread: thread.clone() }) else {
         return Vec::new();
     };
     if task.status != Status::InDevelopment {
         return Vec::new();
     }
-    let worker = Actor::Agent { thread: thread.clone() };
-    let mut effects: Vec<Effect> = tasks
-        .plan(task.id)
-        .into_iter()
-        .flat_map(|plan| &plan.versions)
-        .filter(|version| version.state == PlanState::Superseded && version.decided.is_none())
-        .filter(|version| version.author == worker)
-        .filter_map(|version| version.request.clone())
-        .map(|request| Effect::AnswerPlan { task: task.id, thread: thread.clone(), request, approve: true, note: None })
-        .collect();
     let text = format!(
         "{} approved a new plan for {} (version {}): work to it from now on.\n\n## Approved plan\n\n{}",
         capitalised(&actor_name(actor)),
@@ -394,8 +412,7 @@ fn plan_changed(
         written.n,
         written.text.trim()
     );
-    effects.push(Effect::Deliver { task: task.id, thread, text });
-    effects
+    vec![Effect::Deliver { task: task.id, thread, text }]
 }
 
 /// What follows on threads from what happened to reviews in `applied`: its
@@ -565,14 +582,25 @@ fn answer(task: &Task, actor: &Actor, said: &str, by_executor: bool) -> Vec<Effe
     let name = format!("{} ({})", task.id, task.title);
     let back = task.unblocks_to.unwrap_or(Status::ToDo).label().to_lowercase();
     let mut effects = Vec::new();
-    let worker = task.threads.executing.clone().filter(|_| !by_executor);
+    // Its plan waits on them: its planner writes the next version, and the ticket blocks on them again.
+    let planning = task.unblocks_to == Some(Status::Planning);
+    let worker =
+        if planning { task.threads.planner.clone() } else { task.threads.executing.clone() }.filter(|_| !by_executor);
     if let Some(thread) = worker.clone() {
-        let text = format!(
-            "{who} answered on {name}, which is blocked waiting on them: {said}\n\n{} stays blocked until you move \
-             it: when you can go on, move it back to {back} with task_update and go on with it; if you need more, \
-             ask again in a comment that mentions them.",
-            task.id
-        );
+        let text = if planning {
+            format!(
+                "{who} answered on {name}, whose plan waits on them: {said}\n\nWrite the next version of the plan \
+                 with task_plan (plan), then end your turn: {} blocks on them again.",
+                task.id
+            )
+        } else {
+            format!(
+                "{who} answered on {name}, which is blocked waiting on them: {said}\n\n{} stays blocked until you \
+                 move it: when you can go on, move it back to {back} with task_update and go on with it; if you need \
+                 more, ask again in a comment that mentions them.",
+                task.id
+            )
+        };
         effects.push(Effect::Deliver { task: task.id, thread, text });
     }
     let to = owner(task);
@@ -584,7 +612,9 @@ fn answer(task: &Task, actor: &Actor, said: &str, by_executor: bool) -> Vec<Effe
             effects.push(Effect::NotifyOperator { task: task.id, notice: Notice::Answered(party) });
         }
     } else {
-        let next = if worker.is_some() {
+        let next = if planning {
+            "Its planner heard it and writes the next version of the plan."
+        } else if worker.is_some() {
             "Its agent heard it too, and moves it on when it goes on."
         } else {
             "It stays blocked until it's moved: move it back with task_update when it can go on."
@@ -782,17 +812,7 @@ fn dedup(effects: Vec<Effect>) -> Vec<Effect> {
 /// and how to finish it.
 pub fn task_message(tasks: &Tasks, id: TaskId, files: &FileStore, history: &[Entry]) -> Option<String> {
     let task = tasks.get(id)?;
-    let mut text = format!("Task {}: {}", task.id, task.title);
-    if !task.purpose.trim().is_empty() {
-        let _ = write!(text, "\n\n{}", crate::files::absolute(task.purpose.trim(), &files.task_dir(id)));
-    }
-    if !task.files.is_empty() {
-        text.push_str("\n\nFiles attached to it:");
-        for file in &task.files {
-            let size = crate::files::size_label(file.size);
-            let _ = write!(text, "\n- {} ({}, {size}): {}", file.name, file.media_type, files.path(id, file).display());
-        }
-    }
+    let mut text = intro(task, files, "Task");
     if let Some(brief) = tasks.plan(id).and_then(crate::plan::brief) {
         let _ = write!(text, "\n\n{brief}");
     }
@@ -811,6 +831,50 @@ pub fn task_message(tasks: &Tasks, id: TaskId, files: &FileStore, history: &[Ent
         }
     }
     text.push_str("\n\nWhen it's finished, call task_complete with a short summary of the outcome.");
+    Some(text)
+}
+
+/// The start of what an agent is told of `task`: its title, what to do and the files kept with it.
+fn intro(task: &Task, files: &FileStore, lead: &str) -> String {
+    let id = task.id;
+    let mut text = format!("{lead} {}: {}", task.id, task.title);
+    if !task.purpose.trim().is_empty() {
+        let _ = write!(text, "\n\n{}", crate::files::absolute(task.purpose.trim(), &files.task_dir(id)));
+    }
+    if !task.files.is_empty() {
+        text.push_str("\n\nFiles attached to it:");
+        for file in &task.files {
+            let size = crate::files::size_label(file.size);
+            let _ = write!(text, "\n- {} ({}, {size}): {}", file.name, file.media_type, files.path(id, file).display());
+        }
+    }
+    text
+}
+
+/// The message a ticket's planner starts with: the ticket as its worker would get it, the
+/// plan so far if there is one, and what the planner is to do. It reads the code and writes
+/// the plan as the ticket's Plan; it doesn't build anything.
+pub fn planner_message(tasks: &Tasks, id: TaskId, files: &FileStore, history: &[Entry]) -> Option<String> {
+    let task = tasks.get(id)?;
+    let mut text = intro(task, files, "Plan for");
+    if let Some(version) = tasks.plan(id).and_then(|plan| plan.current().cloned()) {
+        let _ = write!(text, "\n\n## The plan so far (version {})\n\n{}", version.n, version.text.trim());
+    }
+    if let Some(comments) = comments_brief(id, history, &files.task_dir(id)) {
+        let _ = write!(text, "\n\n{comments}");
+    }
+    if let Some(parent) = task.parent.and_then(|parent| tasks.get(parent)) {
+        let _ = write!(text, "\n\nIt's part of {}: {}.", parent.id, parent.title);
+    }
+    let _ = write!(
+        text,
+        "\n\nMake the plan for this ticket. You are its planner, not its worker. Read the code here to see what it takes: change \
+         nothing, commit nothing and run no build; this folder is a worktree to read in. Then write the plan as \
+         the ticket's Plan with task_plan (plan): Markdown, in steps, saying what to change and where, how to check \
+         it, and what's left open. End your turn once it's written. Its owner reads it and approves it or sends it \
+         back; what they say comes back to you here as a message, and you answer it with the next version of the \
+         plan (task_plan again) and end your turn."
+    );
     Some(text)
 }
 

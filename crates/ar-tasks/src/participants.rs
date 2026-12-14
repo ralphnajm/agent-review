@@ -418,7 +418,7 @@ mod tests {
         let create = TaskAction::new(genie.clone(), Op::Create(new));
         hub.apply(&crate::data::actor(&genie), &create).unwrap();
         let id = create.take().and_then(|(applied, _)| applied.created).unwrap();
-        let write = Op::WritePlan { id, text: "1. Do it".into(), request: None, note: None };
+        let write = Op::WritePlan { id, text: "1. Do it".into(), note: None };
         hub.apply(&crate::data::actor(&genie), &TaskAction::new(genie.clone(), write)).unwrap();
         let plan = hub.read(crate::data::load).unwrap().plan(id).cloned().unwrap();
         assert_eq!(plan.approved().map(|version| version.n), Some(1));

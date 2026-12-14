@@ -280,6 +280,7 @@ impl Action for TaskAction {
             Op::PickUp { .. } => "task.pick_up",
             Op::Detach { .. } => "task.detach",
             Op::Start { .. } => "task.start",
+            Op::StartPlanning { .. } => "task.start_planning",
             Op::Comment { .. } => "task.comment",
             Op::SetWatch { .. } => "task.set_watch",
             Op::SetWatcher { .. } => "task.set_watcher",
@@ -429,6 +430,15 @@ fn write(
                 && task.is_open()
                 && previous.is_none_or(|old| {
                     !old.is_open() || old.threads.executing.as_ref() != Some(thread) || old.assignee != task.assignee
+                })
+            {
+                crate::participants::write_task_party(tx, thread, &task.assignee)?;
+            }
+            // Its planner works for its owner as its worker does.
+            if let Some(thread) = &task.threads.planner
+                && task.is_open()
+                && previous.is_none_or(|old| {
+                    !old.is_open() || old.threads.planner.as_ref() != Some(thread) || old.assignee != task.assignee
                 })
             {
                 crate::participants::write_task_party(tx, thread, &task.assignee)?;

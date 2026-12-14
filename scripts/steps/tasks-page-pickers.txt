@@ -29,7 +29,7 @@ mark
 key s
 changed 1015 235 110 25
 shot status
-click 1086 251                # In development
+click In development
 entity task "title=Review the docs" assignee.type=person assignee.id=operator status=in_development
 mark
 key p

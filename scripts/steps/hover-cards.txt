@@ -56,7 +56,7 @@ text Review CR-1 Check the greeting · Review requested
 shot page-comment
 key Escape
 notext Review CR-1 Check the greeting · Review requested
-move 1140 448                 # Relations: blocked by AH-1
+move 1140 480                 # Relations: blocked by AH-1
 text Ticket AH-1 Check the greeting · In review
 shot page-relation
 key Escape

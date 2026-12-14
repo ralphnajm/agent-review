@@ -1,4 +1,4 @@
-//! Deciding a request a thread's agent waits on (its questions, its plan, a
+//! Deciding a request a thread's agent waits on (its questions, a
 //! tool it asks to run) from outside the thread: by the bot it works for, or
 //! the agent that started it. The decision is checked against the request
 //! before anything goes to the agent, and the request is described in words
@@ -16,8 +16,6 @@ const INPUT_MOST: usize = 2000;
 pub enum Asks {
     /// Answers to its questions.
     Answers,
-    /// Approval of its plan.
-    Plan,
     /// Permission to run a tool.
     Permission,
 }
@@ -26,7 +24,6 @@ impl Asks {
     pub fn of(request: &PermissionRequest) -> Self {
         match &request.prompt {
             Some(Prompt::Questions { .. }) => Self::Answers,
-            Some(Prompt::Plan { .. }) => Self::Plan,
             None => Self::Permission,
         }
     }
@@ -39,8 +36,6 @@ pub enum Decision {
     Answers(Vec<Answer>),
     /// Allow the tool call, or deny it.
     Permit { allow: bool },
-    /// Approve the plan, or have the agent keep planning.
-    Plan { approve: bool },
 }
 
 /// What goes to the agent for a decision.
@@ -57,7 +52,7 @@ impl Reply {
     pub fn allows(&self) -> bool {
         match self {
             Self::Permission(allow) => *allow,
-            Self::Prompt(answer) => *answer != PromptAnswer::KeepPlanning,
+            Self::Prompt(_) => true,
         }
     }
 }
@@ -68,7 +63,6 @@ impl Decision {
         match self {
             Self::Answers(_) => Asks::Answers,
             Self::Permit { .. } => Asks::Permission,
-            Self::Plan { .. } => Asks::Plan,
         }
     }
 
@@ -97,8 +91,6 @@ impl Decision {
                     .collect::<Result<_, _>>()?;
                 Reply::Prompt(PromptAnswer::Answers(answers))
             }
-            (Self::Plan { approve: true }, _) => Reply::Prompt(PromptAnswer::Approve),
-            (Self::Plan { approve: false }, _) => Reply::Prompt(PromptAnswer::KeepPlanning),
             (Self::Permit { allow }, _) => Reply::Permission(*allow),
             (Self::Answers(_), _) => unreachable!("the kinds match"),
         })
@@ -140,13 +132,12 @@ fn fit(question: &Question, answer: &Answer) -> Result<Answer, String> {
 fn asks_for(asks: Asks) -> &'static str {
     match asks {
         Asks::Answers => "answers",
-        Asks::Plan => "a plan's approval",
         Asks::Permission => "permission",
     }
 }
 
 /// `request` in words, for whoever decides it: its questions with their
-/// options, its plan, or the tool it asks to run and the tool's input.
+/// options, or the tool it asks to run and the tool's input.
 pub fn describe(request: &PermissionRequest) -> String {
     let mut text = String::new();
     match &request.prompt {
@@ -165,9 +156,6 @@ pub fn describe(request: &PermissionRequest) -> String {
                     }
                 }
             }
-        }
-        Some(Prompt::Plan { plan }) => {
-            let _ = writeln!(text, "Its plan:\n\n{}", plan.trim());
         }
         None => {
             let summary = request.summary.trim();
@@ -275,18 +263,14 @@ mod tests {
     }
 
     #[test]
-    fn plans_and_permissions_take_their_own_decisions() {
-        let plan = request(Some(Prompt::Plan { plan: "1. Do it".into() }));
-        assert_eq!(Decision::Plan { approve: true }.reply_to(&plan), Ok(Reply::Prompt(PromptAnswer::Approve)));
-        let keep = Decision::Plan { approve: false }.reply_to(&plan).unwrap();
-        assert_eq!((keep.clone(), keep.allows()), (Reply::Prompt(PromptAnswer::KeepPlanning), false));
-        assert_eq!(answers(&[&["Red"]]).reply_to(&plan).unwrap_err(), "It asks for a plan's approval, not answers");
+    fn permissions_take_their_own_decisions() {
         let tool = request(None);
         assert_eq!(Decision::Permit { allow: false }.reply_to(&tool), Ok(Reply::Permission(false)));
         assert!(Decision::Permit { allow: true }.reply_to(&tool).unwrap().allows());
+        assert_eq!(answers(&[&["Red"]]).reply_to(&tool).unwrap_err(), "It asks for permission, not answers");
         assert_eq!(
-            Decision::Plan { approve: true }.reply_to(&tool).unwrap_err(),
-            "It asks for permission, not a plan's approval"
+            Decision::Permit { allow: true }.reply_to(&request(Some(questions()))).unwrap_err(),
+            "It asks for answers, not permission"
         );
     }
 
@@ -297,7 +281,6 @@ mod tests {
             "1. Which color? (Color; pick one)\n   - Red: Pick Red\n   - Blue: Pick Blue\n\
              2. Which platforms? (pick any)\n   - Linux: Pick Linux\n   - macOS: Pick macOS"
         );
-        assert_eq!(describe(&request(Some(Prompt::Plan { plan: "1. Do it\n".into() }))), "Its plan:\n\n1. Do it");
         assert_eq!(describe(&request(None)), "Run Bash: cargo test\nInput: {\"command\":\"cargo test\"}");
     }
 }

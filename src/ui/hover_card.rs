@@ -517,7 +517,7 @@ fn deleted(kind: Kind, id: Option<String>, title: Option<&str>) -> Card {
 fn status_state(status: Status) -> State {
     let tone = match status {
         Status::Backlog | Status::ToDo | Status::Cancelled => Tone::Muted,
-        Status::InDevelopment => Tone::Accent,
+        Status::Planning | Status::InDevelopment => Tone::Accent,
         Status::InReview => Tone::Warning,
         Status::Blocked => Tone::Danger,
         Status::Done => Tone::Success,
@@ -826,7 +826,12 @@ impl WorkspaceView {
             state: self.thread_state(meta, cx),
             asking: runner.is_some_and(crate::runner::ThreadRunner::asks_operator),
             paused_until,
-            task: self.tasks.tasks().executed_by(thread).map(|task: &ar_tasks::Task| (task.key(), task.title.clone())),
+            task: self
+                .tasks
+                .tasks()
+                .executed_by(thread)
+                .or_else(|| self.tasks.tasks().planned_by(thread))
+                .map(|task: &ar_tasks::Task| (task.key(), task.title.clone())),
             review: self.tasks.tasks().review_asked_by(thread).map(|review| (review.key(), review.state().label())),
             updated: meta.updated,
         })

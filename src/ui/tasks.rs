@@ -45,6 +45,11 @@ impl WorkspaceView {
         if let Op::SetStatus { id, status: Status::InDevelopment, .. } = &op {
             self.check_start(*id).map_err(TaskError::Refused)?;
         }
+        if let Op::SetStatus { id, status: Status::Planning, .. } = &op
+            && !matches!(role, Role::App)
+        {
+            self.check_plan(*id).map_err(TaskError::Refused)?;
+        }
         let picked_up = if let Op::PickUp { thread, reported_model, .. } = &mut op {
             let runner = self.runners.get(&thread.id).cloned();
             *reported_model = runner.as_ref().and_then(|runner| runner.read(cx).reported_model());
@@ -152,7 +157,12 @@ impl WorkspaceView {
             let runner = runner.read(cx);
             ThreadRef { repo: runner.cwd().into(), id: runner.id().into() }
         };
-        let party = self.tasks.tasks().executed_by(&thread).map(|task| task_party(&task.assignee));
+        let party = self
+            .tasks
+            .tasks()
+            .executed_by(&thread)
+            .or_else(|| self.tasks.tasks().planned_by(&thread))
+            .map(|task| task_party(&task.assignee));
         for request in runner.update(cx, |runner, cx| runner.set_task_party(party, cx)) {
             self.tell_request(runner, &thread, &request, cx);
         }
@@ -322,9 +332,11 @@ impl WorkspaceView {
                 Effect::NotifyOperator { task, notice: Notice::Plan } => {
                     self.notify_task(task, "A plan waits on your approval", cx);
                 }
-                // Decided on the ticket: the agent waiting on it hears.
-                Effect::AnswerPlan { task, thread, request, approve, note } => {
-                    self.answer_plan(task, &thread, &request, approve, note, cx);
+                // The move into Planning was checked: its planner starts on it.
+                Effect::Plan(id) => {
+                    if let Err(err) = self.start_planner(id, cx) {
+                        tracing::warn!("Couldn't start the planner of {id}: {err}");
+                    }
                 }
                 // The move into development was checked: its agent starts on it.
                 Effect::Start(id) => {
@@ -545,7 +557,6 @@ impl WorkspaceView {
         let files = FileStore::app();
         let message = sync::task_message(self.tasks.tasks(), id, &files, &self.tasks.history(id))
             .ok_or_else(|| format!("There's no task {id}"))?;
-        let plan_approved = self.tasks.tasks().plan(id).is_some_and(|plan| plan.approved().is_some());
         // Its images go along as images, for the agents that take them.
         let images: Vec<PathBuf> =
             task.files.iter().filter(|file| file.is_image()).map(|file| files.path(id, file)).collect();
@@ -599,9 +610,6 @@ impl WorkspaceView {
             runner.update(cx, |runner, _| {
                 runner.choose(kind, model, effort);
                 runner.in_worktree = worktree;
-                // A ticket's first session plans first, where its agent can, unless its plan is
-                // approved: then it implements it, its plan in its first message.
-                runner.plan_first = !plan_approved;
             });
             runner
         };
@@ -840,6 +848,6 @@ impl task_tools::TaskBase for Base<'_, '_> {
 }
 
 /// Whether `kind`'s agent can start a session in a worktree of its own.
-fn supports_worktrees(kind: AgentKind) -> bool {
+pub(super) fn supports_worktrees(kind: AgentKind) -> bool {
     crate::agents::adapter(kind).is_some_and(ar_agents::Adapter::worktrees)
 }

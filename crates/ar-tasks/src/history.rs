@@ -116,6 +116,8 @@ pub enum Field {
     Project,
     Assignee,
     Agent,
+    /// The agent and model that plan it.
+    Planner,
     Priority,
     Parent,
     BlockedBy,

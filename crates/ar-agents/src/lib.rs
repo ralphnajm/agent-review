@@ -582,8 +582,6 @@ pub struct PermissionRequest {
 pub enum Prompt {
     /// Questions, each with options to pick from.
     Questions { questions: Vec<Question> },
-    /// The plan the agent wants to carry out once the user approves it, in markdown.
-    Plan { plan: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -651,10 +649,6 @@ impl Answer {
 pub enum PromptAnswer {
     /// The answer to each question, in the questions' order.
     Answers(Vec<Answer>),
-    /// Go ahead with the plan.
-    Approve,
-    /// Not yet: keep working on the plan.
-    KeepPlanning,
 }
 
 /// What a protocol makes of a line the agent wrote.
@@ -679,9 +673,9 @@ pub trait Protocol: Send {
     fn user_message(&mut self, text: &str, attachments: &[Attachment]) -> Vec<String>;
     fn answer(&mut self, request: &PermissionRequest, allow: bool) -> Vec<String>;
     /// Answers a request that asks the user something ([`PermissionRequest::prompt`]).
-    /// Without the agent's own way, it is allowed, or denied to keep planning.
-    fn answer_prompt(&mut self, request: &PermissionRequest, answer: &PromptAnswer) -> Vec<String> {
-        self.answer(request, *answer != PromptAnswer::KeepPlanning)
+    /// Without the agent's own way, it is allowed.
+    fn answer_prompt(&mut self, request: &PermissionRequest, _answer: &PromptAnswer) -> Vec<String> {
+        self.answer(request, true)
     }
     /// Whether `rule` covers `request`. Without the agent's own rule
     /// language, only a rule for the whole tool does.
@@ -758,9 +752,6 @@ pub struct StartOptions {
     /// The session works on a ticket: it gets the agent's helpers for a
     /// ticket's work, where it has some.
     pub ticket: bool,
-    /// A new session starts by planning, where the agent can, and works
-    /// once the plan is approved, in `permission_mode` then.
-    pub plan_first: bool,
 }
 
 /// How much an agent may do without asking, in words every agent shares;

@@ -80,6 +80,7 @@ pub(super) fn new_requests(
 fn task_reason(task: &Task) -> &'static str {
     let asked = task.asked.contains(&Party::operator());
     match task.status {
+        Status::Blocked if asked && task.in_plan_flow() && task.answered().is_empty() => "Plan ready: waiting on you",
         Status::Blocked if !task.answered().is_empty() => "Blocked: answered",
         Status::Blocked if asked => "Blocked: waiting on you",
         _ if asked => "Mentioned you",
@@ -92,7 +93,6 @@ fn task_reason(task: &Task) -> &'static str {
 fn prompt_reason(prompt: Option<&Prompt>) -> &'static str {
     match prompt {
         Some(Prompt::Questions { .. }) => "The agent has a question",
-        Some(Prompt::Plan { .. }) => "The agent is waiting for plan approval",
         None => "The agent is waiting for permission",
     }
 }
@@ -197,8 +197,6 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let reason = prompt_reason(request.prompt.as_ref());
-        // A ticket's plan is kept on the ticket as it's asked about.
-        self.plan_requested(thread, request, cx);
         let bot_thread = self.route_request(runner, thread, request, cx);
         self.mark_unread(thread, cx);
         if bot_thread.is_none() && !self.thread_visible(thread, cx) {

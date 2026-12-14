@@ -41,8 +41,6 @@ struct LegacyVersion {
     state: PlanState,
     #[serde(default)]
     decided: Option<PlanDecision>,
-    #[serde(default)]
-    request: Option<String>,
 }
 
 fn run(run: &mut Run<'_>) -> Result<usize, Error> {
@@ -91,12 +89,7 @@ impl Action for PlansToDocuments {
                 document,
                 versions: (1..)
                     .zip(versions)
-                    .map(|(n, version)| PlanStatus {
-                        n,
-                        state: version.state,
-                        decided: version.decided,
-                        request: version.request,
-                    })
+                    .map(|(n, version)| PlanStatus { n, state: version.state, decided: version.decided })
                     .collect(),
             };
             tx.put(&record);
@@ -183,10 +176,8 @@ mod tests {
             assert_eq!(states, [PlanState::Superseded, PlanState::Approved, PlanState::Proposed]);
             let first = &plan.versions[0];
             assert_eq!(first.author, ar_tasks::Actor::Bot { id: "hubie".into() });
-            assert_eq!(first.request.as_deref(), Some("r1"));
             let decided = first.decided.as_ref().unwrap();
             assert_eq!((decided.approved, decided.note.as_deref(), decided.at), (false, Some("Smaller"), 12));
-            assert_eq!(plan.for_request("r1").map(|version| version.n), Some(1));
             Ok(())
         })
         .unwrap();

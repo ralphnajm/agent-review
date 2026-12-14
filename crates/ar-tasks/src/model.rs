@@ -126,6 +126,9 @@ pub struct Task {
     pub assignee: Assignee,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentSpec>,
+    /// The agent and model that plan it, instead of the planner Settings names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planner: Option<AgentSpec>,
     /// Runs its agent's strongest model, unless it names a model.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub strongest: bool,
@@ -227,7 +230,21 @@ impl Task {
 
     /// Whether `thread` works on it, executing it or attached.
     pub fn has_thread(&self, thread: &ThreadRef) -> bool {
-        self.threads.executing.as_ref() == Some(thread) || self.threads.attached.contains(thread)
+        self.threads.executing.as_ref() == Some(thread)
+            || self.threads.planner.as_ref() == Some(thread)
+            || self.threads.attached.contains(thread)
+    }
+
+    /// Whether its plan is being made: it's in Planning, or blocked on its owner's decision
+    /// on the plan (which goes back to Planning when they send it back).
+    pub fn in_plan_flow(&self) -> bool {
+        self.status == Status::Planning
+            || (self.status == Status::Blocked && self.unblocks_to == Some(Status::Planning))
+    }
+
+    /// Who owns it, and so decides its plan: its assignee, or the operator when it has none.
+    pub fn owner(&self) -> Party {
+        self.assignee.party().unwrap_or_else(Party::operator)
     }
 
     /// Who it waits on while it's blocked: the parties asked, in the order
@@ -511,6 +528,9 @@ pub enum Status {
     Backlog,
     /// Ready to start.
     ToDo,
+    /// Its plan is being written: moving a ticket here starts a planner run,
+    /// which writes the plan as the ticket's Plan and blocks it on its owner.
+    Planning,
     /// Being worked on: moving an agent's task here starts its agent.
     /// Written `in_progress` before it was renamed.
     #[serde(alias = "in_progress")]
@@ -525,8 +545,16 @@ pub enum Status {
 }
 
 impl Status {
-    pub const ALL: [Self; 7] =
-        [Self::Backlog, Self::ToDo, Self::InDevelopment, Self::Blocked, Self::InReview, Self::Done, Self::Cancelled];
+    pub const ALL: [Self; 8] = [
+        Self::Backlog,
+        Self::ToDo,
+        Self::Planning,
+        Self::InDevelopment,
+        Self::Blocked,
+        Self::InReview,
+        Self::Done,
+        Self::Cancelled,
+    ];
 
     pub fn is_open(self) -> bool {
         !matches!(self, Self::Done | Self::Cancelled)
@@ -536,6 +564,7 @@ impl Status {
         match self {
             Self::Backlog => "Backlog",
             Self::ToDo => "To do",
+            Self::Planning => "Planning",
             Self::InDevelopment => "In development",
             Self::Blocked => "Blocked",
             Self::InReview => "In review",
@@ -570,6 +599,10 @@ pub struct TaskThreads {
     /// The one thread whose state drives the task.
     #[serde(default)]
     pub executing: Option<ThreadRef>,
+    /// The planner's thread, which writes its Plan while it's in Planning. It never
+    /// drives the task: its turns don't move it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planner: Option<ThreadRef>,
     /// Threads shown with the task for context.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attached: Vec<ThreadRef>,

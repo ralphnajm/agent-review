@@ -1,10 +1,9 @@
-# A ticket that starts with an approved Plan skips planning: a bot's plan for its own
-# ticket is approved as written, and its worker starts implementing it, not in plan mode
-# (opusplan then runs Sonnet), with the plan in its first message under "Approved plan".
-# A ticket without one plans first: its worker's plan (ExitPlanMode) becomes the ticket's
-# next version, proposed, and the bot approving it with thread_plan approves the version.
-# The fake claude says what it was started with (`whichsetup`), or asks to approve its
-# plan (`planfirst`).
+# A ticket's worker never plans. A bot's plan for its own ticket is approved as written, and the
+# ticket goes straight to In development: its worker builds the plan (on Sonnet, in the app's
+# permission mode), with the plan in its first message under "Approved plan". A ticket without a
+# plan goes to In development too, and its worker builds from the purpose, with no plan in its
+# first message. (Planning is the status for tickets that need a plan made: see tasks-planning.txt.)
+# The fake claude says what it was started with (`whichsetup`).
 # setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"claude","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
 click Conversations
 text Start a chat
@@ -22,35 +21,14 @@ sql SELECT json_extract(body, '$.title') FROM entities WHERE kind = 'document' A
 sql SELECT json_extract(body, '$.documents[0].key') || ' ' || json_extract(body, '$.documents[0].label') FROM entities WHERE kind = 'task' AND id = 't1' => DOC-1 Implementation plan
 sql SELECT json_extract(folder.body, '$.name') FROM entities doc JOIN entities folder ON folder.kind = 'doc_folder' AND folder.id = CAST(json_extract(doc.body, '$.folder') AS TEXT) WHERE doc.kind = 'document' AND doc.id = 'DOC-1' => Plans
 sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t1", "status": "in_development"}'
-within 20 item Model: opusplan; mode: auto; agents: Explore on haiku.
-within 10 sql SELECT count(*) FROM sequences WHERE owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Fix the typo') AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') LIKE '%## Approved plan%1. Fix the typo in the README''s first line%without planning again%' => 1
-# Without a plan, its worker plans first, and its plan is the ticket's, proposed.
-sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Fix the other typo\", \"purpose\": \"planfirst\", \"repo\": \"$REPO\", \"agent\": \"claude\"}" "Made"
+within 20 item Model: sonnet; mode: auto; agents: Explore on haiku.
+within 10 sql SELECT count(*) FROM sequences WHERE owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Fix the typo') AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') LIKE '%## Approved plan%1. Fix the typo in the README''s first line%build it%' => 1
+# No planner ran, and nothing was proposed.
+sql SELECT json_extract(body, '$.threads.planner') IS NULL FROM entities WHERE kind = 'task' AND id = 't1' => 1
+# Without a plan, the ticket goes to In development all the same and its worker builds from the purpose.
+sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Fix the other typo\", \"purpose\": \"whichsetup\", \"repo\": \"$REPO\", \"agent\": \"claude\"}" "Made"
 sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t2", "status": "in_development"}'
-within 20 entity task_plan task=t2 versions.0.state=proposed
-sql SELECT json_extract(body, '$.author.type') FROM entities WHERE kind = 'doc_version' AND id = 'DOC-2.0000000001' => agent
-# The plan card links to it on the ticket.
-click Tasks
-click All tasks, 2           # Hubie's tickets aren't the operator's
-click AH-2 Fix the other typo
-click Open thread Task AH-2: Fix the other typo
-text Plan v1 on AH-2
-shot card
-# Hubie approves it, which approves the version, and the worker goes ahead.
-sh R=$(python3 -c 'import os, sqlite3, json; print(json.loads(sqlite3.connect(os.environ["HUB"]).execute("SELECT body FROM entities WHERE kind = ? AND id = ?", ("task_plan", "t2")).fetchone()[0])["versions"][0]["request"])') && python3 scripts/mcp-call.py "hello hubie" thread_plan "{\"thread\": \"@Task AH-2: Fix the other typo\", \"request\": \"$R\", \"decision\": \"approve\"}" "Approved"
-entity task_plan task=t2 versions.0.state=approved versions.0.decided.by.type=bot versions.0.decided.by.id=hubie
-within 20 item Going ahead with the plan.
-# A worker for the operator asks them: approving its plan card approves the version.
-sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Fix a third typo\", \"purpose\": \"planfirst\", \"repo\": \"$REPO\", \"assignee\": \"operator\", \"agent\": \"claude\"}" "Made"
-sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t3", "status": "in_development"}'
-within 20 entity task_plan task=t3 versions.0.state=proposed
-click Tasks
-# AH-2's page shows, as it was left: back to the board.
-text Documents
-click Back to tasks
-text Search tasks
-click AH-3 Fix a third typo
-click Open thread Task AH-3: Fix a third typo
-text Plan v1 on AH-3
-click Approve
-entity task_plan task=t3 versions.0.state=approved versions.0.decided.by.type=operator
+within 20 entity task "title=Fix the other typo" status=in_development
+within 20 item Model: sonnet; mode: auto; agents: Explore on haiku.
+sql SELECT count(*) FROM entities WHERE kind = 'task_plan' AND id = 't2' => 0
+sql SELECT count(*) FROM sequences WHERE owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-2: Fix the other typo') AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') LIKE '%Approved plan%' => 0

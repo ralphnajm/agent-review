@@ -7,7 +7,7 @@ use super::find::{self, Part};
 use super::items::activity_orb;
 use super::links::{self, linked_text};
 use super::{ChatView, TOOL_RADIUS};
-use super::{prompt, review_card, subagent, tool_diff};
+use super::{review_card, subagent, tool_diff};
 use gpui_base::SelectableText;
 use std::path::Path;
 
@@ -72,12 +72,12 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
     }
     let theme = cx.theme();
     let asking = matches!(tool.status, ToolStatus::Asking(_));
-    // A question or a plan, waiting for the user, shows in place of Allow and Deny.
+    // A question, waiting for the user, shows in place of Allow and Deny.
     let prompt = match &tool.status {
         ToolStatus::Asking(request) => request.prompt.clone(),
         _ => None,
     };
-    // The app's own tools read as words; the plan has a card of its own.
+    // The app's own tools read as words.
     let described =
         (tool.server.as_deref() == Some(mcp::SERVER_NAME)).then(|| mcp::describe(tool.label(), &tool.input)).flatten();
     let show_match = view.read(cx).find_item() == Some(index);
@@ -147,14 +147,13 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
     // A failed call opens to its error, a change to its diff.
     let open = has_body && (show_match || view.read(cx).is_open(index, failed || !edits.is_empty()));
     let what = match (&prompt, described) {
-        // What the agent asks reads as what it is; the question or plan follows below.
+        // What the agent asks reads as what it is; the question follows below.
         (Some(prompt), _) => h_flex()
             .gap_2()
             .child(div().flex_none().text_color(color).child(status))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(match prompt {
                 Prompt::Questions { questions } if questions.len() == 1 => "A question",
                 Prompt::Questions { .. } => "Questions",
-                Prompt::Plan { .. } => "A plan",
             }))
             .into_any_element(),
         (None, Some(Described::Shown { title, file })) => h_flex()
@@ -204,13 +203,6 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
         )
         .when(!open, |this| this.children(run.and_then(|run| subagent::render_progress(run, cx))))
         .children(body.filter(|_| open || (asking && prompt.is_none())))
-        .when_some(prompt, |this, prompt| {
-            let request = match &tool.status {
-                ToolStatus::Asking(request) => Some(request.id.as_str()),
-                _ => None,
-            };
-            this.children(prompt::render_prompt(&prompt, request, index, view, cx))
-        })
         .when(asking && !matches!(&tool.status, ToolStatus::Asking(request) if request.prompt.is_some()), |this| {
             let (allow_view, always_view, deny_view) = (view.clone(), view.clone(), view.clone());
             let always = matches!(&tool.status, ToolStatus::Asking(request) if request.always.is_some());

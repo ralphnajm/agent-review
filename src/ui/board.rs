@@ -40,7 +40,7 @@ use ar_tasks::{Assignee, CodeReview, NewTask, Op, Priority, ReviewRef, Role, Sta
 use serde::{Deserialize, Serialize};
 
 /// The board's columns, in order; Cancelled shows only when asked for.
-const COLUMNS: [Status; 7] = Status::ALL;
+const COLUMNS: [Status; 8] = Status::ALL;
 const COLUMN_WIDTH: f32 = 272.;
 /// Cards are raised surfaces (DESIGN.md).
 const CARD_RADIUS: f32 = 10.;
@@ -247,6 +247,7 @@ pub fn status_icon(status: Status, cx: &App) -> (IconName, gpui::Hsla) {
     match status {
         Status::Backlog => (IconName::CircleDashed, theme.muted_foreground),
         Status::ToDo => (IconName::Circle, theme.muted_foreground),
+        Status::Planning => (IconName::ListChecks, theme.primary),
         Status::InDevelopment => (IconName::CircleDot, theme.primary),
         Status::Blocked => (IconName::CircleSlash, theme.danger),
         Status::InReview => (IconName::Eye, theme.warning),
@@ -306,7 +307,7 @@ impl WorkspaceView {
         let waiting = self.waiting_on_me(cx).into_iter().collect();
         let mut threads = std::collections::HashMap::new();
         for task in tasks.all() {
-            for thread in task.threads.executing.iter().chain(&task.threads.attached) {
+            for thread in task.threads.executing.iter().chain(&task.threads.planner).chain(&task.threads.attached) {
                 if threads.contains_key(thread) {
                     continue;
                 }
@@ -1495,7 +1496,7 @@ impl WorkspaceView {
     pub(super) fn thread_task(&self, thread: &ThreadRef) -> Option<(Task, usize)> {
         let tasks = self.tasks.tasks();
         let attached: Vec<Task> = tasks.attached_to(thread).cloned().collect();
-        match tasks.executed_by(thread) {
+        match tasks.executed_by(thread).or_else(|| tasks.planned_by(thread)) {
             Some(task) => Some((task.clone(), attached.iter().filter(|other| other.id != task.id).count())),
             None => attached.first().map(|task| (task.clone(), attached.len() - 1)),
         }

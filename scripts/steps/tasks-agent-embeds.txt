@@ -18,7 +18,7 @@ noentity task id=t1 files.3.name=gone.png
 click 26 105
 text Search tasks
 shot board
-click 1060 125                # its card opens its page
+click 1270 125                # its card opens its page
 text Leave a comment…
 shot description
 click 575 270

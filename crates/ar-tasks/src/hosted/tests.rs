@@ -695,6 +695,52 @@ fn an_explicit_local_status_survives_reference_refresh_and_never_queues() {
     assert_eq!(task_of(&hub, "i-1").status, Status::Done);
 }
 
+/// Moves the hosted ticket `id` (given a repo, which its planner reads) to Planning as its owner does:
+/// the effects the move queued, and what the app starts.
+fn plan(hub: &Hub, id: TaskId) -> (Vec<ar_data::Effect>, Vec<TaskId>) {
+    use crate::{Op, Role, TaskAction};
+    let repo = Some(Some(std::path::PathBuf::from("/work/demo")));
+    edit(hub, id, crate::Edit { repo, ..crate::Edit::default() });
+    let action = TaskAction::new(Role::Operator, Op::SetStatus { id, status: Status::Planning, comment: None });
+    let applied = hub.apply(&DataActor::Operator, &action).unwrap();
+    (applied.effects, action.take().unwrap().0.plan)
+}
+
+#[test]
+fn moving_a_hosted_ticket_to_planning_queues_the_teams_first_started_state_without_one_named_for_it() {
+    let hub = hub();
+    enable_team(&hub);
+    store(&hub, page(vec![ticket("i-1", "WW-1", "s-todo")]));
+    let id = task_of(&hub, "i-1").id;
+    let (effects, plans) = plan(&hub, id);
+    assert_eq!(plans, [id]);
+    let sent: Vec<_> = effects.iter().filter(|effect| effect.payload["field"] == "state").collect();
+    assert_eq!(sent.len(), 1, "{effects:?}");
+    assert_eq!((sent[0].kind.as_str(), &sent[0].payload["value"]), ("issue.update", &serde_json::json!("s-prog")));
+    // Linear's state is the one sent, yet the ticket stays in Planning when Linear's next read says the same.
+    assert_eq!(task_of(&hub, "i-1").status, Status::Planning);
+    let mut issue = ticket("i-1", "WW-1", "s-prog");
+    issue.updated = 3_000;
+    store(&hub, page(vec![issue]));
+    assert_eq!(task_of(&hub, "i-1").status, Status::Planning);
+}
+
+#[test]
+fn moving_a_hosted_ticket_to_planning_queues_the_teams_planning_state_when_it_has_one() {
+    let hub = hub();
+    enable_team(&hub);
+    let mut pulled = page(vec![ticket("i-1", "WW-1", "s-todo")]);
+    pulled.teams[0].states.insert(3, state("s-plan", "Planning", "started"));
+    store(&hub, pulled);
+    let conn = hub.read(|read| connection(read, LINEAR)).unwrap().unwrap();
+    assert_eq!(conn.states["team-ww"].into["s-plan"], Status::Planning);
+    let id = task_of(&hub, "i-1").id;
+    let (effects, _) = plan(&hub, id);
+    let sent: Vec<_> = effects.iter().filter(|effect| effect.payload["field"] == "state").collect();
+    assert_eq!(sent.len(), 1, "{effects:?}");
+    assert_eq!(sent[0].payload["value"], "s-plan");
+}
+
 #[test]
 fn bot_and_agent_comments_are_unprefixed_and_a_lost_ack_does_not_duplicate_a_comment() {
     use super::linear_edits::{CommentCreate, LinearEditAction};

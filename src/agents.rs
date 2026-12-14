@@ -85,8 +85,8 @@ mod tests {
     fn a_ticket_runs_each_agents_own_profile_unless_it_names_a_model_or_asks_for_the_strongest() {
         let spec =
             |kind, model: Option<&str>| ar_tasks::AgentSpec { kind, model: model.map(str::to_owned), effort: None };
-        // Claude Code plans on Opus and implements on Sonnet; Codex runs its recommended model.
-        assert_eq!(ticket_model(&spec(AgentKind::Claude, None), false).as_deref(), Some("opusplan"));
+        // Claude Code works on Sonnet; Codex runs its recommended model.
+        assert_eq!(ticket_model(&spec(AgentKind::Claude, None), false).as_deref(), Some("sonnet"));
         assert_eq!(ticket_model(&spec(AgentKind::Codex, None), false), None);
         // The strongest: Fable 5.2, Astra.
         assert_eq!(ticket_model(&spec(AgentKind::Claude, None), true).as_deref(), Some("fable"));

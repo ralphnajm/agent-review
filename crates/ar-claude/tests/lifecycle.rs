@@ -168,12 +168,9 @@ fn a_decision_from_another_thread_answers_what_the_agent_asks_once() {
         "options": [{"label": "Red", "description": "Pick red"}, {"label": "Blue", "description": "Pick blue"}]}]});
     let answered = json!({"behavior": "allow", "updatedInput": {"answers": {"Which color?": "Blue"}}});
     let denied = json!({"behavior": "deny"});
-    let plan = json!({"plan": "1. Push"});
     let [ask_question, answer] = asks("q1", "AskUserQuestion", &questions, &answered);
     let [ask_tool, deny] = asks("p1", "Bash", &json!({"command": "git push"}), &denied);
-    let [ask_plan, approve] = asks("plan1", "ExitPlanMode", &plan, &json!({"behavior": "allow"}));
-    let agent =
-        FakeAgent::new(&[prompt("work"), ask_question, answer, ask_tool, deny, ask_plan, approve, finished(None)]);
+    let agent = FakeAgent::new(&[prompt("work"), ask_question, answer, ask_tool, deny, finished(None)]);
     let session = agent.start(None);
     session.send("work", &[]).unwrap();
     let mut transcript = Transcript::default();
@@ -195,11 +192,6 @@ fn a_decision_from_another_thread_answers_what_the_agent_asks_once() {
     let reply = Decision::Permit { allow: false }.reply_to(&request).unwrap();
     decide(&session, &mut transcript, index, &request, &reply);
 
-    // Its plan, approved.
-    let (index, request) = raised(&session, &mut transcript, "plan1");
-    assert!(Decision::Answers(vec![Answer::picked(["Red"])]).reply_to(&request).is_err());
-    let reply = Decision::Plan { approve: true }.reply_to(&request).unwrap();
-    decide(&session, &mut transcript, index, &request, &reply);
     assert_eq!(transcript.requests().count(), 0);
     assert_eq!(next(&session), FINISHED);
 }

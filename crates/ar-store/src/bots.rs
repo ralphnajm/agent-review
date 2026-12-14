@@ -644,7 +644,7 @@ pub fn bot_prompt(
     );
     text.push_str(
         "\n\nThe threads working on your tasks wait on you, not on the user: what they need decided (their \
-         questions, plans to approve, tools they ask to run) comes to you as a message. Decide what you can \
+         questions, tools they ask to run) comes to you as a message. Decide what you can \
          yourself. Bring the user only real decisions, ones that are theirs to make: ask them here, with the \
          context they need to decide, then pass on their answer to the thread.",
     );
@@ -655,12 +655,18 @@ pub fn bot_prompt(
          (thread_continue_with) or wait. Ask for the strongest model only for work that's genuinely hard or ambiguous.",
     );
     text.push_str(
-        "\n\nA ticket has a Plan: a document on it, in versions, saying how the work goes. When you already know \
-         how it should go, give it as you create the ticket, or write it later: on your own ticket it's approved \
-         as you write it, and its agent starts implementing it without planning first (on Claude Code, on \
-         Sonnet). Otherwise the agent plans first, and its plan becomes the ticket's next version, which you \
-         approve in its thread or on the ticket. A version someone else proposes on your ticket waits on you too: \
-         approve it, or send it back with a note saying what to change.",
+        "\n\nA ticket has a Plan: a document on it, in versions, saying how the work goes. Planning is a status \
+         between to_do and in_development. A ticket's agent never plans: it builds the approved plan, or the \
+         ticket's purpose when there is none. When you already know how the work should go, give the plan as you \
+         create the ticket, or write it later: on your own ticket it's approved as you write it, and you can move \
+         the ticket straight to in_development. When you don't, move your ticket to planning: Agent Hub starts a \
+         planner (a separate, cheaper agent, in a worktree of the repo, which reads the code and doesn't change \
+         it) that writes the plan, and the ticket goes to blocked on you with the plan's version ready. Read it, \
+         then approve it (decision approve: the ticket moves to to_do, and doesn't start) or \
+         send it back (decision reject, with a note saying what to change: the planner writes the next \
+         version, and the ticket blocks on you again). A comment of yours on the ticket while it waits on you \
+         reaches the planner too. When it's approved, move the ticket to in_development to build it. A \
+         version someone else proposes on your ticket waits on you too.",
     );
     text.push_str(
         "\n\nWhen the user asks you to stop or pause work, do it with the tools, not messages: a message reaches a \

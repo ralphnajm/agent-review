@@ -142,7 +142,7 @@ impl Tasks {
                 let mine = task.assignee.is_operator() || task.assignee == Assignee::Unassigned;
                 let at_work = task.status == Status::InDevelopment && task.threads.executing.is_some();
                 let theirs = task.assignee.is_operator()
-                    && !matches!(task.status, Status::Backlog | Status::InReview | Status::Blocked)
+                    && !matches!(task.status, Status::Backlog | Status::Planning | Status::InReview | Status::Blocked)
                     && !at_work
                     && (!task.has_agent() || task.idle || task.status == Status::ToDo);
                 let to_review = self.awaits_operator_review(task);

@@ -11,7 +11,8 @@ click Agents settings
 text Full access
 shot agents
 # Claude Code off: the repo's open Settings tab shows Codex's setup, not Claude's.
-click 1109 822
+scroll 835 500 5
+click 1109 570
 within 10 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'agents' => ["codex"]
 click Repos
 text Demo · Settings

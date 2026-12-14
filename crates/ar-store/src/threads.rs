@@ -70,11 +70,10 @@ pub struct ThreadMeta {
     pub first_start: Option<FirstStart>,
 }
 
-/// How a thread's first session starts: in a new worktree, and by planning.
+/// How a thread's first session starts: in a new worktree, or not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FirstStart {
     pub worktree: bool,
-    pub plan_first: bool,
 }
 
 /// Someone on the other end of a thread from its agent.
@@ -669,7 +668,7 @@ mod tests {
     #[test]
     fn a_first_start_is_kept_and_a_thread_saved_without_one_has_none() {
         let mut thread = meta("t", 1);
-        thread.first_start = Some(FirstStart { worktree: false, plan_first: false });
+        thread.first_start = Some(FirstStart { worktree: false });
         let back: ThreadMeta = serde_json::from_str(&serde_json::to_string(&thread).unwrap()).unwrap();
         assert_eq!(back, thread);
         let plain = serde_json::to_string(&meta("t", 1)).unwrap();

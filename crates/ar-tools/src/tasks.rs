@@ -95,7 +95,6 @@ const AGENT_TOOLS: &[&str] = &[
     "thread_watch",
     "thread_answer",
     "thread_permit",
-    "thread_plan",
     "thread_continue_with",
     "process_start",
     "process_list",
@@ -131,7 +130,6 @@ const WORKER_TOOLS: &[&str] = &[
     "thread_watch",
     "thread_answer",
     "thread_permit",
-    "thread_plan",
     "thread_continue_with",
     "process_start",
     "process_list",
@@ -172,7 +170,6 @@ const BOT_TOOLS: &[&str] = &[
     "thread_watch",
     "thread_answer",
     "thread_permit",
-    "thread_plan",
     "thread_continue_with",
     "process_start",
     "process_list",
@@ -505,7 +502,8 @@ fn answer(
     folder: &Path,
     call: Call,
 ) -> std::result::Result<String, String> {
-    let own = base.tasks().executed_by(caller).map(|task| task.id);
+    // The task it works on, or the one it plans.
+    let own = base.tasks().executed_by(caller).or_else(|| base.tasks().planned_by(caller)).map(|task| task.id);
     let resolve = |id: Option<TaskId>| id.or(own).ok_or_else(|| "You have no task here; give the task's id".to_owned());
     match call {
         Call::Document(request) => document_answer(base, role, own, request),
@@ -696,7 +694,7 @@ fn document_answer(
         let found = base.hub().read(|read| ar_tasks::documents::plan_of(read, *key)).map_err(|err| err.to_string())?;
         if let Some(plan) = found {
             let (id, text, note) = (plan.task, text.clone(), note.clone());
-            base.apply(role, Op::WritePlan { id, text, request: None, note })?;
+            base.apply(role, Op::WritePlan { id, text, note })?;
             let version = base.tasks().plan(id).and_then(|plan| plan.latest()).map_or(0, |version| version.n);
             return Ok(format!("{{\n  \"key\": \"{key}\",\n  \"version\": {version}\n}}"));
         }
@@ -739,18 +737,16 @@ fn plan_answer(
             Ok(text)
         }
         PlanCall::Write(text) => {
-            base.apply(role, Op::WritePlan { id, text, request: None, note: None })?;
+            base.apply(role, Op::WritePlan { id, text, note: None })?;
             let plan = base.tasks().plan(id).ok_or("The plan wasn't written")?;
             let written = plan.latest().ok_or("The plan wasn't written")?;
             if written.state == PlanState::Approved {
                 return Ok(format!("Wrote version {} of {id}'s plan, approved as you wrote it.", written.n));
             }
-            let working = base.tasks().executed_by(caller).is_some_and(|task| task.id == id);
-            let wait = if working {
-                " End your turn now and don't work to it yet: you'll get a message once it's approved or sent back."
-            } else {
-                ""
-            };
+            let working = base.tasks().executed_by(caller).is_some_and(|task| task.id == id)
+                || base.tasks().get(id).is_some_and(|task| task.threads.planner.as_ref() == Some(caller));
+            let wait =
+                if working { " End your turn now: you'll get a message when it's approved or sent back." } else { "" };
             Ok(format!("Proposed version {} of {id}'s plan: it waits on {assignee} to approve it.{wait}", written.n))
         }
         PlanCall::Decide { version, approve, note } => {
@@ -763,11 +759,23 @@ fn plan_answer(
                     .map(|version| version.n)
                     .ok_or(format!("No version of {id}'s plan waits on approval: give its version"))?,
             };
-            base.apply(role, Op::DecidePlan { id, version: Some(decided), approve, note, by: None })?;
-            Ok(if approve {
-                format!("Approved version {decided} of {id}'s plan. Whoever works on it goes on with it.")
-            } else {
-                format!("Sent back version {decided} of {id}'s plan: its author hears what you said.")
+            let planning = base.tasks().get(id).is_some_and(Task::in_plan_flow);
+            base.apply(role, Op::DecidePlan { id, version: Some(decided), approve, note })?;
+            Ok(match (approve, planning) {
+                (true, true) => format!(
+                    "Approved version {decided} of {id}'s plan: it moves to to_do. Move it to in_development when it should be built."
+                ),
+                (false, true) => {
+                    format!(
+                        "Sent back version {decided} of {id}'s plan: its planner hears what you said and writes the next version."
+                    )
+                }
+                (true, false) => {
+                    format!("Approved version {decided} of {id}'s plan. Whoever works on it goes on with it.")
+                }
+                (false, false) => {
+                    format!("Sent back version {decided} of {id}'s plan: its author hears what you said.")
+                }
             })
         }
     }
@@ -968,6 +976,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                     AgentChange::Set(agent) => agent,
                     AgentChange::Keep => None,
                 },
+                planner: planner_spec(&args)?.flatten(),
                 strongest: args.flag("strongest").unwrap_or(false),
                 priority: args.text("priority").map_or(Ok(Priority::Normal), priority)?,
                 parent: args.task("parent")?,
@@ -1000,6 +1009,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                     ))),
                 },
                 strongest: args.flag("strongest"),
+                planner: planner_spec(&args)?,
                 project: None,
             };
             if edit != Edit::default() {
@@ -1369,6 +1379,7 @@ pub fn status_name(status: Status) -> &'static str {
     match status {
         Status::Backlog => "backlog",
         Status::ToDo => "to_do",
+        Status::Planning => "planning",
         Status::InDevelopment => "in_development",
         Status::Blocked => "blocked",
         Status::InReview => "in_review",
@@ -1444,6 +1455,26 @@ fn assignment(args: &Args<'_>) -> Result<(Option<Assignee>, AgentChange)> {
         bail!("Name an agent (claude or codex) with model or effort");
     }
     Ok((assignee, agent))
+}
+
+/// The `planner` of a create or update: none when it isn't mentioned, `Some(None)` for null
+/// (the planner Settings names), or the agent with its `planner_model`.
+#[allow(clippy::option_option)]
+fn planner_spec(args: &Args<'_>) -> Result<Option<Option<AgentSpec>>> {
+    let spec = match args.0.get("planner") {
+        None => {
+            if args.text("planner_model").is_some() {
+                bail!("Name a planner (claude or codex) with planner_model");
+            }
+            return Ok(None);
+        }
+        Some(Value::Null) => return Ok(Some(None)),
+        Some(value) => match value.as_str().context("planner is claude, codex or null")? {
+            "none" => return Ok(Some(None)),
+            text => agent_spec(text)?,
+        },
+    };
+    Ok(Some(Some(AgentSpec { model: args.text("planner_model").map(str::to_owned), ..spec })))
 }
 
 fn assignee_filter(text: &str) -> Result<AssigneeFilter> {
@@ -1858,8 +1889,13 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         "description": "Agent working for the assignee: claude or codex. Omit on create, or set to null, to use the default agent at start."
     });
     let model = id(
-        "Optional model for the agent, used as given. Left out, the agent runs its own defaults for a ticket: Claude Code plans on Opus and implements on Sonnet once the plan is approved, and Codex runs its recommended model.",
+        "Optional model for the agent, used as given. Left out, the agent runs its own defaults for a ticket: Claude Code runs Sonnet, and Codex its recommended model. A ticket's plan is written by its planner (see planner), not by this agent.",
     );
+    let planner = json!({
+        "type": ["string", "null"],
+        "description": "Agent that plans the ticket when it moves to planning: claude or codex. Omit or null to use the planner set in Agent Hub's settings (Claude Code on Sonnet by default). planner_model names its model."
+    });
+    let planner_model = id("Optional model of the planner, used as given; needs planner.");
     let effort = id("Optional effort for the agent, used as given; the agent's own default when left out.");
     let strongest = |what: &str| json!({ "type": "boolean", "description": format!("{what}: Fable 5.2 on Claude Code, Astra on Codex, at the agent's default effort. They cost much more: use it only for work that's genuinely hard or ambiguous. A model given wins.") });
     let statuses = Status::ALL.map(status_name);
@@ -1896,7 +1932,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         json!({
             "name": "task_create",
             "description": match role {
-                ToolRole::Agent | ToolRole::Worker => "Makes a task in Agent Hub's task list. Use it for a separate piece of work that should be done apart from yours (by another agent, or by the operator, such as a decision or an account only they have), as a subtask of your own task unless you give it another parent; or, when you have no task, for something you noticed that's out of your scope, such as a bug, for the operator to triage. Don't use it for the steps of your own work: that's set_plan.",
+                ToolRole::Agent | ToolRole::Worker => "Makes a task in Agent Hub's task list. Use it for a separate piece of work that should be done apart from yours (by another agent, or by the operator, such as a decision or an account only they have), as a subtask of your own task unless you give it another parent; or, when you have no task, for something you noticed that's out of your scope, such as a bug, for the operator to triage. Don't use it for the steps of your own work: that's set_steps.",
                 ToolRole::Bot => "Makes a task: one piece of work for the operator or a bot, with what to do and why, and for work an agent does, its agent (claude or codex, or omit it to use the default). Use it to plan work by giving subtasks a parent and recording dependencies with blocked_by. Move a task to in_development when it's ready to start.",
             }.to_owned() + " " + &embeds("its purpose"),
             "inputSchema": {
@@ -1908,6 +1944,8 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "agent": agent,
                     "model": model,
                     "effort": effort,
+                    "planner": planner,
+                    "planner_model": planner_model,
                     "strongest": strongest("Run the agent's strongest model"),
                     "priority": { "type": "string", "enum": ["urgent", "high", "normal", "low"] },
                     "parent": id("The task it's part of."),
@@ -1920,14 +1958,14 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     }),
                     "project": id("The project it's part of, by its name or id (P-3); project_list shows them. A project is not a repo: give a repo's folder as repo."),
                     "review": id("Deprecated: an agent's finished work goes to the task's assignee, waiting in review on them. A party given here (operator or bot:<name>) is added as a watcher instead; none adds nobody."),
-                    "plan": id("The ticket's Plan (markdown), when you already know how the work should go: the approach and its steps. Written by the ticket's assignee (or the operator) it's approved at once, and its agent starts implementing it without planning first; anyone else's waits on the assignee's approval. Leave it out to have the agent plan first, for the assignee to approve."),
+                    "plan": id("The ticket's Plan (markdown), when you already know how the work should go: the approach and its steps. Written by the ticket's assignee (or the operator) it's approved at once, and its agent builds it when the ticket moves to in_development; anyone else's waits on the assignee's approval. Leave it out to plan later (move the ticket to planning) or to have the agent build from the purpose."),
                 },
                 "required": ["title"],
             },
         }),
         json!({
             "name": "task_plan",
-            "description": "Reads, writes or decides a ticket's Plan: a Markdown document on the ticket, kept in versions, that says how the work goes. Its agent works to the approved version: a ticket that starts with one skips planning and implements it. With plan, it writes the next version: approved as written when you're the ticket's assignee (or the operator), else proposed, waiting on the assignee, who hears of it. With decision, the assignee approves the proposed version (or the one given) or sends it back with a note saying what to change; a version a worker proposed in plan mode is answered too. With neither, it reads the plan (the version that matters now, or the one given) and its versions. Use it to give a ticket its plan when you know how the work should go, and, working on a ticket whose approach has to change, to propose a new version; then end your turn: the work waits until it's approved.",
+            "description": "Reads, writes or decides a ticket's Plan: a Markdown document on the ticket, kept in versions, that says how the work goes. A ticket's agent builds the approved version and never plans. With plan, it writes the next version: approved as written when you're the ticket's assignee (or the operator), else proposed, waiting on the assignee, who hears of it. When you're the ticket's planner (it was moved to planning and you were started to plan it), writing a version blocks the ticket on its owner: end your turn; what they say comes back to you as a message, which you answer with the next version. With decision, the assignee (or the operator) approves the proposed version (or the one given), which moves a ticket in planning to to_do, or sends it back (reject) with a note saying what to change, which goes to its planner. With neither, it reads the plan (the version that matters now, or the one given) and its versions. Use it to give a ticket its plan when you know how the work should go, and to decide a plan your ticket's planner wrote.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1941,7 +1979,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_update",
-            "description": "Changes a task's details, dependencies or status, or starts or stops watching it. Use it to keep the task current and to start work. Moving a task to in_development starts its assigned agent on behalf of the assignee, in a thread of its own (a worktree when its agent can make one). A task without an agent uses the default agent. Moving it to in_development again has its thread go on if a usage limit paused it and the agent's usage says the limit is gone; until then the answer says when it resets. Record dependencies on other tasks with add_blocked_by and explain why in a comment. A task can start with open blockers. When a task needs a response from someone (the operator, or a bot) that should be on record, such as a decision, access or an answer only a person can give, move it to blocked with a comment that mentions them, written @you for the operator or @ and a bot's name or id (@hubie), and asks what it needs: they hear of it. The first of them to answer in a comment is shown on it, which stays blocked: its owner and the thread working on it (which keeps its session) get the answer as a message, and its owner moves it back to the status it had once the work can go on (whoever answered may move it back too, when their answer settles it). For a quick question to your bot, use thread_send instead. A ticket's status is usually its owner's to move: its assignee's, or the agent's working on it for them. Anyone may still move it when it makes sense, such as when your answer to a blocked ticket's question settles it and you move it back; otherwise, on a ticket that isn't yours, comment or @-mention its owner rather than moving it. Nothing moves a ticket on its own but its code review and its own agent's work. Anyone can still read, comment on and change any ticket's fields, and reopen a closed one. Finish your own work with task_complete. ".to_owned() + &embeds("a new purpose or comment"),
+            "description": "Changes a task's details, dependencies or status, or starts or stops watching it. Use it to keep the task current and to start work. Moving a task to in_development starts its assigned agent on behalf of the assignee, in a thread of its own (a worktree when its agent can make one). A task without an agent uses the default agent. Moving a task to planning starts its planner, a separate agent that reads the code and writes the ticket's plan (see task_plan), then blocks the ticket on its owner; approving the plan moves it to to_do, and in_development builds it: its agent never plans. A ticket can go to in_development with no plan at all, and its agent builds from the purpose. Moving it to in_development again has its thread go on if a usage limit paused it and the agent's usage says the limit is gone; until then the answer says when it resets. Record dependencies on other tasks with add_blocked_by and explain why in a comment. A task can start with open blockers. When a task needs a response from someone (the operator, or a bot) that should be on record, such as a decision, access or an answer only a person can give, move it to blocked with a comment that mentions them, written @you for the operator or @ and a bot's name or id (@hubie), and asks what it needs: they hear of it. The first of them to answer in a comment is shown on it, which stays blocked: its owner and the thread working on it (which keeps its session) get the answer as a message, and its owner moves it back to the status it had once the work can go on (whoever answered may move it back too, when their answer settles it). For a quick question to your bot, use thread_send instead. A ticket's status is usually its owner's to move: its assignee's, or the agent's working on it for them. Anyone may still move it when it makes sense, such as when your answer to a blocked ticket's question settles it and you move it back; otherwise, on a ticket that isn't yours, comment or @-mention its owner rather than moving it. Nothing moves a ticket on its own but its code review and its own agent's work. Anyone can still read, comment on and change any ticket's fields, and reopen a closed one. Finish your own work with task_complete. ".to_owned() + &embeds("a new purpose or comment"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1953,6 +1991,8 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "repo": { "type": ["string", "null"], "description": "Move the task to this repo folder, or clear its repo with null." },
                     "project": { "type": ["string", "null"], "description": "Put the task in this project, by its name or id (P-3), or take it out of its project with null. A project is not a repo: give a repo's folder as repo." },
                     "priority": { "type": "string", "enum": ["urgent", "high", "normal", "low"] },
+                    "planner": planner,
+                    "planner_model": planner_model,
                     "strongest": strongest("Whether it runs its agent's strongest model, from its next start"),
                     "outcome": id("What the work ended with so far."),
                     "parent": id("The task it's part of."),
@@ -3096,6 +3136,35 @@ mod tests {
         assert!(plan(json!({"id": "t1", "plan": "x", "decision": "approve"})).is_err());
         assert!(plan(json!({"id": "t1", "decision": "maybe"})).is_err());
         assert!(plan(json!({"id": "t1", "version": 0})).is_err());
+    }
+
+    #[test]
+    fn a_ticket_names_its_planner_apart_from_its_agent() {
+        let claude =
+            |model: Option<&str>| AgentSpec { kind: AgentKind::Claude, model: model.map(str::to_owned), effort: None };
+        let created = |fields: Value| match parse("task_create", &fields).unwrap() {
+            Call::Create { new, .. } => new.planner,
+            call => panic!("{call:?}"),
+        };
+        let updated = |fields: Value| match parse("task_update", &fields).unwrap() {
+            Call::Change { changes, .. } => changes.into_iter().find_map(|change| match change {
+                Change::Edit(edit) => edit.planner,
+                _ => None,
+            }),
+            call => panic!("{call:?}"),
+        };
+        // At creation, with its model; and none by default (Settings' planner).
+        assert_eq!(
+            created(json!({"title": "T", "planner": "claude", "planner_model": "opus"})),
+            Some(claude(Some("opus")))
+        );
+        assert_eq!(created(json!({"title": "T"})), None);
+        // On update: set, cleared with null, or not mentioned (no change at all).
+        assert_eq!(updated(json!({"id": "t1", "planner": "claude"})), Some(Some(claude(None))));
+        assert_eq!(updated(json!({"id": "t1", "planner": null})), Some(None));
+        assert_eq!(updated(json!({"id": "t1", "priority": "high"})), None);
+        // A model needs a planner to belong to.
+        assert!(parse("task_update", &json!({"id": "t1", "planner_model": "opus"})).is_err());
     }
 
     #[test]

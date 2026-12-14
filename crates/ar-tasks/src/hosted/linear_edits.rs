@@ -385,7 +385,10 @@ pub(super) fn apply_issue_field(
     } else {
         value == edit.was
     };
-    if unchanged {
+    // Linear already has the state this edit sends (it went out before the answer came back): the
+    // ticket keeps its status, which may be one Linear has no state of its own for (Planning).
+    let sent_already = field == IssueField::State && value == edit.value;
+    if unchanged || sent_already {
         return Ok(false);
     }
     tx.reconcile_remote_field(&target, &value)?;

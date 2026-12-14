@@ -27,8 +27,8 @@ use ar_repo::files::{self, WorkspaceInfo};
 
 /// The name the agent knows the server by; its tools are `mcp__agent-hub__<tool>`.
 pub const SERVER_NAME: &str = "agent-hub";
-/// The tools of every role, all read-only apart from showing a file to the user and the plan.
-pub const TOOLS: [&str; 6] = ["workspace_info", "changed_files", "file_diff", "reveal_file", "set_plan", usage::TOOL];
+/// The tools of every role, all read-only apart from showing a file to the user and the progress steps.
+pub const TOOLS: [&str; 6] = ["workspace_info", "changed_files", "file_diff", "reveal_file", "set_steps", usage::TOOL];
 
 /// Every tool a session of `role` gets, by name: the workspace's and the tasks'.
 pub fn tool_names(role: ToolRole) -> Vec<&'static str> {
@@ -53,7 +53,8 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
     let path = input.get("path").and_then(Value::as_str).map(str::to_owned);
     let shown = |title, file| Some(Described::Shown { title, file });
     match tool {
-        "set_plan" => Some(Described::Hidden),
+        // `set_plan` is what it was called, in the history of earlier threads.
+        "set_steps" | "set_plan" => Some(Described::Hidden),
         "project_list" => shown("Listed projects", None),
         "project_get" => shown("Read a project", None),
         "project_create" => shown("Created a project", None),
@@ -105,7 +106,6 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         "thread_watch" => shown("Watched another thread", None),
         "thread_answer" => shown("Answered another thread", None),
         "thread_permit" => shown("Decided another thread's tool", None),
-        "thread_plan" => shown("Decided another thread's plan", None),
         "thread_continue_with" => shown("Continued another thread with another agent", None),
         "request_review" => Some(Described::Review),
         "review_list" => shown("Listed the reviews", None),
@@ -219,7 +219,7 @@ pub trait Host {
     /// The folder the thread works in now, if the app says.
     fn workspace(&self) -> Option<PathBuf>;
     fn reveal(&self, path: &str, line: Option<u32>) -> Result<()>;
-    fn set_plan(&self, steps: Vec<PlanStep>) -> Result<()>;
+    fn set_steps(&self, steps: Vec<PlanStep>) -> Result<()>;
     /// Carries out a task tool's call; what it answers.
     fn task(&self, tool: &str, arguments: Value) -> Result<String>;
     /// Every agent's plan usage, as the app last saved it.
@@ -245,7 +245,7 @@ impl Host for AppHost {
         self.ask(&Request::Reveal { thread: self.thread.clone(), path: path.to_owned(), line }).map(drop)
     }
 
-    fn set_plan(&self, steps: Vec<PlanStep>) -> Result<()> {
+    fn set_steps(&self, steps: Vec<PlanStep>) -> Result<()> {
         self.ask(&Request::Plan { thread: self.thread.clone(), steps }).map(drop)
     }
 
@@ -396,9 +396,9 @@ impl<H: Host> Server<H> {
                 self.host.reveal(path, line)?;
                 Ok(format!("Showing {path} to the user."))
             }),
-            Some("set_plan") => plan_steps(&arguments).and_then(|steps| {
+            Some("set_steps") => plan_steps(&arguments).and_then(|steps| {
                 let count = steps.len();
-                self.host.set_plan(steps)?;
+                self.host.set_steps(steps)?;
                 Ok(format!("The plan has {count} steps; the user sees it in the conversation."))
             }),
             Some(usage::TOOL) => {
@@ -428,7 +428,7 @@ impl<H: Host> Server<H> {
     }
 }
 
-/// The steps of a `set_plan` call: `{"steps": [{"text", "status"}]}`.
+/// The steps of a `set_steps` call: `{"steps": [{"text", "status"}]}`.
 fn plan_steps(arguments: &Value) -> Result<Vec<PlanStep>> {
     let steps = arguments.get("steps").and_then(Value::as_array).context("steps is missing")?;
     steps
@@ -563,8 +563,8 @@ fn tools() -> Value {
             "annotations": { "readOnlyHint": false, "destructiveHint": false },
         },
         {
-            "name": "set_plan",
-            "description": "Sets your plan for the work in this conversation, which the user follows in Agent Hub: the whole list of steps, each pending, in progress or done. Use it for work of more than a couple of steps: set the plan when you start, and call it again with the whole list each time a step starts or finishes, so the user sees where you are.",
+            "name": "set_steps",
+            "description": "Sets the progress checklist of this conversation, which the user follows in Agent Hub: the whole list of steps, each pending, in progress or done. It isn't a ticket's plan (that's task_plan, written by its planner). Use it for work of more than a couple of steps: set the steps when you start, and call it again with the whole list each time a step starts or finishes, so the user sees where you are.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -601,6 +601,7 @@ mod tests {
 
     #[test]
     fn the_apps_own_calls_read_as_words() {
+        assert_eq!(describe("set_steps", r#"{"steps":[]}"#), Some(Described::Hidden));
         assert_eq!(describe("set_plan", r#"{"steps":[]}"#), Some(Described::Hidden));
         assert_eq!(
             describe("reveal_file", r#"{"path":"src/a.rs","line":12}"#),
@@ -629,7 +630,7 @@ mod tests {
             Ok(())
         }
 
-        fn set_plan(&self, steps: Vec<PlanStep>) -> Result<()> {
+        fn set_steps(&self, steps: Vec<PlanStep>) -> Result<()> {
             self.plans.borrow_mut().push(steps);
             Ok(())
         }
@@ -842,14 +843,14 @@ mod tests {
         assert!(is_error, "{outside}");
 
         let steps = json!({"steps": [{"text": "Read", "status": "done"}, {"text": "Fix", "status": "in_progress"}]});
-        let (planned, _) = call(&server, "set_plan", &steps);
+        let (planned, _) = call(&server, "set_steps", &steps);
         assert!(planned.starts_with("The plan has 2 steps"), "{planned}");
         let step = |text: &str, status| PlanStep { text: text.into(), status };
         assert_eq!(
             *server.host.plans.borrow(),
             [vec![step("Read", StepStatus::Done), step("Fix", StepStatus::InProgress)]]
         );
-        let (bad, is_error) = call(&server, "set_plan", &json!({"steps": [{"text": "x", "status": "later"}]}));
+        let (bad, is_error) = call(&server, "set_steps", &json!({"steps": [{"text": "x", "status": "later"}]}));
         assert!(is_error && bad.contains("isn't a step status"), "{bad}");
     }
 

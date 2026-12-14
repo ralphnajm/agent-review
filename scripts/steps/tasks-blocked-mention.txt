@@ -28,7 +28,7 @@ mark
 click Hide sidebar           # So the Blocked column shows
 changed 380 60 900 80        # The columns move left
 shot card
-click 1000 125               # The card opens its ticket page
+click 1250 125               # The card opens its ticket page
 text blocked it: waiting on @Hubie
 shot page
 # Hubie answers: the ticket stays blocked, shows the answer came, and its worker thread gets it.
@@ -81,7 +81,7 @@ mark
 click 1091 111               # Its status
 changed 1015 170 270 220     # The status picker opens
 mark
-click 1075 281               # Blocked
+click 1075 313               # Blocked
 changed 412 700 570 80       # The box offers whom to mention
 shot picker
 type hub

@@ -185,12 +185,7 @@ fn run(tx: &mut Tx<'_>, role: &Role, op: &Op) -> Result<Applied, Refused> {
             // A plan's edit is a version of the plan, which its ticket's rules decide on:
             // approved as written by the operator or the assignee, else proposed.
             if let Some(plan) = plan_of(&tx.read(), *key).map_err(invalid)? {
-                let op = crate::tasks::Op::WritePlan {
-                    id: plan.task,
-                    text: text.clone(),
-                    request: None,
-                    note: note.clone(),
-                };
+                let op = crate::tasks::Op::WritePlan { id: plan.task, text: text.clone(), note: note.clone() };
                 crate::data::run_as(tx, role, &op, None)?;
                 return Ok(doc_result(&require_document(&tx.read(), *key)?));
             }

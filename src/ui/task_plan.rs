@@ -95,7 +95,7 @@ impl WorkspaceView {
 
     /// Makes ticket `id`'s plan document, from a heading to write under, and opens it.
     fn new_plan(&mut self, id: TaskId, cx: &mut Context<Self>) {
-        let op = Op::WritePlan { id, text: "# Plan\n".into(), request: None, note: None };
+        let op = Op::WritePlan { id, text: "# Plan\n".into(), note: None };
         if self.task_op(op, cx).is_none() {
             return;
         }
@@ -162,7 +162,7 @@ impl WorkspaceView {
                         .primary()
                         .small()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let op = Op::DecidePlan { id, version: Some(n), approve: true, note: None, by: None };
+                            let op = Op::DecidePlan { id, version: Some(n), approve: true, note: None };
                             this.task_op(op, cx);
                         })),
                 )
@@ -195,7 +195,7 @@ impl WorkspaceView {
     fn send_back_plan(&mut self, cx: &mut Context<Self>) {
         let Some(SendingBack { task: id, version, input }) = self.sending_back.take() else { return };
         let note = Some(input.read(cx).value().trim().to_owned()).filter(|note| !note.is_empty());
-        let op = Op::DecidePlan { id, version: Some(version), approve: false, note, by: None };
+        let op = Op::DecidePlan { id, version: Some(version), approve: false, note };
         if self.task_op(op, cx).is_none() {
             self.sending_back = Some(SendingBack { task: id, version, input });
             return;

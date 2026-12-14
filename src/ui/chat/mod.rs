@@ -15,7 +15,6 @@ mod links;
 mod marks;
 mod mention;
 mod picker;
-mod prompt;
 mod questions;
 mod queue;
 mod review_card;

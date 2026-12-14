@@ -586,6 +586,7 @@ fn new_task(id: TaskId, created_by: Actor, ticket: &PulledTicket) -> Task {
         project: None,
         assignee: Assignee::Unassigned,
         agent: None,
+        planner: None,
         strongest: false,
         ran: None,
         status: Status::Backlog,

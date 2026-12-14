@@ -62,8 +62,9 @@ agents get guidance to work on their own branches and keep them current before r
 - **Tasks.** Use the board or list to track assignments, blockers, subtasks and outcomes.
   Move a task to In development to start its assigned agent, or create a task from a
   thread. Without an assignment, it starts on the first enabled agent in Settings,
-  falling back to Claude Code. Claude Code plans on Opus and implements on Sonnet
-  once the plan is approved. Codex runs its recommended model. You can name a model
+  falling back to Claude Code. Move a task to Planning and a planner reads the code and
+  writes its plan for you to approve or send back first. Claude Code works on Sonnet, and Codex
+  runs its recommended model. You can name a model
   or ask for the strongest one. A thread paused by a usage limit waits for the reset
   and offers to continue with the other agent when it has room.
 - **Repos.** See every repo you added with its branch, browse its files and read them with

@@ -10,13 +10,13 @@ noitem Never heard.
 click Open Settings
 text Search settings
 shot settings
-click 930 525
+click 930 621
 type sk-test-123
 key Return
 text Clear
 shot saved
 file data/agent-hub/openai-api-key sk-test-123
 sh ! grep -rq sk-test "$XDG/config"
-click 1099 528
+click 1099 621
 text Save
 nofile data/agent-hub/openai-api-key

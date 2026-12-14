@@ -28,7 +28,7 @@ fn ticket(hub: &Hub, plan: Option<&str>) -> TaskId {
 }
 
 fn write(hub: &Hub, role: &Role, id: TaskId, text: &str) {
-    task_op(hub, role, Op::WritePlan { id, text: text.into(), request: None, note: None }).unwrap();
+    task_op(hub, role, Op::WritePlan { id, text: text.into(), note: None }).unwrap();
 }
 
 fn states(hub: &Hub, id: TaskId) -> Vec<PlanState> {
@@ -81,7 +81,7 @@ fn a_decision_stays_on_the_ticket_keyed_by_the_documents_version() {
     let id = ticket(&hub, None);
     write(&hub, &bot(), id, "1. Read");
     assert_eq!(states(&hub, id), [PlanState::Proposed]);
-    let decide = Op::DecidePlan { id, version: Some(1), approve: false, note: Some("Too long".into()), by: None };
+    let decide = Op::DecidePlan { id, version: Some(1), approve: false, note: Some("Too long".into()) };
     task_op(&hub, &Role::Operator, decide).unwrap();
     let plan = hub.read(data::load).unwrap();
     let version = &plan.plan(id).unwrap().versions[0];

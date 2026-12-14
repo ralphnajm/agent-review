@@ -6,7 +6,7 @@
 //!
 //! A thread working for a bot asks the bot, not the user: the app sends the
 //! bot what it asks ([`forwarded`]), and the bot decides it with
-//! `thread_answer`, `thread_permit` or `thread_plan`, or asks the user in its
+//! `thread_answer` or `thread_permit`, or asks the user in its
 //! own thread first. The agent that started a thread's task may decide too.
 
 use anyhow::{Context as _, Result, bail};
@@ -17,7 +17,7 @@ use ar_agents::{AgentKind, Answer, PermissionRequest};
 use ar_store::links::WatchEvent;
 
 /// The thread tools, which every role has.
-pub const TOOLS: [&str; 9] = [
+pub const TOOLS: [&str; 8] = [
     "thread_list",
     "thread_read",
     "thread_send",
@@ -25,7 +25,6 @@ pub const TOOLS: [&str; 9] = [
     "thread_watch",
     "thread_answer",
     "thread_permit",
-    "thread_plan",
     "thread_continue_with",
 ];
 
@@ -69,7 +68,6 @@ pub enum Call {
 pub fn tool_for(asks: Asks) -> &'static str {
     match asks {
         Asks::Answers => "thread_answer",
-        Asks::Plan => "thread_plan",
         Asks::Permission => "thread_permit",
     }
 }
@@ -121,19 +119,14 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             };
             Call::Watch { thread: thread()?, events, stop }
         }
-        "thread_answer" | "thread_permit" | "thread_plan" => {
+        "thread_answer" | "thread_permit" => {
             let request = text("request").context("request is missing: give the request's id, from its message")?;
             let decision = match tool {
                 "thread_answer" => Decision::Answers(answers(arguments.get("answers"))?),
-                "thread_permit" => match text("decision") {
+                _ => match text("decision") {
                     Some("allow") => Decision::Permit { allow: true },
                     Some("deny") => Decision::Permit { allow: false },
                     _ => bail!("decision is allow or deny"),
-                },
-                _ => match text("decision") {
-                    Some("approve") => Decision::Plan { approve: true },
-                    Some("keep_planning") => Decision::Plan { approve: false },
-                    _ => bail!("decision is approve or keep_planning"),
                 },
             };
             let note = text("reason").or_else(|| text("note")).map(str::to_owned);
@@ -196,9 +189,6 @@ pub fn forwarded(worker: &str, title: &str, task: Option<&str>, request: &Permis
             "asks you",
             "answers: for each, in order, the labels you pick, or {\"text\": …} to answer in your own words",
         ),
-        Asks::Plan => {
-            ("asks you to approve its plan", "decision approve or keep_planning (a note says what to change)")
-        }
         Asks::Permission => ("asks you to let it run a tool", "decision allow or deny (a reason tells it why)"),
     };
     let (id, tool) = (&request.id, tool_for(asks));
@@ -328,20 +318,6 @@ pub fn definitions() -> Vec<Value> {
                     "request": request,
                     "decision": { "type": "string", "enum": ["allow", "deny"] },
                     "reason": text("Why, for its agent, which gets it as a message: what to do instead, say."),
-                },
-                "required": ["thread", "request", "decision"],
-            },
-        }),
-        json!({
-            "name": "thread_plan",
-            "description": deciding("Approves the plan another thread's agent waits on, or has it keep planning", "the plan"),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "thread": thread,
-                    "request": request,
-                    "decision": { "type": "string", "enum": ["approve", "keep_planning"] },
-                    "note": text("For its agent, which gets it as a message: what to change, or to keep in mind."),
                 },
                 "required": ["thread", "request", "decision"],
             },
@@ -487,14 +463,6 @@ mod tests {
                 note: Some("Not on main".into()),
             }
         );
-        let Call::Decide { decision, note, .. } = parse(
-            "thread_plan",
-            &json!({"thread": "w", "request": "r3", "decision": "keep_planning", "note": "Smaller"}),
-        )
-        .unwrap() else {
-            panic!("a decision")
-        };
-        assert_eq!((decision, note.as_deref()), (Decision::Plan { approve: false }, Some("Smaller")));
         let refused = |tool: &str, arguments: Value| parse(tool, &arguments).unwrap_err().to_string();
         assert!(refused("thread_answer", json!({"thread": "w", "answers": []})).starts_with("request is missing"));
         assert!(refused("thread_answer", json!({"thread": "w", "request": "r"})).starts_with("answers is missing"));
@@ -506,10 +474,8 @@ mod tests {
             refused("thread_permit", json!({"thread": "w", "request": "r", "decision": "yes"})),
             "decision is allow or deny"
         );
-        assert_eq!(
-            refused("thread_plan", json!({"thread": "w", "request": "r", "decision": "allow"})),
-            "decision is approve or keep_planning"
-        );
+        // A plan is decided on its ticket (task_plan), not as a thread's request.
+        assert!(parse("thread_plan", &json!({"thread": "w", "request": "r", "decision": "approve"})).is_err());
     }
 
     #[test]
@@ -534,13 +500,6 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("ask them here with your own question tool"), "{text}");
-        let plan = PermissionRequest { prompt: Some(ar_agents::Prompt::Plan { plan: "1. Push".into() }), ..request };
-        let text = forwarded("w1", "", None, &plan);
-        assert!(
-            text.contains("Thread w1 asks you to approve its plan (request r9):\n\nIts plan:\n\n1. Push"),
-            "{text}"
-        );
-        assert!(text.contains("thread_plan"), "{text}");
     }
 
     #[test]

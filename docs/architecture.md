@@ -747,7 +747,7 @@ fields map onto ours one to one:
 | assignee | `assignee` (a person with `external.linear` set to the Linear user's id) |
 | subscribers | `watchers` |
 | creator | `created_by` |
-| state | `status` (by the state's type: backlog, unstarted, started, completed, canceled) |
+| state | `status` (by the state's type: backlog, unstarted, started, completed, canceled; a started state named Planning is Planning, one named for review is In review, other started states are In development). Planning is sent as the team's Planning state, or its first started state when it has none (`StateMap::merge`, then pushed with the ticket's other edits like any status: the push keeps a Planning ticket in Planning when Linear shows the state it was sent as). The `linear_planning_state` migration maps the Planning state of maps kept before the status existed |
 | priority | `priority` (urgent, high, medium as normal, low; no priority as normal) |
 | parent | `parent` |
 | relations (blocked by) | `blocked_by` |
@@ -755,19 +755,19 @@ fields map onto ours one to one:
 
 ### Requests a thread waits on
 
-What a thread's agent waits on (a question, plan approval or permission request: a tool call
+What a thread's agent waits on (a question or permission request: a tool call
 whose status is `Asking`) goes to its participants ([`ui::requests`](../src/ui/requests.rs),
 `participants::asked_of`). A thread working for a bot without the operator asks the bot: the
 app delivers the request into the bot's thread as a message (`Origin::Worker`, waking it,
 `ar_tools::threads::forwarded`: the thread, its task, the questions with their options, the
-plan or the tool and its input, and the request id) and notes it on the worker's runner
+tool and its input, and the request id) and notes it on the worker's runner
 (`ThreadRunner::route`). Such a request shows "Waiting on <bot>" in the worker, doesn't count
 toward the bot's "Needs you" (`ThreadRunner::asks_operator`) and sends no desktop notification;
 threads watching the worker hear of it as usual, but for the bot. When the bot can't take it
 (deleted, or its agent isn't enabled), and in any thread with the operator, the request asks
 the operator and notifies them.
 
-The bot decides with `thread_answer`, `thread_permit` or `thread_plan`, or asks the operator in
+The bot decides with `thread_answer` or `thread_permit`, or asks the operator in
 its own thread first and passes their answer on. The thread's bot participant may decide.
 For operator-owned work, the coordinating agent that last moved the task into In development
 may also decide
@@ -790,11 +790,11 @@ reads and writes one JSON-RPC message per line over stdio.
 | `changed_files` | Lists changes in the workspace. |
 | `file_diff` | Returns a workspace file's diff. |
 | `reveal_file` | Opens a file in the thread's file viewer, optionally at a line. |
-| `set_plan` | Replaces the thread's displayed plan with the supplied steps. |
+| `set_steps` | Replaces the thread's displayed progress checklist with the supplied steps (not a ticket's Plan: see `task_plan`). |
 | `task_get`, `task_list` | Read tasks, of every repo, as everyone in a Linear workspace sees all its issues; `task_get` lists a task's files by their paths. |
 | `project_list`, `project_get`, `project_create`, `project_update` | List projects (a line each, with their ticket counts), read one with its tickets, make one, or change one's fields or archive it. A project is named by its name or id (`P-3`); `task_create`, `task_update` and `task_list` take it as `project` (`null` on update takes the ticket out of it). See [Projects](#projects). |
 | `task_create`, `task_update`, `task_assign`, `task_comment`, `task_complete`, `task_attach` | Create, update or assign a task, comment, report an outcome for review, or link a thread. They name a repo by its folder in `repo`. Any role can move a ticket across repos, reopen it or mark it done. An agent’s new task defaults to its own repo. A bot’s new task has no repo unless it names one. `watch: true` subscribes the calling bot or task thread. The deprecated `review` on `task_create` adds that party as a watcher. |
-| `task_plan` | Reads a task's [Plan](#plans) (its current version, or the one asked for, with the list of versions), writes a new version (`plan`; approved when its assignee or the operator writes it, proposed otherwise), or approves or sends back the proposed version (`decision`, with a `note`), which only its assignee or the operator may. `task_create` takes `plan` too. |
+| `task_plan` | Reads a task's [Plan](#plans) (its current version, or the one asked for, with the list of versions), writes a new version (`plan`; approved when its assignee or the operator writes it, proposed otherwise: a ticket's planner writes its versions this way), or approves or sends back the proposed version (`decision`, with a `note`), which only its owner (assignee, or the operator) may: approving a plan being made moves the ticket to To do, and sending it back returns it to Planning with the note for its planner. `task_create` takes `plan` too, and `task_create` and `task_update` take `planner` (`claude`, or `null` for Settings' planner) and `planner_model`. |
 | `task_add_file` | Copies a file (a path, relative to the caller's repo) into a task's files, on its own or with a comment that embeds it; the answer gives the Markdown that embeds it. `task_create`'s and `task_update`'s purpose, `task_update`'s comment (with a status change or without) and `task_comment`'s text do the same for each Markdown image or link to a local file (`FileStore::upload`), rewriting it to the stored file in place; a link to a missing file fails the call with nothing changed. |
 | `task_delete`, `task_restore` | Delete a task (optionally with its subtasks) or bring a deleted one back, with the subtasks deleted with it when asked. Tasks that waited for a deleted task no longer do. |
 | `request_review` | Asks for a review of the caller's committed work, as a pull request: opens its ticket's review (or, with no ticket, one on the calling thread), or updates the one already open (same id); a bot gives `ticket` for the work an agent did for it, which an agent working for a bot doesn't ask for itself (it has no `request_review`: it completes). It waits on whom the work is for (its ticket's assignee, or whoever started the thread), never on a reviewer the caller names: a `reviewer` argument is refused. The first request requires `target` (for example, `"target": "main"`). Updates keep the target and reviewers. Each request records the commit IDs of its comparison and the time. The answer comes back to the thread, each comment with its thread number, file and line (see [Reviews](#reviews)). |
@@ -807,7 +807,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `task_pause`, `task_resume` | Pause a ticket's work: stop its executing thread's turn and hold the thread, whatever is sent to it or however the ticket moves, until it's resumed (or the time given, `until` or `minutes`); resuming tells its agent to carry on where it left off when the pause cut off a turn, then sends what waited. The pause is the thread's `Pause`, the same one a usage limit sets, with `by` saying who paused it and why (see [Usage limits](#usage-limits)). |
 | `thread_send` | Delivers a message to another thread as from the caller's thread (`Origin::Thread`); unless `reply` is false, a one-time watch sends the caller that thread's reply when its turn ends. |
 | `thread_watch` | Tells the caller when another thread ends a turn, asks the user something, fails, pauses or is marked done, until it's done or the caller stops. |
-| `thread_answer`, `thread_permit`, `thread_plan` | Decide what another thread's agent waits on, by its request id: answer its questions (the labels picked for each, or an answer in its own words), allow or deny a tool (with a reason it gets as a message), approve its plan or have it keep planning (with a note). Only the thread's bot, or the agent that started its task, may; a request answered or gone is refused (see [Requests a thread waits on](#requests-a-thread-waits-on)). |
+| `thread_answer`, `thread_permit` | Decide what another thread's agent waits on, by its request id: answer its questions (the labels picked for each, or an answer in its own words), or allow or deny a tool (with a reason it gets as a message). Only the thread's bot, or the agent that started its task, may; a request answered or gone is refused (see [Requests a thread waits on](#requests-a-thread-waits-on)). |
 | `thread_continue_with` | Carries another thread on with another agent, or another model of its agent, in place: same thread and folder, a new session started with the app's handoff, and the thread's ticket moves to that agent (see [Continuing a thread with another agent](#continuing-a-thread-with-another-agent)). Only for a thread that works for the caller: its participant bot, or whoever started its ticket. |
 | `process_start` | Starts a command that keeps running after the turn (a dev server, a watcher, a stack) as a process the app owns, in the caller's folder or one it names, with an optional name and environment; answers with its id. See [Processes](#processes). |
 | `process_list`, `process_logs` | List the caller's thread's processes (or everyone's, `all`) with where each stands and its address, and read a process's output as plain text: its last lines, or what came since a cursor an earlier call gave. |
@@ -835,8 +835,8 @@ or `task_update` from an agent or bot. For an agent's work the rules
 which becomes `Effect::Start`, and the app starts the agent in a new thread (or the
 one already working on it). The app checks the start before the move changes
 anything (`check_start` in `src/ui/tasks.rs`): the agent is enabled and the repo is
-open. Ticket statuses are Backlog, To do, In development, Blocked, In review,
-Done and Cancelled. Blocked means waiting on a response from someone: moving a
+open. Ticket statuses are Backlog, To do, Planning, In development, Blocked, In review,
+Done and Cancelled (Planning starts a planner, see [Plans](#plans)). Blocked means waiting on a response from someone: moving a
 ticket there takes a comment that @-mentions whom it waits on (`block_on` in
 `ar_tasks::tasks` refuses one without), and the ticket keeps those parties in
 `asked` and the status to go back to in `unblocks_to`. The first of them to
@@ -883,23 +883,46 @@ proposed, approved (by whom and when), sent back (with the note) or superseded.
   it (`Notice::Plan`: a bot's message, the operator's notification) and decides with
   `task_plan` (`decision`) or Approve and Send back in the plan document's header. Only the assignee or the
   operator may decide (`admit_plan_decision`).
-- Plan mode writes it: the ticket thread's `ExitPlanMode` becomes the next version,
-  proposed, linked to its request id (`plan_requested` in `src/ui/plans.rs`, as the request
-  reaches the app, idempotent on the request). Deciding the request in the thread
-  (`thread_plan`, or the plan card) marks that version approved or sent back on behalf of
-  who decided (`plan_answered`, through `Op::DecidePlan`'s `by`); deciding the version on the
-  ticket answers the thread's request (`Effect::AnswerPlan`) when it still waits. The plan
-  card in the thread links to its version on the ticket.
-- A ticket whose Plan has an approved version starts without plan mode
-  (`StartOptions::plan_first` off, so Claude Code gets no `--permission-mode plan` and its
-  `opusplan` runs Sonnet from the start), with the plan in its first message under
-  "Approved plan" (`plan::brief`, after the ticket's files). A version proposed and not
-  approved yet goes there as such, and the agent plans first as before.
+- **Planning is a status** (Backlog, To do, **Planning**, In development, ...). The ticket's owner (its
+  assignee, or the operator with none) moves it there, from the status picker, `task_update` or a drag, and
+  Agent Hub starts a **planner run**: a standalone thread of its own (`TaskThreads::planner`, never
+  `executing`, so its turns don't move the ticket), in the ticket's repo, on a planner of Settings (an
+  agent and model, Claude Code on Sonnet by default) unless the ticket names its own next to its agent
+  (`Task::planner`, the Planner chip on its page, `planner` and `planner_model` on `task_create` and
+  `task_update`). The move lists the ticket in `Applied::plan`, which becomes `Effect::Plan`;
+  `check_plan` (`src/ui/planner.rs`) checks the planner's agent is enabled, the repo open, and the planner
+  can work in a worktree before the move changes anything. Planning needs a repo.
+  - The planner reads, and changes nothing: it works in a git worktree of its own (`in_worktree`, on the
+    repo's base branch; only agents that can make one plan, today Claude Code), told to read the code,
+    change, commit and build nothing, and to write the plan with `task_plan` and end its turn. No adapter
+    has a read-only mode, so that is instruction, not enforcement. The thread is kept as it goes on, and its
+    worktree goes the way a done thread's does once planning ends.
+  - The planner's version is the ticket's next one, proposed. It moves the ticket to **Blocked** on its
+    owner (`unblocks_to` Planning, the owner in `asked`; `Task::in_plan_flow` is Planning, or Blocked this
+    way). The owner hears once (`Notice::Plan`): the operator through a notification and Waiting on me, a
+    bot in its batch; the operator is never asked about a bot's ticket, and the bot decides with
+    `task_plan` (`decision`).
+  - **Send back** (with a note) returns the ticket to Planning and the note goes to the same planner
+    thread as a message, which writes the next version and blocks the ticket again. The owner's comment on a
+    ticket waiting on its plan reaches the planner the same way (`sync::answer`). **Approve** moves the
+    ticket to **To do**: it doesn't start. A version the owner writes themselves while it's made is approved
+    as written and does the same.
+  - Planning ends when the ticket leaves the flow (approved, or moved to Backlog, Cancelled, In
+    development ...): `Applied::planning_ended` becomes `StopTurn` and `MarkThreadDone` for the planner.
+- **Workers never plan.** A worker (In development) builds the approved plan, which is in its first message
+  under "Approved plan" (`plan::brief`, after the ticket's files; a version proposed and not approved is
+  not), or the ticket's purpose when it has none, on Claude Code's Sonnet in the app's permission mode (no
+  plan mode, no `--permission-mode plan`). Two shortcuts skip Planning: a plan given at creation or by the
+  assignee is approved as written and the ticket goes straight to In development, and a ticket moved to In
+  development with no plan at all builds from its purpose.
 - When a worker's approach has to change, it proposes a new version with `task_plan` and
   ends its turn: the answer tells it the work waits for approval, and the approval or the
   note reaches it as a message. A new version approved by someone else while the ticket is
-  in development reaches its worker too ("work to it from now on"), answering a plan-mode
-  request of its own that the new version replaced.
+  in development reaches its worker too ("work to it from now on").
+- Upgrading: a worker that was waiting on a plan-mode request when the app updated has that request
+  answered as cancelled, as any request left over from before a restart is; the ticket stays where it
+  is, and its proposed version stays on the Plan for its owner to decide. Linear's states map to Planning
+  as [Mapping Linear](#mapping-linear) says (the `linear_planning_state` migration).
 
 Existing tickets have no plan; nothing was converted.
 
@@ -923,16 +946,13 @@ Existing tickets have no plan; nothing was converted.
   names a model, which is used as it is (`agents::ticket_model` in `src/agents.rs`,
   over `Adapter::ticket_model`). Effort is the ticket's when it names one, else the
   agent's default.
-  - Claude Code: `--model opusplan` (Opus while it plans, Sonnet once the plan is
-    approved). Each session of a ticket's thread (`StartOptions::ticket`, a thread
-    executing a task) gets `--agents` with an `Explore` subagent on Haiku with
-    read-only tools, per session like its MCP servers: the user's agent files are
-    never written. The ticket's first session (`StartOptions::plan_first`, not a
-    resumed one nor one carrying the ticket on from another agent, nor a ticket whose
-    [Plan](#plans) has an approved version) starts with `--permission-mode plan`; its
-    plan goes to the ticket's assignee as plans do, and approving it answers `ExitPlanMode` with a `setMode` permission update to the
-    app's permission mode (with `--allow-dangerously-skip-permissions` at launch when
-    that's Full access).
+  - Claude Code: `--model sonnet`. Each session of a ticket's thread
+    (`StartOptions::ticket`, a thread executing a task) gets `--agents` with an `Explore`
+    subagent on Haiku with read-only tools, per session like its MCP servers: the user's
+    agent files are never written. It starts in the app's permission mode (with
+    `--allow-dangerously-skip-permissions` at launch when that's Full access); it never
+    plans, a ticket's [planner](#plans) does. The planner is Settings' (an agent and model,
+    Claude Code on Sonnet by default) unless the ticket names one.
   - Codex: no model and no effort, so Codex runs its recommended model at its default
     effort.
   - **Use the strongest model** (`strongest` on the task and in `task_create` and

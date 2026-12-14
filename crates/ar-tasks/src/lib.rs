@@ -67,7 +67,7 @@ mod review_tests;
 #[cfg(test)]
 mod tests;
 
-pub use connection::{Connection, ConnectionAction};
+pub use connection::{Connection, ConnectionAction, LearnPlanning, unmapped_planning};
 pub use data::TaskAction;
 pub use files::FileStore;
 pub use hosted::{HostedAction, Pulled};

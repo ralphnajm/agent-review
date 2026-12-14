@@ -1,9 +1,9 @@
-//! What a thread's agent waits on (its questions, its plan, a tool it asks to
+//! What a thread's agent waits on (its questions, a tool it asks to
 //! run), asked of whom: a thread working for a bot, without the operator,
 //! asks the bot, as a message in the bot's thread that wakes it; any other
 //! asks the operator, and so does a bot's worker whose bot can't take it
 //! (deleted, or its agent unavailable). The bot decides with the deciding
-//! thread tools (`thread_answer`, `thread_permit`, `thread_plan`), carried
+//! thread tools (`thread_answer`, `thread_permit`), carried
 //! out here, or asks the operator in its own thread first. The operator may
 //! still answer in the worker's thread. A ticket's assignee stays its participant.
 
@@ -39,7 +39,12 @@ impl WorkspaceView {
         };
         let bot = self.bots.iter().find(|bot| bot.id == id)?.clone();
         let title = self.workspace.thread(&thread.repo, &thread.id).map_or_default(|meta| meta.title.clone());
-        let task = self.tasks.tasks().executed_by(thread).map(|task| format!("{} ({})", task.id, task.title));
+        let task = self
+            .tasks
+            .tasks()
+            .executed_by(thread)
+            .or_else(|| self.tasks.tasks().planned_by(thread))
+            .map(|task| format!("{} ({})", task.id, task.title));
         let text = thread_tools::forwarded(&thread.id, &title, task.as_deref(), request);
         let body = format!("{}\n\n{}", request.summary, ar_agents::decision::describe(request));
         let card = self.thread_card(thread, body);
@@ -104,10 +109,6 @@ impl WorkspaceView {
             ));
         }
         runner.update(cx, |runner, cx| runner.decide(request, decision, cx))?;
-        if let Decision::Plan { approve } = decision {
-            let said = note.map(str::trim).filter(|note| !note.is_empty()).map(str::to_owned);
-            self.plan_answered(&target, request, *approve, role.actor(), said, cx);
-        }
         if let Some(note) = note.map(str::trim).filter(|note| !note.is_empty()) {
             let from = match &role {
                 Role::Bot { id, .. } => {
@@ -124,8 +125,6 @@ impl WorkspaceView {
             Decision::Answers(_) => "Answered",
             Decision::Permit { allow: true } => "Allowed",
             Decision::Permit { allow: false } => "Denied",
-            Decision::Plan { approve: true } => "Approved",
-            Decision::Plan { approve: false } => "Sent back to planning",
         };
         Ok(format!("{done}: request {request} of thread {id}. Its agent carries on."))
     }
@@ -150,7 +149,6 @@ pub(super) fn asks_line(name: &str, request: &PermissionRequest) -> String {
                 n => format!("{name} asks: {first} (and {} more)", n - 1),
             }
         }
-        Some(ar_agents::Prompt::Plan { .. }) => format!("{name} asks you to approve a plan"),
         None => match request.summary.trim() {
             "" => format!("{name} asks to use {}", request.tool),
             summary => format!("{name} asks to use {}: {summary}", request.tool),
@@ -200,8 +198,6 @@ mod tests {
         assert_eq!(asks_line("Hubie", &asks), "Hubie asks: Keep connectors?");
         let two = Prompt::Questions { questions: vec![question("Keep connectors?"), question("Which port?")] };
         assert_eq!(asks_line("Hubie", &request(Some(two), "")), "Hubie asks: Keep connectors? (and 1 more)");
-        let plan = request(Some(Prompt::Plan { plan: "1. Do it".into() }), "");
-        assert_eq!(asks_line("Hubie", &plan), "Hubie asks you to approve a plan");
         assert_eq!(asks_line("Hubie", &request(None, "cargo test")), "Hubie asks to use Bash: cargo test");
     }
 }

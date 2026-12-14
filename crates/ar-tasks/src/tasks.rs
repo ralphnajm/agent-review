@@ -53,6 +53,8 @@ pub struct NewTask {
     pub project: Option<ProjectId>,
     pub assignee: Assignee,
     pub agent: Option<AgentSpec>,
+    /// Who plans it, instead of the planner Settings names.
+    pub planner: Option<AgentSpec>,
     /// Runs its agent's strongest model, unless it names a model.
     pub strongest: bool,
     pub priority: Priority,
@@ -84,6 +86,8 @@ pub struct Edit {
     pub outcome: Option<Option<String>>,
     /// Whether it runs its agent's strongest model.
     pub strongest: Option<bool>,
+    /// Who plans it; `Some(None)` goes back to the planner Settings names.
+    pub planner: Option<Option<AgentSpec>>,
 }
 
 /// How an assignment changes the agent.
@@ -158,6 +162,11 @@ pub enum Op {
     },
     /// Work on it began in `thread`, which now executes it.
     Start {
+        id: TaskId,
+        thread: ThreadRef,
+    },
+    /// The planner run for a ticket in Planning began in `thread`, which now plans it.
+    StartPlanning {
         id: TaskId,
         thread: ThreadRef,
     },
@@ -299,24 +308,23 @@ pub enum Op {
     },
     /// Writes `text` as the next version of the task's Plan
     /// ([`crate::plan`]): approved as written when the operator or its
-    /// assignee writes it, else proposed. `request` is the request of the
-    /// writer's agent it came as (plan mode's), which deciding it answers.
+    /// assignee writes it, else proposed. The ticket's planner writing it
+    /// blocks the ticket on its owner.
     WritePlan {
         id: TaskId,
         text: String,
-        request: Option<String>,
         /// What changed, kept with the version.
         note: Option<String>,
     },
     /// Approves version `version` of the task's Plan (the one proposed when
     /// `None`), or sends it back with `note`: the operator or its assignee
-    /// may. The app records it `by` whoever answered the request it came as.
+    /// may. On a ticket whose plan is being made, approving moves it to To
+    /// do and sending back to Planning.
     DecidePlan {
         id: TaskId,
         version: Option<u32>,
         approve: bool,
         note: Option<String>,
-        by: Option<Actor>,
     },
 }
 
@@ -347,6 +355,7 @@ impl Op {
             | Self::PickUp { id, .. }
             | Self::Detach { id, .. }
             | Self::Start { id, .. }
+            | Self::StartPlanning { id, .. }
             | Self::Comment { id, .. }
             | Self::SetWatch { id, .. }
             | Self::SetWatcher { id, .. }
@@ -417,6 +426,11 @@ pub struct Applied {
     pub entries: Vec<(TaskId, Entry)>,
     /// Agents' tasks moved into development, whose agents should start on them.
     pub start: Vec<TaskId>,
+    /// Tasks moved into Planning, whose planners should start on them.
+    pub plan: Vec<TaskId>,
+    /// Tasks whose plan is no longer being made (approved, or moved elsewhere):
+    /// their planner is done.
+    pub planning_ended: Vec<TaskId>,
     /// The review it opened or updated, for a review request.
     pub review: Option<ReviewId>,
     /// Whether that review is new rather than updated.
@@ -638,6 +652,11 @@ impl Tasks {
     /// The open task `thread` executes, if any: a thread works on one at a time.
     pub fn executed_by(&self, thread: &ThreadRef) -> Option<&Task> {
         self.all().find(|task| task.is_open() && task.threads.executing.as_ref() == Some(thread))
+    }
+
+    /// The open task `thread` plans, if any: its planner thread.
+    pub fn planned_by(&self, thread: &ThreadRef) -> Option<&Task> {
+        self.all().find(|task| task.is_open() && task.threads.planner.as_ref() == Some(thread))
     }
 
     /// The bot `thread` works for: its ticket's assignee, when it's a bot's
@@ -921,51 +940,71 @@ impl Run<'_> {
                 self.task_mut_checked(id)?.idle = idle;
                 Ok(())
             }
-            Op::WritePlan { id, text, request, note } => {
+            Op::WritePlan { id, text, note } => {
                 self.task(id)?;
-                self.write_plan(id, &text, request, note)
+                self.write_plan(id, &text, note)
             }
-            Op::DecidePlan { id, version, approve, note, by } => self.decide_plan(id, version, approve, note, by),
+            Op::DecidePlan { id, version, approve, note } => self.decide_plan(id, version, approve, note),
+            Op::StartPlanning { id, thread } => {
+                self.work_to_start(id)?;
+                self.begin_planning(id, thread);
+                Ok(())
+            }
         }
     }
 
     /// Writes `text` as the next version of `id`'s Plan, by the actor: approved
-    /// when it's the operator or the task's assignee. A request already written
-    /// (asked again, as after a restart) changes nothing.
-    fn write_plan(
-        &mut self,
-        id: TaskId,
-        text: &str,
-        request: Option<String>,
-        note: Option<String>,
-    ) -> Result<(), Refused> {
+    /// when it's the operator or the task's assignee. While its plan is being
+    /// made, the owner's version moves it on to To do, and the planner's
+    /// blocks it on the owner.
+    fn write_plan(&mut self, id: TaskId, text: &str, note: Option<String>) -> Result<(), Refused> {
         let text = non_empty(text, "The plan is empty")?;
+        let task = &self.tasks.tasks[&id];
+        let approved = self.actor == Actor::Operator || task.assignee.is(&self.actor);
+        let in_flow = task.in_plan_flow();
+        let by_planner =
+            matches!(&self.actor, Actor::Agent { thread } if task.threads.planner.as_ref() == Some(thread));
         let plan = self.tasks.plans.entry(id).or_insert_with(|| Plan::new(id));
-        if request.as_deref().is_some_and(|request| plan.for_request(request).is_some()) {
-            return Ok(());
-        }
-        let assignee = &self.tasks.tasks[&id].assignee;
-        let approved = self.actor == Actor::Operator || assignee.is(&self.actor);
-        let plan = self.tasks.plans.get_mut(&id).expect("the plan was made");
         let note = note.map(|note| note.trim().to_owned()).filter(|note| !note.is_empty());
-        let version = plan.write(text, self.actor.clone(), approved, request, note, self.now);
+        let version = plan.write(text, self.actor.clone(), approved, note, self.now);
         let event = if approved { PlanEvent::Written } else { PlanEvent::Proposed };
         self.record(id, Change::Plan { version, event });
+        if in_flow && approved {
+            self.move_to(id, Status::ToDo, None);
+        } else if in_flow && by_planner {
+            self.await_owner(id);
+        }
         Ok(())
     }
 
+    /// Blocks `id`, whose planner just wrote a version, on its owner, who
+    /// approves it or sends it back (and comments, which reach the planner).
+    /// Written again after a comment, it waits on them anew.
+    fn await_owner(&mut self, id: TaskId) {
+        let owner = self.task_mut(id).owner();
+        let task = self.task_mut(id);
+        task.answered.clear();
+        if !task.asked.contains(&owner) {
+            task.asked.push(owner.clone());
+        }
+        if task.status != Status::Blocked {
+            task.unblocks_to = Some(Status::Planning);
+            self.move_to(id, Status::Blocked, Some(Cause::WaitingOn { parties: vec![owner] }));
+        }
+    }
+
     /// Approves version `version` of `id`'s Plan (the one proposed when
-    /// `None`), or sends it back with `note`, as `by` (the app's, for whoever
-    /// answered its request) or the actor.
+    /// `None`), or sends it back with `note`, as the actor. While its plan is
+    /// being made, approving moves the ticket to To do (it doesn't start), and
+    /// sending back to Planning, where its planner writes the next version.
     fn decide_plan(
         &mut self,
         id: TaskId,
         version: Option<u32>,
         approve: bool,
         note: Option<String>,
-        by: Option<Actor>,
     ) -> Result<(), Refused> {
-        self.task(id)?;
+        let in_flow = self.task(id)?.in_plan_flow();
         let plan = self.tasks.plans.get_mut(&id).filter(|plan| !plan.versions.is_empty());
         let plan = plan.ok_or_else(|| Refused::Invalid(format!("{id} has no plan")))?;
         let n = match version {
@@ -975,11 +1014,14 @@ impl Run<'_> {
             })?,
         };
         let note = note.map(|note| note.trim().to_owned()).filter(|note| !note.is_empty());
-        let by = by.unwrap_or_else(|| self.actor.clone());
+        let by = self.actor.clone();
         plan.decide(n, approve, by.clone(), note.clone(), self.now).map_err(Refused::Invalid)?;
         let event = if approve { PlanEvent::Approved } else { PlanEvent::Rejected { note } };
         self.task_mut(id).updated = self.now;
         self.applied.entries.push((id, Entry { at: self.now, actor: by, change: Change::Plan { version: n, event } }));
+        if in_flow {
+            self.move_to(id, if approve { Status::ToDo } else { Status::Planning }, None);
+        }
         Ok(())
     }
 
@@ -1185,6 +1227,7 @@ impl Run<'_> {
             project: new.project,
             assignee: new.assignee,
             agent: new.agent,
+            planner: new.planner,
             strongest: new.strongest,
             ran: None,
             status: if new.ready { Status::ToDo } else { Status::Backlog },
@@ -1220,7 +1263,7 @@ impl Run<'_> {
             self.record(id, Change::Watching { watch: true, party: None });
         }
         if let Some(plan) = new.plan.filter(|plan| !plan.trim().is_empty()) {
-            self.write_plan(id, &plan, None, None)?;
+            self.write_plan(id, &plan, None)?;
         }
         Ok(())
     }
@@ -1733,6 +1776,10 @@ impl Run<'_> {
             let from = std::mem::replace(&mut self.task_mut(id).strongest, strongest);
             self.set_if_changed(id, Field::Strongest, &from, &strongest);
         }
+        if let Some(planner) = edit.planner {
+            let from = std::mem::replace(&mut self.task_mut(id).planner, planner.clone());
+            self.set_if_changed(id, Field::Planner, &from, &planner);
+        }
         Ok(())
     }
 
@@ -1742,6 +1789,11 @@ impl Run<'_> {
         if status == Status::Blocked {
             return self.block_on(id, comment);
         }
+        if status == Status::Planning && task.repo.is_none() {
+            return Err(Refused::Invalid(format!("{id} has no repo: its planner reads the code there")));
+        }
+        // Moved into Planning, its planner starts; not when its plan is being made already.
+        let plans = status == Status::Planning && !task.in_plan_flow() && self.actor != Actor::App;
         // Back from waiting on someone, the thread already on it goes on: no new start.
         let resumes = task.status == Status::Blocked && task.threads.executing.is_some();
         let starts = status == Status::InDevelopment
@@ -1762,6 +1814,9 @@ impl Run<'_> {
         }
         if starts {
             self.applied.start.push(id);
+        }
+        if plans {
+            self.applied.plan.push(id);
         }
         Ok(())
     }
@@ -1941,6 +1996,17 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// `thread` plans `id` from now on: its Plan's versions come from it.
+    fn begin_planning(&mut self, id: TaskId, thread: ThreadRef) {
+        if self.task_mut(id).threads.planner.as_ref() == Some(&thread) {
+            return;
+        }
+        let task = self.task_mut(id);
+        task.threads.attached.retain(|t| *t != thread);
+        task.threads.planner = Some(thread.clone());
+        self.record(id, Change::Linked { thread, executing: false });
+    }
+
     fn begin_work(&mut self, id: TaskId, thread: ThreadRef) {
         self.link(id, thread.clone(), true);
         self.task_mut(id).idle = false;
@@ -2096,6 +2162,7 @@ impl Run<'_> {
         if from == to {
             return;
         }
+        let was_planning = self.task_mut(id).in_plan_flow();
         let task = self.task_mut(id);
         task.status = to;
         // Moved on, it no longer waits on its agent going on.
@@ -2107,6 +2174,9 @@ impl Run<'_> {
             task.unblocks_to = None;
         }
         self.record(id, Change::Status { from, to, cause });
+        if was_planning && !self.task_mut(id).in_plan_flow() {
+            self.applied.planning_ended.push(id);
+        }
         if !to.is_open() {
             self.closed(id, to);
         }

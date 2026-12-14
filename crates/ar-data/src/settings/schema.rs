@@ -13,7 +13,7 @@
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use ar_agents::{AgentKind, PermissionMode};
 
@@ -373,6 +373,23 @@ fn build() -> Vec<Def> {
         Def::new("permission_mode", Agents, "Permission mode", Kind::Choice(modes.to_vec()))
             .describe("Auto: the agent judges what's safe. Full access: no checks, fewer tokens")
             .group("All agents"),
+    );
+    // Claude Code only: a planner reads the code in a worktree of its own, which only it starts in.
+    let planners = [
+        ("Claude Code, Sonnet", json!({"agent": "claude", "model": "sonnet"})),
+        ("Claude Code, Opus", json!({"agent": "claude", "model": "opus"})),
+        ("Claude Code, Haiku", json!({"agent": "claude", "model": "haiku"})),
+        ("Claude Code, Fable", json!({"agent": "claude", "model": "fable"})),
+    ];
+    defs.push(
+        Def::new(
+            "planner",
+            Agents,
+            "Planner",
+            Kind::Choice(planners.into_iter().map(|(label, value)| choice(value, label)).collect()),
+        )
+        .describe("Plans the tickets you move to Planning, which you then approve: a cheaper model than yours works")
+        .group("All agents"),
     );
     defs.push(
         Def::new("voice.openai_key", Agents, "OpenAI API key (voice input)", Kind::Secret { placeholder: "sk-…" })

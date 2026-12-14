@@ -1,7 +1,7 @@
 //! A ticket's Plan: one Markdown document on the ticket, kept in versions,
-//! as a document on an issue is. A worker's plan from plan mode lands here,
-//! and so does one written up front (by a bot, the operator, or anyone
-//! working on it). A version written by the ticket's assignee or the
+//! as a document on an issue is. The planner run a ticket in Planning starts
+//! writes it, and so does one written up front (by a bot, the operator, or
+//! anyone working on it). A version written by the ticket's assignee or the
 //! operator is approved as it's written; any other is proposed, and waits
 //! for the assignee (or the operator) to approve it or send it back.
 //!
@@ -11,7 +11,7 @@
 //! with what was said of it.
 //!
 //! This is the plan approved before work starts, not the step list an agent
-//! keeps inside its thread (`set_plan`).
+//! keeps inside its thread (`set_steps`).
 //!
 //! Stored, a plan is a document ([`crate::documents`]) in the Plans folder,
 //! linked to its ticket as its "Implementation plan": the document's versions
@@ -60,8 +60,6 @@ pub struct PlanStatus {
     pub state: PlanState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided: Option<PlanDecision>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request: Option<String>,
 }
 
 /// One version of a Plan: its text, who wrote it and when, and where it stands.
@@ -79,9 +77,6 @@ pub struct PlanVersion {
     pub state: PlanState,
     /// Who approved it or sent it back, when, and what they said; kept once it's superseded.
     pub decided: Option<PlanDecision>,
-    /// The request its author's agent waits on for it (plan mode's), when it came as one:
-    /// deciding the version answers it.
-    pub request: Option<String>,
 }
 
 /// Where a version of a Plan stands.
@@ -147,7 +142,6 @@ impl Plan {
                     note: written.note,
                     state: status.map_or(PlanState::Superseded, |status| status.state),
                     decided: status.and_then(|status| status.decided.clone()),
-                    request: status.and_then(|status| status.request.clone()),
                 }
             })
             .collect();
@@ -159,12 +153,7 @@ impl Plan {
         let versions = self
             .versions
             .iter()
-            .map(|version| PlanStatus {
-                n: version.n,
-                state: version.state,
-                decided: version.decided.clone(),
-                request: version.request.clone(),
-            })
+            .map(|version| PlanStatus { n: version.n, state: version.state, decided: version.decided.clone() })
             .collect();
         PlanRecord { task: self.task, document, versions }
     }
@@ -195,22 +184,9 @@ impl Plan {
         self.proposed().or_else(|| self.approved()).or_else(|| self.latest())
     }
 
-    /// The version that came as request `id` of its author's agent.
-    pub fn for_request(&self, id: &str) -> Option<&PlanVersion> {
-        self.versions.iter().find(|version| version.request.as_deref() == Some(id))
-    }
-
     /// Adds `text` as its next version, by `author` at `now`: approved as written
     /// when `approved`, else proposed. What it supersedes goes. Its number.
-    pub(crate) fn write(
-        &mut self,
-        text: String,
-        author: Actor,
-        approved: bool,
-        request: Option<String>,
-        note: Option<String>,
-        now: i64,
-    ) -> u32 {
+    pub(crate) fn write(&mut self, text: String, author: Actor, approved: bool, note: Option<String>, now: i64) -> u32 {
         let n = self.versions.last().map_or(1, |last| last.n + 1);
         for version in &mut self.versions {
             let goes = match version.state {
@@ -228,7 +204,7 @@ impl Plan {
         } else {
             (PlanState::Proposed, None)
         };
-        self.versions.push(PlanVersion { n, text, author, written: now, note, state, decided, request });
+        self.versions.push(PlanVersion { n, text, author, written: now, note, state, decided });
         n
     }
 
@@ -268,24 +244,15 @@ impl Plan {
     }
 }
 
-/// The plan as a worker starting on its ticket reads it, under a heading
-/// that says where it stands: the approved one to implement, or a proposal
-/// (with nothing approved) to plan from.
+/// The plan as a worker starting on its ticket reads it: the approved version, to build
+/// as it stands. A proposal nobody approved isn't the plan to work to, so it isn't there.
 pub fn brief(plan: &Plan) -> Option<String> {
-    if let Some(approved) = plan.approved() {
-        return Some(format!(
-            "## Approved plan\n\n{}\n\nThis plan (version {} of the ticket's Plan) is approved: implement it, without \
-             planning again. If the approach has to change, propose a new version with task_plan and end your turn: \
-             the work waits until it's approved.",
-            approved.text.trim(),
-            approved.n
-        ));
-    }
-    let proposed = plan.proposed()?;
+    let approved = plan.approved()?;
     Some(format!(
-        "## Proposed plan (not approved yet)\n\n{}\n\nStart from it as you plan: your plan goes to the assignee for \
-         approval.",
-        proposed.text.trim()
+        "## Approved plan\n\n{}\n\nThis plan (version {} of the ticket's Plan) is approved: build it. If it \
+         can't be built as written, say why in a comment on the ticket and go on with what you can.",
+        approved.text.trim(),
+        approved.n
     ))
 }
 
@@ -300,14 +267,14 @@ mod tests {
     #[test]
     fn an_approved_version_supersedes_the_old_and_a_proposal_waits_beside_it() {
         let mut plan = Plan::new(TaskId(4));
-        assert_eq!(plan.write("1. Read".into(), Actor::Operator, true, None, None, 10), 1);
+        assert_eq!(plan.write("1. Read".into(), Actor::Operator, true, None, 10), 1);
         assert_eq!(plan.approved().map(|version| version.n), Some(1));
         // Proposed, it leaves the approved one in force.
-        assert_eq!(plan.write("1. Read\n2. Test".into(), bot(), false, None, None, 20), 2);
+        assert_eq!(plan.write("1. Read\n2. Test".into(), bot(), false, None, 20), 2);
         assert_eq!(plan.approved().map(|version| version.n), Some(1));
         assert_eq!(plan.current().map(|version| version.n), Some(2));
         // A newer proposal takes the older's place.
-        assert_eq!(plan.write("1. Test".into(), bot(), false, None, None, 30), 3);
+        assert_eq!(plan.write("1. Test".into(), bot(), false, None, 30), 3);
         assert_eq!(plan.version(2).unwrap().state, PlanState::Superseded);
         // Approved, it supersedes the one approved before.
         plan.decide(3, true, Actor::Operator, None, 40).unwrap();
@@ -317,7 +284,7 @@ mod tests {
         assert!(plan.decide(3, true, Actor::Operator, None, 50).unwrap_err().contains("approved already"));
         assert!(plan.decide(2, true, Actor::Operator, None, 50).unwrap_err().contains("superseded"));
         // Written approved, it supersedes it in turn.
-        plan.write("1. Ship".into(), Actor::Operator, true, None, None, 60);
+        plan.write("1. Ship".into(), Actor::Operator, true, None, 60);
         assert_eq!(plan.version(3).unwrap().state, PlanState::Superseded);
         assert_eq!(plan.approved().map(|version| version.n), Some(4));
     }
@@ -325,10 +292,10 @@ mod tests {
     #[test]
     fn a_version_sent_back_keeps_its_feedback_and_the_plan_in_force() {
         let mut plan = Plan::new(TaskId(4));
-        plan.write("1. Read".into(), Actor::Operator, true, None, None, 10);
-        plan.write("1. Rewrite it all".into(), bot(), false, Some("r1".into()), None, 20);
+        plan.write("1. Read".into(), Actor::Operator, true, None, 10);
+        plan.write("1. Rewrite it all".into(), bot(), false, None, 20);
         plan.decide(2, false, Actor::Operator, Some("Too much".into()), 30).unwrap();
-        let sent_back = plan.for_request("r1").unwrap();
+        let sent_back = plan.version(2).unwrap();
         assert_eq!(sent_back.state, PlanState::Rejected);
         assert_eq!(sent_back.decided.as_ref().and_then(|decided| decided.note.as_deref()), Some("Too much"));
         assert_eq!(plan.approved().map(|version| version.n), Some(1));

@@ -42,6 +42,7 @@ pub fn status_key(status: Status) -> &'static str {
     match status {
         Status::Backlog => "backlog",
         Status::ToDo => "to_do",
+        Status::Planning => "planning",
         Status::InDevelopment => "in_development",
         Status::Blocked => "blocked",
         Status::InReview => "in_review",
@@ -111,7 +112,7 @@ pub struct TaskItem<'a> {
 }
 
 fn linked(task: &Task) -> impl Iterator<Item = &ThreadRef> {
-    task.threads.executing.iter().chain(&task.threads.attached)
+    task.threads.executing.iter().chain(&task.threads.planner).chain(&task.threads.attached)
 }
 
 fn thread_key(thread: &ThreadRef) -> String {
@@ -216,6 +217,7 @@ pub fn status_mark(status: Status) -> Mark {
     let (glyph, tone) = match status {
         Status::Backlog => (IconName::CircleDashed, Tone::Muted),
         Status::ToDo => (IconName::Circle, Tone::Muted),
+        Status::Planning => (IconName::ListChecks, Tone::Accent),
         Status::InDevelopment => (IconName::CircleDot, Tone::Accent),
         Status::Blocked => (IconName::CircleSlash, Tone::Danger),
         Status::InReview => (IconName::Eye, Tone::Warning),

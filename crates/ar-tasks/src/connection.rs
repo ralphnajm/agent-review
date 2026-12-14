@@ -38,10 +38,16 @@ pub struct WorkflowState {
 }
 
 impl WorkflowState {
+    /// Whether it's a started state named for planning: the status Planning is that, and sent as it.
+    pub fn is_planning(&self) -> bool {
+        self.kind == "started" && self.name.trim().eq_ignore_ascii_case("planning")
+    }
+
     /// The status a state of this type means here, until the team's map says otherwise.
     pub fn default_status(&self) -> Status {
         match self.kind.as_str() {
             "unstarted" => Status::ToDo,
+            "started" if self.is_planning() => Status::Planning,
             "started" if self.name.to_lowercase().contains("review") => Status::InReview,
             "started" => Status::InDevelopment,
             "completed" => Status::Done,
@@ -92,6 +98,9 @@ impl StateMap {
             }
             // The first state of the matching type; In review only for a state named for it.
             let state = fresh.iter().find(|state| self.into.get(&state.id) == Some(&status));
+            // Planning without a state of its own is the team's first started state.
+            let state =
+                state.or_else(|| fresh.iter().find(|state| status == Status::Planning && state.kind == "started"));
             if let Some(state) = state {
                 self.out.push((status, state.id.clone()));
             }
@@ -101,6 +110,33 @@ impl StateMap {
 
     pub fn outgoing(&self, status: Status) -> Option<&str> {
         self.out.iter().find(|(from, _)| *from == status).map(|(_, id)| id.as_str())
+    }
+
+    /// Whether the map is from before Planning: a started state named for it still maps to In
+    /// development, or no state is sent for Planning though the team has a started one.
+    pub fn needs_planning(&self) -> bool {
+        let has_started = self.states.iter().any(|state| state.kind == "started");
+        let unmapped =
+            self.states.iter().any(|state| state.is_planning() && self.into.get(&state.id) != Some(&Status::Planning));
+        let kept_local = self.local.contains(&Status::Planning);
+        unmapped || (has_started && !kept_local && self.outgoing(Status::Planning).is_none())
+    }
+
+    /// Maps the team's Planning state to Planning and sends Planning as it (or the first
+    /// started state). The states mapped to Planning are returned.
+    pub fn learn_planning(&mut self) -> Vec<String> {
+        let planning: Vec<String> =
+            self.states.iter().filter(|state| state.is_planning()).map(|state| state.id.clone()).collect();
+        for id in &planning {
+            if self.into.get(id) == Some(&Status::InDevelopment) {
+                self.into.insert(id.clone(), Status::Planning);
+            }
+            // What was sent as In development stops being that state.
+            self.out.retain(|(status, out)| !(*status == Status::InDevelopment && out == id));
+        }
+        let states = self.states.clone();
+        self.merge(states);
+        planning
     }
 
     pub fn state(&self, id: &str) -> Option<&WorkflowState> {
@@ -187,6 +223,49 @@ impl Entity for Connection {
     const KIND: &'static str = "connection";
     fn id(&self) -> String {
         self.id.clone()
+    }
+}
+
+/// The connections whose Linear teams' maps are from before Planning ([`StateMap::needs_planning`]).
+pub fn unmapped_planning(read: &Reader<'_>) -> Result<Vec<Connection>, Error> {
+    Ok(read
+        .all::<Connection>()?
+        .into_iter()
+        .filter(|connection| connection.states.values().any(StateMap::needs_planning))
+        .collect())
+}
+
+/// Maps the Planning states of every connection's teams, and moves the tickets in them
+/// that Linear has in a Planning state from In development to Planning: a ticket whose
+/// state hasn't changed keeps its status through a pull, so it wouldn't move by itself.
+#[derive(Debug)]
+pub struct LearnPlanning;
+
+impl Action for LearnPlanning {
+    fn name(&self) -> &'static str {
+        "connection.learn_planning"
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        let mut planning = BTreeSet::new();
+        for mut connection in unmapped_planning(&tx.read()).map_err(|err| Refused::Invalid(err.to_string()))? {
+            for map in connection.states.values_mut().filter(|map| map.needs_planning()) {
+                planning.extend(map.learn_planning());
+            }
+            tx.put(&connection);
+        }
+        if planning.is_empty() {
+            return Ok(());
+        }
+        let tasks = tx.read().all::<crate::model::Task>().map_err(|err| Refused::Invalid(err.to_string()))?;
+        for mut task in tasks {
+            let there = task.remote_state.as_ref().is_some_and(|state| planning.contains(&state.id));
+            if there && task.status == Status::InDevelopment {
+                task.status = Status::Planning;
+                tx.put(&task);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -526,5 +605,73 @@ mod tests {
         hub.apply(&Actor::Operator, &all).unwrap();
         assert_eq!(scope(&hub).scope.pull_requests, PullRequests::AllOpen);
         assert_eq!(hub.read(connections).unwrap().len(), 1);
+    }
+
+    fn state(id: &str, name: &str, kind: &str) -> WorkflowState {
+        WorkflowState { id: id.into(), name: name.into(), kind: kind.into(), color: None }
+    }
+
+    fn out(map: &StateMap, status: Status) -> Option<&str> {
+        map.out.iter().find(|(has, _)| *has == status).map(|(_, id)| id.as_str())
+    }
+
+    #[test]
+    fn a_team_with_a_planning_state_maps_it_to_planning_both_ways() {
+        let map = StateMap::build(vec![
+            state("todo", "Todo", "unstarted"),
+            state("plan", "Planning", "started"),
+            state("doing", "In Progress", "started"),
+            state("review", "In Review", "started"),
+            state("done", "Done", "completed"),
+        ]);
+        assert_eq!(map.into["plan"], Status::Planning);
+        assert_eq!(map.into["doing"], Status::InDevelopment);
+        assert_eq!(out(&map, Status::Planning), Some("plan"));
+        assert_eq!(out(&map, Status::InDevelopment), Some("doing"));
+        assert!(!map.needs_planning());
+    }
+
+    #[test]
+    fn a_team_without_one_sends_planning_as_its_first_started_state() {
+        let map = StateMap::build(vec![
+            state("todo", "Todo", "unstarted"),
+            state("doing", "In Progress", "started"),
+            state("review", "In Review", "started"),
+            state("done", "Done", "completed"),
+        ]);
+        assert!(!map.into.values().any(|status| *status == Status::Planning));
+        assert_eq!(out(&map, Status::Planning), Some("doing"));
+        assert_eq!(out(&map, Status::InDevelopment), Some("doing"));
+        // A team with no started state sends nothing for it.
+        let none = StateMap::build(vec![state("todo", "Todo", "unstarted"), state("done", "Done", "completed")]);
+        assert_eq!(out(&none, Status::Planning), None);
+        assert!(!none.needs_planning());
+    }
+
+    #[test]
+    fn a_map_from_before_planning_learns_it_once() {
+        let states = vec![
+            state("todo", "Todo", "unstarted"),
+            state("plan", "Planning", "started"),
+            state("doing", "In Progress", "started"),
+        ];
+        // As it was kept: the state named for planning meant In development.
+        let mut old = StateMap { states: states.clone(), ..StateMap::default() };
+        old.into.insert("todo".into(), Status::ToDo);
+        old.into.insert("plan".into(), Status::InDevelopment);
+        old.into.insert("doing".into(), Status::InDevelopment);
+        old.out = vec![(Status::ToDo, "todo".into()), (Status::InDevelopment, "plan".into())];
+        assert!(old.needs_planning());
+        assert_eq!(old.learn_planning(), ["plan"]);
+        assert_eq!(old.into["plan"], Status::Planning);
+        assert_eq!(out(&old, Status::Planning), Some("plan"));
+        // In development is sent as the other started state now.
+        assert_eq!(out(&old, Status::InDevelopment), Some("doing"));
+        assert!(!old.needs_planning());
+        assert_eq!(old, {
+            let mut again = old.clone();
+            again.learn_planning();
+            again
+        });
     }
 }

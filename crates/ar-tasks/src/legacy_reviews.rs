@@ -512,6 +512,7 @@ fn on(
         repo: row.repo.clone(),
         assignee: Assignee::operator(),
         agent: None,
+        planner: None,
         strongest: false,
         ran: None,
         status: if row.status.is_open() { Status::InReview } else { row.status },

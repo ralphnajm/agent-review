@@ -76,8 +76,11 @@ pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
     for id in referenced(&op) {
         tasks.get(id).ok_or(Refused::NotFound(id))?;
     }
-    if let Op::DecidePlan { id, by, .. } = &op {
-        admit_plan_decision(tasks, role, *id, by.as_ref())?;
+    if let Op::DecidePlan { id, .. } = &op {
+        admit_plan_decision(tasks, role, *id)?;
+    }
+    if matches!(op, Op::StartPlanning { .. }) && *role != Role::App && *role != Role::Operator {
+        return Err(Refused::NotAllowed("Only Agent Hub starts a ticket's planner".into()));
     }
     match role {
         Role::Operator | Role::App => Ok(op),
@@ -129,16 +132,8 @@ fn admit_hosted(tasks: &Tasks, op: &Op) -> Result<(), Refused> {
 }
 
 /// Whether `role` may approve a version of task `id`'s Plan or send it back:
-/// the operator and its assignee may; the app records the decision of
-/// whoever answered the request it came as (`by`), which only it gives.
-fn admit_plan_decision(tasks: &Tasks, role: &Role, id: TaskId, by: Option<&Actor>) -> Result<(), Refused> {
-    if by.is_some() {
-        return if *role == Role::App {
-            Ok(())
-        } else {
-            Err(Refused::NotAllowed("Only Agent Hub records a decision for someone else".into()))
-        };
-    }
+/// the operator and its assignee may.
+fn admit_plan_decision(tasks: &Tasks, role: &Role, id: TaskId) -> Result<(), Refused> {
     let actor = role.actor();
     let assignee = tasks.get(id).map(|task| &task.assignee);
     if matches!(role, Role::Operator | Role::App) || assignee.is_some_and(|assignee| assignee.is(&actor)) {
@@ -200,6 +195,7 @@ fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused>
         Op::Start { .. } => {
             Err(Refused::NotAllowed("Agents start a task by moving it into development, with task_update".into()))
         }
+        Op::StartPlanning { .. } => unreachable!("admit checked it"),
         // An agent doesn't review: it records what the user answered in its conversation.
         Op::Answer { ref answer, .. } => {
             if matches!(answer.verdict, Verdict::Merge | Verdict::Commented) {

@@ -144,6 +144,8 @@ impl WorkspaceView {
                 );
                 if let Some(task) = self.tasks.tasks().executed_by(&thread) {
                     let _ = write!(line, ", works on {}", task.id);
+                } else if let Some(task) = self.tasks.tasks().planned_by(&thread) {
+                    let _ = write!(line, ", plans {}", task.id);
                 }
                 if let Some(review) = self.tasks.tasks().review_asked_by(&thread) {
                     let _ =
@@ -506,7 +508,9 @@ impl WorkspaceView {
 
     pub(super) fn thread_card(&self, thread: &ThreadRef, text: String) -> MessageCard {
         let meta = self.workspace.thread(&thread.repo, &thread.id);
-        let title = if let Some(task) = self.tasks.tasks().executed_by(thread) {
+        let title = if let Some(task) =
+            self.tasks.tasks().executed_by(thread).or_else(|| self.tasks.tasks().planned_by(thread))
+        {
             format!("{} · {}", task.id, task.title)
         } else if let Some(bot) = self.bot_of_thread(&thread.id) {
             bot.name.clone()

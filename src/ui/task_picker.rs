@@ -32,6 +32,8 @@ pub enum Field {
     Priority,
     Assignee,
     Agent,
+    /// The agent and model that plans it.
+    Planner,
     Repo,
     /// The project it's part of.
     Project,
@@ -45,7 +47,7 @@ impl Field {
     fn disabled_on(self, view: &WorkspaceView, task: &Task, cx: &App) -> Option<SharedString> {
         let remote = task.remote.as_ref()?;
         match self {
-            Self::Agent | Self::Repo | Self::Project => None,
+            Self::Agent | Self::Planner | Self::Repo | Self::Project => None,
             Self::BlockedBy | Self::Blocking | Self::Watchers => {
                 Some(format!("Make this change on {}", remote.host.label()).into())
             }
@@ -60,6 +62,7 @@ impl Field {
             Self::Priority => "Set priority…",
             Self::Assignee => "Assign to…",
             Self::Agent => "Choose agent…",
+            Self::Planner => "Choose planner…",
             Self::Repo => "Move to repo…",
             Self::Project => "Add to project…",
             Self::BlockedBy => "Blocked by…",
@@ -111,6 +114,8 @@ pub struct Props {
     pub priority: Priority,
     pub assignee: Assignee,
     pub agent: Option<AgentSpec>,
+    /// The agent that plans it; none is Settings' planner.
+    pub planner: Option<AgentSpec>,
     /// It runs its agent's strongest model.
     pub strongest: bool,
     pub repo: Option<PathBuf>,
@@ -127,6 +132,7 @@ impl Default for Props {
             priority: Priority::Normal,
             assignee: Assignee::Unassigned,
             agent: None,
+            planner: None,
             strongest: false,
             repo: None,
             in_project: None,
@@ -243,6 +249,7 @@ impl WorkspaceView {
                     priority: task.priority,
                     assignee: task.assignee.clone(),
                     agent: task.agent.clone(),
+                    planner: task.planner.clone(),
                     strongest: task.strongest,
                     repo: task.repo.clone(),
                     in_project: task.project,
@@ -460,6 +467,10 @@ impl WorkspaceView {
                 Some(kind) => self.agent_choices(kind, props.agent.as_ref(), cx),
                 None => self.agent_kinds(&props, cx),
             },
+            Field::Planner => match picker.agent {
+                Some(kind) => self.agent_choices(kind, props.planner.as_ref(), cx),
+                None => self.planner_kinds(&props, cx),
+            },
             Field::Repo => std::iter::once(Choice::new(
                 "No repo",
                 Mark::Icon(IconName::FolderX, theme.muted_foreground),
@@ -625,6 +636,29 @@ impl WorkspaceView {
         choices
     }
 
+    /// The default planner, and each agent.
+    fn planner_kinds(&self, props: &Props, cx: &App) -> Vec<Choice> {
+        let current = props.planner.as_ref();
+        let mut choices = vec![Choice::new(
+            "Default planner",
+            Mark::Icon(IconName::CircleDashed, cx.theme().muted_foreground),
+            current.is_none(),
+            Pick::DefaultAgent,
+        )];
+        // It reads the code in a worktree of its own: the agents that can start in one.
+        for agent in self.agents.iter().filter(|agent| super::tasks::supports_worktrees(agent.kind)) {
+            let mut choice = Choice::new(
+                agent.kind.name(),
+                Mark::Agent(agent.kind),
+                current.is_some_and(|spec| spec.kind == agent.kind),
+                Pick::Agent(agent.kind),
+            );
+            choice.more = true;
+            choices.push(choice);
+        }
+        choices
+    }
+
     /// An agent's models and the chosen model's effort levels.
     fn agent_choices(&self, kind: AgentKind, current: Option<&AgentSpec>, cx: &App) -> Vec<Choice> {
         let theme = cx.theme();
@@ -721,6 +755,8 @@ impl WorkspaceView {
                 picker.search.update(cx, |search, cx| search.set_value("", window, cx));
             }
         };
+        // The agent being set: the planner's, or the one that works.
+        let chosen = if field == Field::Planner { props.planner.as_ref() } else { props.agent.as_ref() };
         let agent_change = match &pick {
             Pick::Agent(kind) => {
                 // Its models, asked now if they weren't yet (an agent not enabled, or still starting).
@@ -747,8 +783,7 @@ impl WorkspaceView {
                 stays = true;
                 agent.map(|kind| {
                     // An effort carries over when the new model takes it.
-                    let effort =
-                        props.agent.as_ref().filter(|spec| spec.kind == kind).and_then(|spec| spec.effort.clone());
+                    let effort = chosen.filter(|spec| spec.kind == kind).and_then(|spec| spec.effort.clone());
                     let takes = |effort: &String| {
                         model.as_deref().is_none_or(|model| {
                             self.catalog_models(kind, cx)
@@ -763,8 +798,7 @@ impl WorkspaceView {
             Pick::Effort(effort) => {
                 stays = true;
                 agent.map(|kind| {
-                    let model =
-                        props.agent.as_ref().filter(|spec| spec.kind == kind).and_then(|spec| spec.model.clone());
+                    let model = chosen.filter(|spec| spec.kind == kind).and_then(|spec| spec.model.clone());
                     Some(AgentSpec { kind, model, effort: effort.clone() })
                 })
             }
@@ -805,6 +839,9 @@ impl WorkspaceView {
                     Pick::Strongest => {
                         Some(Op::Edit { id, edit: Edit { strongest: Some(!props.strongest), ..Edit::default() } })
                     }
+                    _ if field == Field::Planner => agent_change
+                        .filter(|planner| *planner != props.planner)
+                        .map(|planner| Op::Edit { id, edit: Edit { planner: Some(planner), ..Edit::default() } }),
                     _ => agent_change.filter(|agent| *agent != props.agent).map(|agent| Op::Assign {
                         id,
                         assignee: None,
@@ -836,6 +873,11 @@ impl WorkspaceView {
                             form.props.assignee = assignee;
                         }
                         Pick::Strongest => form.props.strongest = !form.props.strongest,
+                        _ if field == Field::Planner => {
+                            if let Some(planner) = agent_change {
+                                form.props.planner = planner;
+                            }
+                        }
                         _ => {
                             if let Some(agent) = agent_change {
                                 if agent.is_some() && form.props.assignee == Assignee::Unassigned {
@@ -1073,6 +1115,7 @@ mod tests {
             priority: Priority::High,
             assignee: Assignee::operator(),
             agent: Some(AgentSpec { kind: AgentKind::Codex, model: Some("o3".into()), effort: Some("high".into()) }),
+            planner: Some(AgentSpec { kind: AgentKind::Claude, model: Some("sonnet".into()), effort: None }),
             strongest: true,
             repo: Some("/work/demo".into()),
             in_project: Some(ProjectId(2)),
