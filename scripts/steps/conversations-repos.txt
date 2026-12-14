@@ -19,39 +19,45 @@ shot workspace-chip
 click 835 444
 type site chat
 click 575 484
-text Search repos and branches
-text demo · main
-text demo · New worktree
-text site · site-main
-text site · New worktree
+text Search repos
+text demo
+text site
 text Add repo…
 text No repo
+notext demo · New worktree
+notext site · New worktree
 notext Repo settings
 notext Remove repo
 shot workspace-menu
-type no-such-checkout
-text No matching workspaces
+type no-such-repo
+text No matching repos
 key Escape
-notext Search repos and branches
+notext Search repos
 text Choose workspace: demo · main
 click 575 484
-text Search repos and branches
-# Search by repo and select its worktree with the keyboard.
+text Search repos
+# Search by repo, open it with the keyboard and select its worktree.
 type SITE
-notext demo · New worktree
+notext demo
+text site
+key Down Return
+text Back to repos
+text Search branches
 text site · New worktree
-key Down Down Return
+key Down Return
 text Choose workspace: site · New worktree
-# Search by branch and choose the existing checkout instead.
+# Search the repo's checkouts and choose the existing one instead.
 click 575 484
-text Search repos and branches
+text Search repos
+key Return
+text Back to repos
 type site-main
 notext site · New worktree
 text site · site-main
 key Down Return
 text Choose workspace: site · site-main
 notext Choose workspace: demo · main
-notext Search repos and branches
+notext Search branches
 click 835 444
 key Return
 item OK: site chat

@@ -1,6 +1,6 @@
-# The message box's repo menu picks where a new chat works, and only that:
-# No repo at the top, each repo's checkout and New worktree, and Add repo…,
-# with no repo settings or removal. A chat with no repo works in a folder of
+# The message box's repo menu picks where a new chat works, and only that, in two
+# steps: No repo, each repo and Add repo… first, then the repo's checkout and
+# New worktree, with no repo settings or removal. A chat with no repo works in a folder of
 # its own, outside any repository; a new chat starts with the last pick,
 # and with none picked yet, the chip asks for one.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
@@ -12,20 +12,67 @@ key ctrl+n
 text Choose workspace: Choose repo
 shot empty
 click 563 484
-text Search repos and branches
+text Search repos
 text No repo
-text demo · main
-text demo · New worktree
+text demo
 text Add repo…
+notext demo · main
+notext demo · New worktree
 notext Repo settings
 notext Remove repo
 shot picker
+# Enter on a repo opens its menu in the same popover; Escape goes back, a second one closes.
+key Down Down Return
+text Back to repos
+text demo · main
+text demo · New worktree
+text Search branches
+notext Search repos
+shot repo-menu
+key Escape
+text Search repos
+text No repo
+notext Back to repos
+key Escape
+notext Search repos
+text Choose workspace: Choose repo
+# New worktree, in two steps; the chip shows it.
+click 563 484
+text Search repos
+type demo
+key Down Return
+text Back to repos
+click demo · New worktree
+notext Search repos
+text Choose workspace: demo · New worktree
+# Back with Backspace in an empty search, then the existing branch with Enter twice.
+click 563 484
+text Search repos
+key Return
+text Back to repos
+key BackSpace
+text Search repos
+notext Back to repos
+# Enter opens the repo with the chosen row selected (New worktree, picked last); Up reaches the branch.
+key Return
+text Back to repos
+key Up Return
+text Choose workspace: demo · main
+notext Search branches
+click 563 484
+key Return
+click Back to repos
+text Search repos
+key Escape
+text Choose workspace: demo · main
+click 563 484
+text Search repos
 # No repo, picked: the chip says so, and the next new chat starts with it.
 type no repo
-notext demo · main
+notext demo
 key Down Return
 text Choose workspace: No repo
-notext Search repos and branches
+notext Search repos
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'last_pick' => no_repo
 # It works end to end, in a folder of its own outside any repository.
 click 835 444

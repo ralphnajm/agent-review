@@ -1,6 +1,7 @@
 //! The new chat's repo and checkout menu: where the chat works, picked
-//! before its first message. No repo, a repo's checkout or a new worktree
-//! of it, or a repo added from here; repos are managed in Settings.
+//! before its first message, in two steps. First No repo, a repo or a repo
+//! added from here; then, for a repo, its checkout or a new worktree of it.
+//! Repos are managed in Settings.
 
 use std::path::{Path, PathBuf};
 
@@ -10,7 +11,7 @@ use gpui::{
     WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::Button;
-use gpui_component::input::Escape;
+use gpui_component::input::{Backspace, Escape};
 use gpui_component::list::{List, ListDelegate, ListItem, ListState};
 use gpui_component::popover::Popover;
 use gpui_component::{ActiveTheme as _, IndexPath, h_flex};
@@ -41,10 +42,22 @@ struct Repo {
     folder: Entity<Folder>,
 }
 
+/// Which of the two menus the picker shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Repos,
+    /// The checkouts of the repo at this index.
+    Repo(usize),
+}
+
 #[derive(Clone, Copy)]
 enum Action {
     /// A folder of its own, outside any repository.
     NoRepo,
+    /// Open the repo's checkouts.
+    Repo(usize),
+    /// Back to the repos.
+    Back,
     Checkout {
         repo: usize,
         worktree: bool,
@@ -59,11 +72,13 @@ struct Choice {
     glyph: IconName,
     action: Action,
     current: bool,
+    /// What assistive technology reads, where the label alone isn't enough.
+    accessible: Option<String>,
 }
 
 impl Choice {
     fn new(label: impl Into<String>, glyph: IconName, action: Action) -> Self {
-        Self { label: label.into(), glyph, action, current: false }
+        Self { label: label.into(), glyph, action, current: false, accessible: None }
     }
 }
 
@@ -78,7 +93,12 @@ pub(super) struct WorkspacePicker {
     repos: Vec<Repo>,
     offers_worktrees: bool,
     new_worktree: bool,
-    actions: Vec<Choice>,
+    /// Whether the chat's own repo offers to show its files.
+    show_files: bool,
+    can_add_repo: bool,
+    stage: Stage,
+    /// The repo whose checkouts were left, for selecting it again.
+    choices_origin: Option<usize>,
     query: String,
     selected: Option<IndexPath>,
 }
@@ -108,15 +128,36 @@ impl ChatView {
             })
             .content(move |_, _, cx| {
                 let popover = cx.weak_entity();
+                let escape_list = list.clone();
+                let backspace_list = list.clone();
+                let placeholder = match list.as_ref().map(|list| list.read(cx).delegate().stage) {
+                    Some(Stage::Repo(_)) => "Search branches",
+                    _ => "Search repos",
+                };
                 div()
                     .id("workspace-picker-content")
+                    // The second menu goes back to the first; the first closes.
                     .capture_action(move |_: &Escape, window, cx| {
-                        let _ = popover.update(cx, |popover, cx| popover.dismiss(window, cx));
+                        let back = escape_list.as_ref().is_some_and(|list| {
+                            list.update(cx, |list, cx| list.delegate_mut().back(false, window, cx))
+                        });
+                        if !back {
+                            let _ = popover.update(cx, |popover, cx| popover.dismiss(window, cx));
+                        }
                         cx.stop_propagation();
                     })
-                    .children(list.as_ref().map(|list| {
-                        List::new(list).w(px(288.)).max_h(px(288.)).search_placeholder("Search repos and branches")
-                    }))
+                    .capture_action(move |_: &Backspace, window, cx| {
+                        let back = backspace_list
+                            .as_ref()
+                            .is_some_and(|list| list.update(cx, |list, cx| list.delegate_mut().back(true, window, cx)));
+                        if back {
+                            cx.stop_propagation();
+                        }
+                    })
+                    .children(
+                        list.as_ref()
+                            .map(|list| List::new(list).w(px(288.)).max_h(px(288.)).search_placeholder(placeholder)),
+                    )
             })
             .into_any_element()
     }
@@ -140,13 +181,7 @@ impl ChatView {
             });
         }
         let offers_worktrees = self.offers_worktrees(cx);
-        let mut actions = Vec::new();
-        if !in_no_repo && (!offers_worktrees || self.folder.read(cx).info.root.is_none()) {
-            actions.push(Choice::new("Show files", IconName::Folder, Action::ShowFiles));
-        }
-        if workspace.is_some() {
-            actions.push(Choice::new("Add repo…", IconName::FolderPlus, Action::AddRepo));
-        }
+        let show_files = !in_no_repo && (!offers_worktrees || self.folder.read(cx).info.root.is_none());
         let chat = cx.weak_entity();
         let picker = WorkspacePicker {
             chat: chat.clone(),
@@ -156,10 +191,16 @@ impl ChatView {
             repos,
             offers_worktrees,
             new_worktree: self.thread(cx).in_worktree,
-            actions,
+            show_files,
+            can_add_repo: workspace.is_some(),
+            stage: Stage::Repos,
+            choices_origin: None,
             query: String::new(),
             selected: None,
         };
+        // The menu opens on where the chat is now, so Enter twice picks it again.
+        let current =
+            if in_no_repo { no_repo_picked().then(IndexPath::default) } else { Some(IndexPath::default().section(1)) };
         let list = cx.new(|cx| {
             for repo in &picker.repos {
                 cx.observe(&repo.folder, |_: &mut PickerList, _, cx| cx.notify()).detach();
@@ -169,7 +210,10 @@ impl ChatView {
         let focus = list.clone();
         window.defer(cx, move |window, cx| {
             if chat.upgrade().is_some_and(|chat| chat.read(cx).workspace_picker.as_ref() == Some(&focus)) {
-                focus.update(cx, |list, cx| list.focus(window, cx));
+                focus.update(cx, |list, cx| {
+                    list.focus(window, cx);
+                    list.set_selected_index(current, window, cx);
+                });
             }
         });
         list
@@ -181,12 +225,6 @@ pub(super) fn no_repo_picked() -> bool {
     places::store().read(|state| state.last_pick == Some(RepoPick::NoRepo))
 }
 
-/// Whether a repo's row, shown as "name · label", matches `query`. Only the
-/// shown text counts, so a word found only elsewhere in the path doesn't.
-fn row_matches(query: &str, repo: &Path, label: &str) -> bool {
-    matches_query(query, &[&path_name(repo), label])
-}
-
 impl WorkspacePicker {
     /// The repo of `section`, after No repo's, if it's a repo's.
     fn repo(&self, section: usize) -> Option<&Repo> {
@@ -194,6 +232,14 @@ impl WorkspacePicker {
     }
 
     fn choices(&self, section: usize, cx: &App) -> Vec<Choice> {
+        match self.stage {
+            Stage::Repos => self.repo_choices(section),
+            Stage::Repo(repo) => self.checkout_choices(repo, section, cx),
+        }
+    }
+
+    /// The first menu: No repo, a row for each repo, and Add repo….
+    fn repo_choices(&self, section: usize) -> Vec<Choice> {
         if section == 0 {
             if !matches_query(&self.query, &["No repo"]) {
                 return Vec::new();
@@ -203,34 +249,87 @@ impl WorkspacePicker {
             return vec![choice];
         }
         let Some(repo) = self.repo(section) else {
-            return self
-                .actions
-                .iter()
-                .filter(|choice| matches_query(&self.query, &[&choice.label]))
-                .cloned()
-                .collect();
+            if self.can_add_repo && matches_query(&self.query, &["Add repo…"]) {
+                return vec![Choice::new("Add repo…", IconName::FolderPlus, Action::AddRepo)];
+            }
+            return Vec::new();
         };
+        let name = path_name(&repo.path);
+        if !matches_query(&self.query, &[&name]) {
+            return Vec::new();
+        }
+        let mut choice = Choice::new(name, IconName::Folder, Action::Repo(section - 1));
+        choice.current = repo.path == self.repo;
+        vec![choice]
+    }
+
+    /// The second menu: back to the repos, then the repo's checkout, a new
+    /// worktree of it, and showing its files.
+    fn checkout_choices(&self, index: usize, section: usize, cx: &App) -> Vec<Choice> {
+        let Some(repo) = self.repos.get(index) else { return Vec::new() };
+        let name = path_name(&repo.path);
+        if section == 0 {
+            let mut back = Choice::new(name, IconName::ChevronLeft, Action::Back);
+            back.accessible = Some("Back to repos".into());
+            return vec![back];
+        }
         let info = &repo.folder.read(cx).info;
         let label = checkout_label(info, &repo.path);
         let offer_new = self.offers_worktrees && info.root.is_some();
         let here = repo.path == self.repo;
         let mut choices = Vec::new();
-        if row_matches(&self.query, &repo.path, &label) {
+        if matches_query(&self.query, &[&label]) {
             let glyph = if info.root.is_some() { IconName::GitBranch } else { IconName::Folder };
-            let mut choice = Choice::new(label, glyph, Action::Checkout { repo: section - 1, worktree: false });
+            let mut choice = Choice::new(label.clone(), glyph, Action::Checkout { repo: index, worktree: false });
             choice.current = here && !(offer_new && self.new_worktree);
+            choice.accessible = Some(format!("{name} · {label}"));
             choices.push(choice);
         }
-        if offer_new && row_matches(&self.query, &repo.path, "New worktree") {
-            let mut choice = Choice::new(
-                "New worktree",
-                IconName::FolderPlus,
-                Action::Checkout { repo: section - 1, worktree: true },
-            );
+        if offer_new && matches_query(&self.query, &["New worktree"]) {
+            let mut choice =
+                Choice::new("New worktree", IconName::FolderPlus, Action::Checkout { repo: index, worktree: true });
             choice.current = here && self.new_worktree;
+            choice.accessible = Some(format!("{name} · New worktree"));
             choices.push(choice);
+        }
+        if self.show_files && index == 0 && matches_query(&self.query, &["Show files"]) {
+            choices.push(Choice::new("Show files", IconName::Folder, Action::ShowFiles));
         }
         choices
+    }
+
+    /// Shows `stage` with an empty search, the row for where we came from selected.
+    fn go_to(&mut self, stage: Stage, window: &mut Window, cx: &mut Context<PickerList>) {
+        self.stage = stage;
+        self.query.clear();
+        let row = match stage {
+            Stage::Repos => {
+                // The repo we left, in the first menu.
+                let section = self.choices_origin.take().map_or(0, |repo| repo + 1);
+                IndexPath::default().section(section)
+            }
+            Stage::Repo(_) => {
+                let row = self.choices(1, cx).iter().position(|choice| choice.current).unwrap_or(0);
+                IndexPath::default().section(1).row(row)
+            }
+        };
+        cx.defer_in(window, move |list, window, cx| {
+            list.set_query("", window, cx);
+            list.set_selected_index(Some(row), window, cx);
+            cx.notify();
+        });
+    }
+
+    /// Goes back to the repos from a repo's checkouts, unless `only_when_empty`
+    /// and a search is written; whether it did.
+    fn back(&mut self, only_when_empty: bool, window: &mut Window, cx: &mut Context<PickerList>) -> bool {
+        let Stage::Repo(repo) = self.stage else { return false };
+        if only_when_empty && !self.query.is_empty() {
+            return false;
+        }
+        self.choices_origin = Some(repo);
+        self.go_to(Stage::Repos, window, cx);
+        true
     }
 
     fn apply(&self, action: Action, window: &mut Window, cx: &mut App) {
@@ -246,7 +345,7 @@ impl WorkspacePicker {
         let target = match action {
             Action::NoRepo => Some((self.no_repo.as_path(), false)),
             Action::Checkout { repo, worktree } => Some((self.repos[repo].path.as_path(), worktree)),
-            Action::ShowFiles | Action::AddRepo => None,
+            Action::Repo(_) | Action::Back | Action::ShowFiles | Action::AddRepo => None,
         };
         if let Some((target, worktree)) = target {
             // The next new chat starts where this one was put.
@@ -261,6 +360,7 @@ impl WorkspacePicker {
                     workspace.update(cx, |workspace, cx| workspace.move_new_chat(&self.no_repo, window, cx));
                 }
             }
+            Action::Repo(_) | Action::Back => {}
             Action::Checkout { repo, worktree } => {
                 let target = &self.repos[repo].path;
                 let runner = if *target == current_repo {
@@ -301,7 +401,10 @@ impl ListDelegate for WorkspacePicker {
     }
 
     fn sections_count(&self, _: &App) -> usize {
-        self.repos.len() + 2
+        match self.stage {
+            Stage::Repos => self.repos.len() + 2,
+            Stage::Repo(_) => 2,
+        }
     }
 
     fn items_count(&self, section: usize, cx: &App) -> usize {
@@ -313,12 +416,8 @@ impl ListDelegate for WorkspacePicker {
         let choice = choices.get(ix.row)?;
         let theme = cx.theme();
         let label = SharedString::from(choice.label.clone());
-        // A repo's rows lead with its name: the list has no headers, as No repo has none.
-        let repo = self.repo(ix.section).map(|repo| path_name(&repo.path));
-        let accessible_name = match &repo {
-            Some(repo) => format!("{repo} · {label}"),
-            None => label.to_string(),
-        };
+        let accessible_name = choice.accessible.clone().unwrap_or_else(|| choice.label.clone());
+        let drills = matches!(choice.action, Action::Repo(_));
         Some(
             ListItem::new("workspace-choice")
                 .role(Role::Group)
@@ -330,10 +429,6 @@ impl ListDelegate for WorkspacePicker {
                         .gap_2()
                         .text(Text::Sm, cx)
                         .child(icon(choice.glyph, IconSize::Sm).flex_none())
-                        .when_some(repo, |row, repo| {
-                            row.child(div().flex_none().max_w(px(120.)).truncate().child(SharedString::from(repo)))
-                                .child(div().flex_none().text_color(theme.muted_foreground).child("·"))
-                        })
                         .child(
                             div()
                                 .min_w_0()
@@ -345,13 +440,21 @@ impl ListDelegate for WorkspacePicker {
                         )
                         .when(choice.current, |this| {
                             this.child(icon(IconName::Check, IconSize::Sm).ml_auto().flex_none())
+                        })
+                        .when(drills, |this| {
+                            this.child(
+                                icon(IconName::ChevronRight, IconSize::Sm)
+                                    .flex_none()
+                                    .text_color(theme.muted_foreground)
+                                    .when(!choice.current, gpui::Styled::ml_auto),
+                            )
                         }),
                 ),
         )
     }
 
     fn render_empty(&mut self, _: &mut Window, cx: &mut Context<PickerList>) -> impl IntoElement {
-        let message = "No matching workspaces";
+        let message = if matches!(self.stage, Stage::Repos) { "No matching repos" } else { "No matching branches" };
         div()
             .id("workspace-picker-empty")
             .role(Role::Status)
@@ -368,24 +471,13 @@ impl ListDelegate for WorkspacePicker {
 
     fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<PickerList>) {
         let Some(ix) = self.selected else { return };
-        if let Some(choice) = self.choices(ix.section, cx).get(ix.row) {
-            self.apply(choice.action, window, cx);
+        let Some(choice) = self.choices(ix.section, cx).get(ix.row).cloned() else { return };
+        match choice.action {
+            Action::Repo(repo) => self.go_to(Stage::Repo(repo), window, cx),
+            Action::Back => {
+                self.back(false, window, cx);
+            }
+            action => self.apply(action, window, cx),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn repo_rows_match_their_shown_text_not_their_path() {
-        let repo = Path::new("/home/me/threads-have-no-in/chat-repo-picker");
-        assert!(row_matches("chat-repo", repo, "main"));
-        assert!(row_matches("picker main", repo, "main"));
-        assert!(row_matches("new worktree", repo, "New worktree"));
-        assert!(!row_matches("no repo", repo, "main"));
-        assert!(!row_matches("no repo", repo, "New worktree"));
-        assert!(!row_matches("threads", repo, "main"));
     }
 }

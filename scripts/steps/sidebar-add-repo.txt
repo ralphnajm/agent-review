@@ -5,7 +5,7 @@
 # env: HEADLESS_PORTALS=1
 click 563 484
 text Add repo…
-click 583 392
+click Add repo…
 # The private desktop portal gives the test no observable chooser state.
 wait 1500
 shot picker
