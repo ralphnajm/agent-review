@@ -658,12 +658,12 @@ fn cron_words(expr: &str) -> Option<String> {
     if month != "*" {
         return None;
     }
-    let step = |text: &str| text.strip_prefix("*/")?.parse::<u32>().ok().filter(|n| *n > 0);
+    let step = |text: &str| text.strip_prefix("*/")?.parse::<u8>().ok().filter(|n| *n > 0);
     if (hour, day, month, weekday) == ("*", "*", "*", "*") {
-        return step(minute).map(|n| plural(n, "minute"));
+        return step(minute).map(|n| cron_step_words(n, 60, "minute", "hour", |m| format!(":{m:02}")));
     }
     if minute == "0" && (day, weekday) == ("*", "*") {
-        return step(hour).map(|n| plural(n, "hour"));
+        return step(hour).map(|n| cron_step_words(n, 24, "hour", "day", |h| format!("{h:02}:00")));
     }
     let time = format!(
         "{:02}:{:02}",
@@ -691,6 +691,18 @@ fn cron_words(expr: &str) -> Option<String> {
         [one] => Some(format!("{} at {time}", LONG[one])),
         [0, 6] | [6, 0] => Some(format!("Weekends at {time}")),
         _ => Some(format!("{} at {time}", days.iter().map(|d| NAMES[*d]).collect::<Vec<_>>().join(", "))),
+    }
+}
+
+fn cron_step_words(step: u8, period: u8, unit: &str, each: &str, time: impl Fn(u8) -> String) -> String {
+    if period.is_multiple_of(step) {
+        return plural(step, unit);
+    }
+    let times: Vec<_> = (0..period).step_by(usize::from(step)).map(time).collect();
+    match times.as_slice() {
+        [only] => format!("At {only} every {each}"),
+        [earlier @ .., last] => format!("At {} and {last} every {each}", earlier.join(", ")),
+        [] => unreachable!("a cron step always includes zero"),
     }
 }
 
@@ -972,6 +984,11 @@ mod tests {
             ("cron 15 7 13 * *", "Monthly on the 13th at 07:15"),
             ("cron */15 * * * *", "Every 15 minutes"),
             ("cron 0 */3 * * *", "Every 3 hours"),
+            ("cron */35 * * * *", "At :00 and :35 every hour"),
+            ("cron */60 * * * *", "Every 60 minutes"),
+            ("cron */61 * * * *", "At :00 every hour"),
+            ("cron 0 */7 * * *", "At 00:00, 07:00, 14:00 and 21:00 every day"),
+            ("cron 0 */25 * * *", "At 00:00 every day"),
             ("cron 0 9 * 6 *", "cron 0 9 * 6 *"),
             ("cron 0 9-17 * * 1-5", "cron 0 9-17 * * 1-5"),
             ("every 2h", "Every 2 hours"),

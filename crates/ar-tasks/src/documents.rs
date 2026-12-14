@@ -102,6 +102,9 @@ pub struct Document {
     pub title: String,
     pub folder: Option<FolderId>,
     pub state: DocState,
+    /// Whether this document was explicitly restored, even after its action log entry expires.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restored: bool,
     pub author: Actor,
     /// Unix seconds.
     pub created: i64,

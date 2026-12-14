@@ -270,6 +270,7 @@ fn create(
         title,
         folder,
         state: DocState::Active,
+        restored: false,
         author: role.actor(),
         created: now,
         updated: now,
@@ -307,6 +308,7 @@ pub(crate) fn new_plan_document(tx: &mut Tx<'_>, title: &str, author: Actor, now
         title,
         folder: Some(folder),
         state: DocState::Active,
+        restored: false,
         author,
         created: now,
         updated: now,
@@ -356,6 +358,9 @@ fn set_state(tx: &mut Tx<'_>, key: DocId, state: DocState) -> Result<Applied, Re
     let mut doc = require_document(&tx.read(), key)?;
     if doc.state != state {
         doc.state = state;
+        if state == DocState::Active {
+            doc.restored = true;
+        }
         doc.updated = tx.now();
         tx.put(&doc);
     }

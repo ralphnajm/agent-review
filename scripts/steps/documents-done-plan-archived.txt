@@ -40,3 +40,9 @@ click Search Documents
 type export the board
 text AH-1 plan: Export the board
 shot search
+# A manual restore stays in effect across a restart.
+key Escape
+click Restore
+entity document id=DOC-1 state=active
+restart
+entity document id=DOC-1 state=active

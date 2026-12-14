@@ -493,6 +493,27 @@ fn a_stale_pin_result_is_dropped_and_the_newest_fills_its_own_request() {
 }
 
 #[test]
+fn a_bot_outside_git_can_report_a_reviews_merge() {
+    let fixture = Fixture::new();
+    let id = fixture.ask(None);
+    fixture.connector_pins();
+    approve(&fixture, id).unwrap();
+    git(&fixture.main, &["merge", "--squash", "-q", "work"]);
+    git(&fixture.main, &["commit", "-qm", "Merge the work"]);
+    let squash = git(&fixture.main, &["rev-parse", "HEAD"]);
+    let mut claim = claim(&fixture, "bot-merge", Claimed::Review { review: id }, &squash);
+    claim.folder = fixture.cache.path().to_owned();
+    claim.thread = ThreadRef { repo: claim.folder.clone(), id: "bot-home".into() };
+    claim.by = Actor::Bot { id: "hubie".into() };
+    fixture.hub.apply(&DataActor::Bot { id: "hubie".into() }, &ReviewGitAction::Claim(claim)).unwrap();
+    assert!(
+        matches!(check_claim(&fixture, "bot-merge"), Some(ClaimOutcome::Verified { commit, .. }) if commit == squash)
+    );
+    assert!(settle(&fixture, "bot-merge").result.is_ok());
+    assert_eq!(fixture.tasks().get(fixture.ticket).unwrap().status, crate::Status::Done);
+}
+
+#[test]
 fn a_merge_claim_before_the_pin_waits_for_it_and_is_checked_against_it() {
     let fixture = Fixture::new();
     let id = fixture.ask(Some("main"));

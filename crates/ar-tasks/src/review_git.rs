@@ -280,7 +280,7 @@ pub struct MergeClaim {
     /// Who said so, and the thread it said so in.
     pub by: Actor,
     pub thread: ThreadRef,
-    /// The folder that thread works in: where to look.
+    /// The folder that thread works in, used to check merges without a review.
     pub folder: PathBuf,
     /// When it said so (Unix seconds).
     pub at: i64,
@@ -838,7 +838,6 @@ pub fn check(claim: &MergeClaim, review: Option<&CodeReview>) -> Option<ClaimOut
 }
 
 fn verify(claim: &MergeClaim, review: Option<&CodeReview>) -> Result<ClaimOutcome, String> {
-    let repo = Repo::discover(&claim.folder).map_err(|err| format!("{err:#}"))?;
     let commit = claim.commit.as_str();
     match &claim.of {
         Claimed::Review { review: id } => {
@@ -851,6 +850,8 @@ fn verify(claim: &MergeClaim, review: Option<&CodeReview>) -> Result<ClaimOutcom
                 .request
                 .merges()
                 .ok_or_else(|| format!("Review {id} has no branch of its own to merge into another"))?;
+            let folder = review.repo.as_deref().ok_or_else(|| format!("Review {id} has no repository"))?;
+            let repo = Repo::discover(folder).map_err(|err| format!("{err:#}"))?;
             let found = verified_merge(&repo, commit, Some(target))?;
             let head = repo.resolve(&format!("refs/heads/{branch}")).map_err(|err| err.to_string())?;
             if !repo.matches_squash(&found.id, &head) {
@@ -860,6 +861,7 @@ fn verify(claim: &MergeClaim, review: Option<&CodeReview>) -> Result<ClaimOutcom
             Ok(ClaimOutcome::Verified { commit: found.id, short, subject: found.subject, base: target.to_owned() })
         }
         Claimed::Work { task } => {
+            let repo = Repo::discover(&claim.folder).map_err(|err| format!("{err:#}"))?;
             let info = WorkspaceInfo::of(&claim.folder);
             let base = info
                 .base_branch

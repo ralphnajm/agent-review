@@ -4,14 +4,14 @@
 # shows as missed, then runs on the scheduler's first look, telling the bot
 # it's late. A row's right-click menu pauses, resumes, runs and deletes them.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
-# setup: now=$(date +%s); now=$((now - now % 60)); printf '{"version":1,"next":5,"items":[{"id":"a1","name":"Release check","trigger":{"type":"once","at":%s},"action":{"type":"message","text":"Check the release notes and tag 1.4"},"created":%s},{"id":"a2","name":"Check in","trigger":{"type":"every","minutes":120},"action":{"type":"message","text":"Look over the open tasks"},"max_runs":6,"runs":2,"last_run":%s,"created":%s},{"id":"a3","name":"Worker done","trigger":{"type":"on","event":{"type":"worker_finished"}},"action":{"type":"create_task","title":"Review what the worker did"},"created":%s},{"id":"a4","name":"Docs sweep","trigger":{"type":"every","minutes":1440},"action":{"type":"message","text":"Sweep the docs"},"enabled":false,"created":%s},{"id":"a5","name":"Standup notes","trigger":{"type":"once","at":%s},"action":{"type":"message","text":"Write the standup notes"},"created":%s},{"id":"a6","name":"Time entry","trigger":{"type":"cron","expr":"0 10 * * 1-5"},"action":{"type":"message","text":"Fill in the time entry"},"created":%s}]}' $((now + 3 * 3600)) $((now - 600)) $((now - 1800)) $((now - 14400)) $((now - 600)) $((now - 600)) $((now - 2400)) $((now - 7200)) $((now - 600)) > "$XDG/data/agent-hub/bots/watcher/automations.json"
+# setup: now=$(date +%s); now=$((now - now % 60)); printf '{"version":1,"next":5,"items":[{"id":"a1","name":"Release check","trigger":{"type":"once","at":%s},"action":{"type":"message","text":"Check the release notes and tag 1.4"},"created":%s},{"id":"a2","name":"Check in","trigger":{"type":"every","minutes":120},"action":{"type":"message","text":"Look over the open tasks"},"max_runs":6,"runs":2,"last_run":%s,"created":%s},{"id":"a3","name":"Worker done","trigger":{"type":"on","event":{"type":"worker_finished"}},"action":{"type":"create_task","title":"Review what the worker did"},"created":%s},{"id":"a4","name":"Docs sweep","trigger":{"type":"cron","expr":"*/35 * * * *"},"action":{"type":"message","text":"Sweep the docs"},"enabled":false,"created":%s},{"id":"a5","name":"Standup notes","trigger":{"type":"once","at":%s},"action":{"type":"message","text":"Write the standup notes"},"created":%s},{"id":"a6","name":"Time entry","trigger":{"type":"cron","expr":"0 10 * * 1-5"},"action":{"type":"message","text":"Fill in the time entry"},"created":%s}]}' $((now + 3 * 3600)) $((now - 600)) $((now - 1800)) $((now - 14400)) $((now - 600)) $((now - 600)) $((now - 2400)) $((now - 7200)) $((now - 600)) > "$XDG/data/agent-hub/bots/watcher/automations.json"
 click 25 65
 text Start a chat
 click Watcher
 text Upcoming
 text Missed, runs now
 text When a worker finishes
-text Paused · Every day
+text Paused · At :00 and :35 every hour
 # A cron schedule reads in words.
 textmatch Weekdays at 10:00 · next (today|tomorrow|[A-Z][a-z]+) 10:00
 notext cron 0 10 * * 1-5
