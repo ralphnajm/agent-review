@@ -19,10 +19,10 @@ entity task "title=Tell the team" status=to_do
 key Escape
 notext Task title
 shot board
-drag 780 210 1270 250         # Ship the build: To do -> In development
+drag 488 259 1056 300         # Ship the build: To do -> In development
 entity task "title=Ship the build" status=in_development agent.kind=claude
 within 20 entity thread "title=Task AH-2: Ship the build" agent=claude
-drag 1270 131 500 235         # Ship the build: In development -> Backlog
+drag 1056 181 208 260         # Ship the build: In development -> Backlog
 entity task "title=Ship the build" status=backlog
 entity task "title=Draft the plan" status=to_do
 entity task "title=Tell the team" status=to_do

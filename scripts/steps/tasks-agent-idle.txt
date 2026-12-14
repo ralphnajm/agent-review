@@ -2,16 +2,16 @@
 # development, its outcome unset, marked "Agent idle" on its page and card.
 click 25 105
 text Search tasks
-click 1103 19                 # + in the title bar
+click New task                 # + in the title bar
 text Task title
 type Tidy the readme
 key ctrl+Return
 entity task "title=Tidy the readme"
 notext Task title
 mark
-click 392 19                  # back to the board
+click 97 19                  # back to the board
 changed 694 106 155 45
-click 780 135                 # its card opens its page
+click AH-1 Tidy the readme                 # its card opens its page
 text Leave a comment…
 key g
 text Choose agent…
@@ -29,5 +29,5 @@ key Return                    # In development: its agent starts on it
 item OK: Task AH-1: Tidy the readme
 entity task "title=Tidy the readme" status=in_development idle=true outcome=null
 shot idle
-click 392 19                  # back to the board: its card is marked too
+click 97 19                  # back to the board: its card is marked too
 shot board

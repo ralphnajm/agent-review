@@ -4,7 +4,7 @@
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click 25 105
 text Search tasks
-click 1103 19                 # + in the title bar
+click New task                 # + in the title bar
 text Task title
 type Check the watchers
 key ctrl+Return
@@ -12,9 +12,9 @@ entity task "title=Check the watchers"
 sql SELECT json_extract(body, '$.watchers') FROM entities WHERE kind = 'task' AND id = 't1' => [{"type":"person","id":"operator"}]
 notext Task title
 mark
-click 392 19                  # back to the board
+click 97 19                  # back to the board
 changed 694 106 155 45
-click 780 135                 # its card opens its page
+click AH-1 Check the watchers                 # its card opens its page
 text Leave a comment…
 mark
 click 1078 391                # You, under Watching, opens the picker

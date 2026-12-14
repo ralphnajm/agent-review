@@ -37,7 +37,7 @@ sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(bod
 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.remote.id') = 'cm-1' AND json_extract(body, '$.actor.type') = 'person' => 1
 # On the board and ticket page they carry Linear's mark.
 click Tasks
-click All tasks, 3
+click All tickets
 text WW-1 Sync the board
 shot board
 click WW-1 Sync the board

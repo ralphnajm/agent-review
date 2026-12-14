@@ -2,7 +2,7 @@
 # a priority, created with Ctrl+Enter, land as a task on disk.
 click 25 105
 text Search tasks
-click 1103 19                 # + in the title bar
+click New task                 # + in the title bar
 text Task title
 type Write the release notes
 key Return                    # on to the description
@@ -17,7 +17,7 @@ entity task "title=Write the release notes" "purpose=Gather what changed" priori
 notext Task title
 shot created
 mark
-click 392 19                  # back to the board
+click 97 19                  # back to the board
 changed 694 106 155 45
 key n                         # N opens the dialog too
 text Task title

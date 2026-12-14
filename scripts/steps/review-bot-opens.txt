@@ -23,10 +23,10 @@ entity review id=r1 on.ticket=t1 requester.id=19d0000000a-1-0 reviewers.0.party.
 noentity review id=r1 reviewers.1.party.id=watcher
 click 26 105
 text Search tasks
-click 120 91
-click 1166 19
+click All tickets
+click List
 textmatch Review CR-1 · .*
-click 520 105
+click AH-1 Check the demo
 text Open review
 click 700 131
 text Approve

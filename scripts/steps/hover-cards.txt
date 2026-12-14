@@ -43,15 +43,15 @@ shot thread
 # On the task page: the parent, then the ticket's subtask, review and thread.
 click 25 105                  # Tasks
 text Search tasks
-click All tasks, 2            # neither ticket is the operator's
+click All tickets            # neither ticket is the operator's
 click AH-2 Write the card tests
 text Leave a comment…
-move 690 372                  # history: marked it blocked by AH-1
+move 485 372                  # history: marked it blocked by AH-1
 text Ticket AH-1 Check the greeting · In review
 shot page-history
 key Escape
 notext Ticket AH-1 Check the greeting · In review
-move 535 452                  # the comment's Review CR-1
+move 330 452                  # the comment's Review CR-1
 text Review CR-1 Check the greeting · Review requested
 shot page-comment
 key Escape
@@ -89,14 +89,14 @@ text Filter files
 move 992 62                    # its thread
 text Thread Show the links · Idle
 shot review-thread
-move 428 19                    # its ticket, in the breadcrumb
+move 127 19                    # its ticket, in the breadcrumb
 text Ticket AH-1 Check the greeting · In review
 notext Thread Show the links · Idle
 shot review-ticket
 move 1000 600
 notext Ticket AH-1 Check the greeting · In review
 text Filter files
-click 428 19                  # the breadcrumb's ticket opens it
+click 127 19                  # the breadcrumb's ticket opens it
 text Leave a comment…
 notext Filter files
 shot review-ticket-opened

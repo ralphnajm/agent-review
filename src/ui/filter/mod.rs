@@ -1,7 +1,7 @@
 //! Filtering a list, as a part any list can use: the fields it can be
 //! filtered on, matching items against a [`FilterSet`] (this module), the
 //! menu that edits it ([`menu`]), the chips that show it ([`chips`]) and
-//! saved filter sets as quick filters in a sidebar ([`quick`]).
+//! views, saved filter sets shown as tabs ([`quick`]).
 //!
 //! A list describes its fields ([`Field`]) and, for each item, the values it
 //! has in them ([`Subject`]). The set itself is kept with the UI state
@@ -12,7 +12,7 @@ pub mod menu;
 pub mod quick;
 
 use ar_agents::AgentKind;
-pub use ar_store::ui_state::{Clause, FilterSet, QuickFilter, QuickFilters};
+pub use ar_store::ui_state::{Clause, FilterSet, QuickFilter, QuickFilters, ViewLayout};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
@@ -204,7 +204,7 @@ pub enum Edit {
     /// Turns a field's "is" into "is not", or back.
     Negate(String),
     Clear,
-    /// Saves the filters as a quick filter.
+    /// Saves the filters as a new view.
     Pin,
 }
 

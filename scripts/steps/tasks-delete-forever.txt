@@ -6,7 +6,7 @@ noentity task id=t1
 sh test ! -e "$XDG/data/agent-hub/tasks/t1"
 click 25 105
 text Search tasks
-click 1103 19
+click New task
 text Task title
 type Remove the obsolete ticket
 key ctrl+Return
@@ -16,9 +16,10 @@ key Delete
 text Delete task?
 click 825 532
 entity task "title=Remove the obsolete ticket" deleted=true
-click Recently deleted, 1
+click More options
+click Recently deleted
 text Restore
-rclick 520 74
+rclick 300 118
 text Delete forever
 key Down Return
 text Delete AH-2 for good?
@@ -27,7 +28,7 @@ text Cancel
 key Escape
 notext Delete AH-2 for good?
 entity task id=t2 deleted=true
-click 520 74
+click 300 118
 text Delete forever
 shot deleted-page
 click 1130 19

@@ -6,7 +6,7 @@
 sh python3 scripts/seed-hosted.py "$HUB" "$REPO"
 restart
 click Tasks
-click All tasks, 2
+click All tickets
 text WW-9514 Hosted on Linear
 notext h1 Hosted on Linear
 shot board

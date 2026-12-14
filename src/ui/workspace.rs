@@ -1482,8 +1482,8 @@ impl WorkspaceView {
         self.open.remove(repo);
         // Filters on its tasks would find nothing.
         let path = repo.display().to_string();
-        if self.board.filters.has("repo", &path) {
-            self.board.filters.toggle("repo", &path);
+        for edits in self.board.edits.values_mut().filter(|edits| edits.has("repo", &path)) {
+            edits.toggle("repo", &path);
         }
         if self.open_worker.as_ref().is_some_and(|thread| thread.repo == repo) {
             self.open_worker = None;
@@ -1790,10 +1790,13 @@ impl Render for WorkspaceView {
             None => chat.as_ref().map(|chat| chat.update(cx, ChatView::render_header)),
         };
         let leading = title_bar::leading(self.navigation_width(window, cx), cx)
-            .when(self.sidebar_visible(), |bar| {
+            .when(self.shows_sidebar(), |bar| {
                 bar.justify_between().pr_2().child(title_bar::brand(cx)).child(Self::sidebar_toggle(cx, true))
             })
-            .when(!self.sidebar_visible(), |bar| bar.justify_center().px_0().child(Self::sidebar_toggle(cx, false)));
+            // Tasks has no sidebar to show: its views are tabs.
+            .when(!self.shows_sidebar() && !tasks, |bar| {
+                bar.justify_center().px_0().child(Self::sidebar_toggle(cx, false))
+            });
         let title_bar = TitleBar::new().child(leading).children(header);
 
         let main = match (settings, chat) {
@@ -1835,7 +1838,7 @@ impl Render for WorkspaceView {
 
         let new_task = self.render_new_task_overlay(cx);
         // The review screen has its own list of files where the sidebar was.
-        let sidebar = self.sidebar_visible() && review.is_none();
+        let sidebar = self.shows_sidebar() && review.is_none();
         let content = v_flex()
             .size_full()
             .relative()

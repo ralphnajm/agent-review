@@ -20,8 +20,8 @@ sh python3 scripts/mcp-call.py "review the demo" task_complete "{\"id\":\"AH-1\"
 sql SELECT count(*) FROM entities WHERE kind = 'merge_claim' => 0
 sql SELECT json_extract(body, '$.status') != 'done' FROM entities WHERE kind = 'task' AND id = 't1' => 1
 click 26 105
-click 1166 19
-click 520 105
+click List
+click AH-1 Check the demo
 text Couldn't pin the diff
 click 700 162
 textmatch Couldn't pin the diff: .*nowhere.*

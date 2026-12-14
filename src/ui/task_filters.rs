@@ -8,9 +8,11 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use ar_agents::AgentKind;
-use ar_tasks::{Actor, Assignee, Host, Priority, Project, ProjectId, Status, Task, TaskId, Tasks, ThreadRef};
+use ar_tasks::{Actor, Assignee, Host, Party, Priority, Project, ProjectId, Status, Task, TaskId, Tasks, ThreadRef};
 
-use crate::ui::filter::{Choice, Field, FilterSet, Kind, Mark, ON, QuickFilter, Subject, Tone, count_choices};
+use crate::ui::filter::{
+    Choice, Field, FilterSet, Kind, Mark, ON, QuickFilter, Subject, Tone, ViewLayout, count_choices,
+};
 use crate::ui::icons::IconName;
 
 const fn field(key: &'static str, label: &'static str, icon: IconName, kind: Kind, group: u8) -> Field {
@@ -18,9 +20,10 @@ const fn field(key: &'static str, label: &'static str, icon: IconName, kind: Kin
 }
 
 /// The fields, in the menu's order and groups.
-pub const FIELDS: [Field; 17] = [
+pub const FIELDS: [Field; 18] = [
     field("review", "To review", IconName::Eye, Kind::Toggle, 0),
     field("waiting", "Waiting on me", IconName::Inbox, Kind::Toggle, 0),
+    field("involves", "Involving me", IconName::User, Kind::Choices, 0),
     field("status", "Status", IconName::CircleDashed, Kind::Choices, 1),
     field("assignee", "Assignee", IconName::User, Kind::Choices, 1),
     field("agent", "Agent and model", IconName::Sparkles, Kind::Choices, 1),
@@ -127,6 +130,19 @@ impl Subject for TaskItem<'_> {
             "review" if self.facts.to_review.contains(&task.id) => one(ON),
             "waiting" if self.facts.waiting.contains(&task.id) => one(ON),
             "status" => one(status_key(task.status)),
+            "involves" => {
+                let mut values = Vec::new();
+                if task.assignee.is_operator() {
+                    values.push("assignee".to_owned());
+                }
+                if task.watchers.contains(&Party::operator()) {
+                    values.push("watching".to_owned());
+                }
+                if task.created_by == Actor::Operator {
+                    values.push("creator".to_owned());
+                }
+                values
+            }
             "assignee" => {
                 let mut values = match &task.assignee {
                     Assignee::Unassigned => one("none"),
@@ -351,6 +367,14 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
                 .map(|status| Choice::new(status_key(*status), status.label(), status_mark(*status)))
                 .collect(),
         ),
+        (
+            "involves",
+            vec![
+                Choice::new("assignee", "Assigned to me", icon(IconName::User, Tone::Muted)),
+                Choice::new("watching", "Watching", icon(IconName::Eye, Tone::Muted)),
+                Choice::new("creator", "Created by me", icon(IconName::UserPen, Tone::Muted)),
+            ],
+        ),
         ("assignee", assignee),
         ("agent", agent),
         ("creator", creator),
@@ -393,136 +417,36 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
     all
 }
 
-const MINE: &str = "mine";
-const REVIEW: &str = "review";
-
-/// The Tasks section's default quick filters: the operator's open tasks and
-/// what waits for their review lead; what else waits on them (a question, a
-/// thread that stopped, unassigned work) follows.
-pub fn default_quick_filters() -> Vec<QuickFilter> {
-    let quick =
-        |id: &str, name: &str, filters| QuickFilter { id: id.into(), name: name.into(), filters, hidden: false };
+/// The Tasks section's own views, in the order the tabs show them. A view keeps its own filters
+/// and layout; those saved from filters follow them (`ui::filter::quick`).
+pub fn default_views() -> Vec<QuickFilter> {
+    let view =
+        |id: &str, name: &str, filters, layout| QuickFilter { id: id.into(), name: name.into(), filters, layout };
     let toggle = |field: &str, value: &str| {
         let mut filters = FilterSet::default();
         filters.toggle(field, value);
         filters
     };
-    let mut open = toggle("assignee", "me");
-    open.toggle("status", status_key(Status::Done));
-    open.negate("status");
+    // The open tickets the operator is assigned or watching.
+    let mut kanban = toggle("involves", "assignee");
+    kanban.toggle("involves", "watching");
+    kanban.toggle("status", status_key(Status::Done));
+    kanban.negate("status");
     vec![
-        quick(MINE, "My tasks", open),
-        quick(REVIEW, "To review", toggle("review", ON)),
-        quick("waiting", "Waiting on me", toggle("waiting", ON)),
+        view(KANBAN, "Kanban", kanban, ViewLayout::Board),
+        view("review", "To review", toggle("review", ON), ViewLayout::List),
+        view("waiting", "Waiting on me", toggle("waiting", ON), ViewLayout::List),
+        view("backlog", "Backlog", toggle("status", status_key(Status::Backlog)), ViewLayout::List),
+        view("all", "All tickets", FilterSet::default(), ViewLayout::List),
     ]
 }
 
-/// The quick filters before any are saved: the board opens on My tasks.
+/// The view the board opens on.
+pub const KANBAN: &str = "kanban";
+
+/// The views before any are saved: the board opens on Kanban.
 pub fn first_quick_filters() -> ar_store::ui_state::QuickFilters {
-    ar_store::ui_state::QuickFilters { items: Vec::new(), active: Some(MINE.to_owned()) }
-}
-
-/// Whether quick filter `id` is one the Tasks sidebar leads with, above All tasks.
-pub fn leads(id: &str) -> bool {
-    id == MINE || id == REVIEW
-}
-
-/// The defaults the sidebar dropped for My tasks and To review, as they
-/// were: id, name, and the field and value they filtered on.
-const DROPPED: [(&str, &str, &str, &str); 4] = [
-    ("in_development", "In development", "status", "in_development"),
-    ("bots", "Bots", "assignee", "bots"),
-    ("agents", "Agents", "agent", "any"),
-    ("blocked", "Blocked", "relations", "blocked"),
-];
-
-/// Updates saved filters: for the renamed In development status, then to
-/// the sidebar that leads with My tasks and To review.
-pub fn upgrade_saved_filters(quick: &mut ar_store::ui_state::QuickFilters, set: &mut FilterSet) {
-    renamed_in_progress(quick, set);
-    lead_with_mine_and_review(quick);
-}
-
-/// Moves a sidebar saved with the old defaults (Waiting on me, Assigned to
-/// me, In development, Bots, Agents, Blocked) to the new ones: My tasks and
-/// To review lead, and the dropped defaults go but for those the operator
-/// renamed and kept shown, which stay as pinned filters of their own.
-/// Assigned to me becomes My tasks unless it was renamed. A sidebar saved
-/// since names none of the dropped ones (a saved sidebar lists every
-/// default), so this does nothing the second time.
-fn lead_with_mine_and_review(quick: &mut ar_store::ui_state::QuickFilters) {
-    let dropped = |id: &str| DROPPED.iter().find(|(old, ..)| *old == id);
-    if !quick.items.iter().any(|item| dropped(&item.id).is_some()) {
-        return;
-    }
-    let defaults = default_quick_filters();
-    let was_active = quick.active.take();
-    let mut kept = Vec::new();
-    let mut renamed = Vec::new();
-    for mut item in std::mem::take(&mut quick.items) {
-        if let Some((id, name, field, value)) = dropped(&item.id) {
-            if item.name != *name && !item.hidden {
-                let mut filters = FilterSet::default();
-                filters.toggle(field, value);
-                renamed.push((*id, item.name, filters));
-            }
-        } else {
-            if item.id == MINE && item.name == "Assigned to me" {
-                "My tasks".clone_into(&mut item.name);
-            }
-            kept.push(item);
-        }
-    }
-    let mut lead = |id: &str| match kept.iter().position(|item| item.id == id) {
-        Some(at) => Some(kept.remove(at)),
-        None => defaults.iter().find(|item| item.id == id).cloned(),
-    };
-    let (mine, review) = (lead(MINE), lead(REVIEW));
-    quick.items = mine.into_iter().chain(review).chain(kept).collect();
-    let mut active = was_active.clone().filter(|id| dropped(id).is_none());
-    for (id, name, filters) in renamed {
-        let pinned = crate::ui::filter::quick::pin(quick, &defaults, name, filters);
-        if was_active.as_deref() == Some(id) {
-            active = Some(pinned);
-        }
-    }
-    quick.active = active;
-}
-
-/// Updates saved filters for the renamed In development status.
-fn renamed_in_progress(quick: &mut ar_store::ui_state::QuickFilters, set: &mut FilterSet) {
-    const OLD: &str = "in_progress";
-    let new = status_key(Status::InDevelopment);
-    let rename = |set: &mut FilterSet| {
-        for clause in set.clauses.iter_mut().filter(|clause| clause.field == "status") {
-            for value in clause.values.iter_mut().filter(|value| *value == OLD) {
-                new.clone_into(value);
-            }
-        }
-    };
-    rename(set);
-    for item in &mut quick.items {
-        rename(&mut item.filters);
-        if item.id == OLD {
-            new.clone_into(&mut item.id);
-            if item.name == "In progress" {
-                "In development".clone_into(&mut item.name);
-            }
-        }
-    }
-    if quick.active.as_deref() == Some(OLD) {
-        quick.active = Some(new.to_owned());
-    }
-}
-
-/// A quick filter's icon: a default's own, a pinned one's filter mark.
-pub fn quick_icon(id: &str) -> IconName {
-    match id {
-        MINE => IconName::User,
-        REVIEW => IconName::Eye,
-        "waiting" => IconName::Inbox,
-        _ => IconName::ListFilter,
-    }
+    ar_store::ui_state::QuickFilters { items: Vec::new(), active: Some(KANBAN.to_owned()) }
 }
 
 pub fn asks_for_blocked(set: &FilterSet) -> bool {
@@ -561,30 +485,6 @@ mod tests {
     use super::*;
     use crate::ui::filter::{Clock, matches};
     use ar_tasks::{NewTask, Op, Role};
-
-    #[test]
-    fn filters_saved_before_the_rename_follow_it() {
-        use ar_store::ui_state::{QuickFilter as Saved, QuickFilters};
-        let mut old = FilterSet::default();
-        old.toggle("status", "in_progress");
-        old.toggle("status", "done");
-        let mut quick = QuickFilters {
-            items: vec![
-                Saved { id: "in_progress".into(), name: "In progress".into(), filters: old.clone(), hidden: false },
-                Saved { id: "pin-1".into(), name: "Mine".into(), filters: old.clone(), hidden: false },
-            ],
-            active: Some("in_progress".into()),
-        };
-        let mut main = old;
-        renamed_in_progress(&mut quick, &mut main);
-        let mut new = FilterSet::default();
-        new.toggle("status", "in_development");
-        new.toggle("status", "done");
-        assert_eq!(main, new);
-        assert_eq!((quick.items[0].id.as_str(), quick.items[0].name.as_str()), ("in_development", "In development"));
-        assert_eq!(quick.items[1].filters, new);
-        assert_eq!(quick.active.as_deref(), Some("in_development"));
-    }
 
     fn tasks() -> Tasks {
         let mut tasks = Tasks::new(Vec::new(), 1);
@@ -740,119 +640,55 @@ mod tests {
     }
 
     fn view(id: &str) -> FilterSet {
-        default_quick_filters().into_iter().find(|quick| quick.id == id).unwrap().filters
+        default_views().into_iter().find(|quick| quick.id == id).unwrap().filters
     }
 
     #[test]
-    fn my_tasks_are_my_open_ones_and_to_review_what_waits_for_my_review() {
+    fn kanban_is_what_i_am_assigned_or_watching_and_still_open() {
         let mut tasks = tasks();
-        let mut create = |title: &str, assignee: Assignee, status: Status| {
-            let new = NewTask { title: title.into(), assignee, ready: true, ..NewTask::default() };
+        let mut create = |title: &str, assignee: Assignee, status: Status, watchers: Vec<Party>| {
+            let new = NewTask { title: title.into(), assignee, watchers, ready: true, ..NewTask::default() };
             let id = tasks.apply(&Role::Operator, Op::Create(new), 100).unwrap().created.unwrap();
             tasks.apply(&Role::Operator, Op::SetStatus { id, status, comment: None }, 101).unwrap();
         };
         let bot = || Assignee::Bot { id: "nightly".into() };
-        create("Shipped", Assignee::operator(), Status::Done); // 4
-        create("Dropped", Assignee::operator(), Status::Cancelled); // 5
-        create("Check my fix", Assignee::operator(), Status::InReview); // 6
-        create("Check the bot's fix", bot(), Status::InReview); // 7
-        create("Nobody's fix", Assignee::Unassigned, Status::InReview); // 8
+        create("Shipped", Assignee::operator(), Status::Done, vec![]); // 4
+        create("Dropped", Assignee::operator(), Status::Cancelled, vec![]); // 5
+        create("Check my fix", Assignee::operator(), Status::InReview, vec![]); // 6
+        create("The bot's, which I follow", bot(), Status::InDevelopment, vec![Party::operator()]); // 7
+        create("The bot's, done, which I followed", bot(), Status::Done, vec![Party::operator()]); // 8
+        create("Nobody's backlog", Assignee::Unassigned, Status::Backlog, vec![]); // 9
+        // Tickets the operator makes are ones they watch; these they don't.
+        for id in [2, 3, 9] {
+            tasks
+                .apply(&Role::Operator, Op::SetWatcher { id: TaskId(id), party: Party::operator(), watch: false }, 102)
+                .unwrap();
+        }
         let facts = Facts::new(&tasks, HashSet::new(), HashMap::new());
         // Not done; cancelled ones the board leaves out unless asked for.
-        assert_eq!(found(&tasks, &facts, &view("mine")), [1, 5, 6]);
-        assert!(!shows_cancelled(&view("mine")));
-        assert_eq!(found(&tasks, &facts, &view("review")), [6, 8]);
-        assert_eq!(found(&tasks, &facts, &set(&[("review", ON)])), [6, 8]);
+        assert_eq!(found(&tasks, &facts, &view(KANBAN)), [1, 5, 6, 7]);
+        assert!(!shows_cancelled(&view(KANBAN)));
+        assert_eq!(found(&tasks, &facts, &view("backlog")), [2, 3, 9]);
+        assert_eq!(found(&tasks, &facts, &view("all")).len(), 9);
+        let facts = Facts::new(&tasks, HashSet::from([TaskId(2)]), HashMap::new());
+        assert_eq!(found(&tasks, &facts, &view("waiting")), [2]);
     }
 
     #[test]
-    fn untouched_sidebars_get_the_new_defaults() {
-        use ar_store::ui_state::{QuickFilter as Saved, QuickFilters};
-        let old = |id: &str, name: &str| Saved { id: id.into(), name: name.into(), ..Saved::default() };
-        let ids = |quick: &QuickFilters| {
-            crate::ui::filter::quick::merged(quick, &default_quick_filters())
-                .into_iter()
-                .filter(|item| !item.hidden)
-                .map(|item| (item.id, item.name))
-                .collect::<Vec<_>>()
-        };
-        let pair = |id: &str, name: &str| (id.to_owned(), name.to_owned());
-        // Saved by an older version: the old defaults, reordered and applied.
-        let mut quick = QuickFilters {
-            items: vec![
-                old("waiting", "Waiting on me"),
-                old("mine", "Assigned to me"),
-                old("in_development", "In development"),
-                old("bots", "Bots"),
-                old("agents", "Agents"),
-                old("blocked", "Blocked"),
-            ],
-            active: Some("bots".into()),
-        };
-        let mut main = FilterSet::default();
-        upgrade_saved_filters(&mut quick, &mut main);
+    fn views_are_the_apps_five_with_their_layouts() {
+        let views = default_views();
+        let named: Vec<(&str, ViewLayout)> = views.iter().map(|view| (view.id.as_str(), view.layout)).collect();
         assert_eq!(
-            ids(&quick),
-            [pair("mine", "My tasks"), pair("review", "To review"), pair("waiting", "Waiting on me")]
+            named,
+            [
+                ("kanban", ViewLayout::Board),
+                ("review", ViewLayout::List),
+                ("waiting", ViewLayout::List),
+                ("backlog", ViewLayout::List),
+                ("all", ViewLayout::List),
+            ]
         );
-        // Its view went: All tasks.
-        assert_eq!(quick.active, None);
-        // Nothing to do the second time.
-        let once = quick.clone();
-        upgrade_saved_filters(&mut quick, &mut main);
-        assert_eq!(quick, once);
-    }
-
-    #[test]
-    fn filters_the_operator_saved_or_renamed_stay() {
-        use ar_store::ui_state::{QuickFilter as Saved, QuickFilters};
-        let old = |id: &str, name: &str, hidden| Saved { id: id.into(), name: name.into(), hidden, ..Saved::default() };
-        let mut pinned = FilterSet::default();
-        pinned.toggle("priority", "urgent");
-        let mut quick = QuickFilters {
-            items: vec![
-                Saved { id: "pin-1".into(), name: "Urgent".into(), filters: pinned.clone(), hidden: false },
-                old("waiting", "Waiting on me", true),
-                old("mine", "Mine", false),
-                old("in_development", "Doing", false),
-                old("bots", "Bots", false),
-                old("agents", "Agent work", true),
-                old("blocked", "Stuck", false),
-            ],
-            active: Some("blocked".into()),
-        };
-        let mut main = FilterSet::default();
-        upgrade_saved_filters(&mut quick, &mut main);
-        let items = crate::ui::filter::quick::merged(&quick, &default_quick_filters());
-        let shown: Vec<(&str, &str)> =
-            items.iter().filter(|item| !item.hidden).map(|item| (item.id.as_str(), item.name.as_str())).collect();
-        // Their name for My tasks, their pin, their renamed views as pins;
-        // Waiting on me stays hidden, and a hidden dropped one goes.
-        assert_eq!(
-            shown,
-            [("mine", "Mine"), ("review", "To review"), ("pin-1", "Urgent"), ("pin-2", "Doing"), ("pin-3", "Stuck")]
-        );
-        assert!(items.iter().any(|item| item.id == "waiting" && item.hidden));
-        let filters = |id: &str| &items.iter().find(|item| item.id == id).unwrap().filters;
-        assert_eq!(filters("pin-1"), &pinned);
-        assert_eq!(filters("pin-2"), &set(&[("status", "in_development")]));
-        assert_eq!(filters("pin-3"), &set(&[("relations", "blocked")]));
-        // My tasks keeps the app's filters under their name.
-        assert_eq!(filters("mine"), &view("mine"));
-        // The view they were on is still applied, now as their pin.
-        assert_eq!(quick.active.as_deref(), Some("pin-3"));
-        let once = quick.clone();
-        upgrade_saved_filters(&mut quick, &mut main);
-        assert_eq!(quick, once);
-    }
-
-    #[test]
-    fn defaults_and_cancelled() {
-        let defaults = default_quick_filters();
-        assert_eq!(defaults.iter().map(|quick| quick.id.as_str()).collect::<Vec<_>>(), ["mine", "review", "waiting"]);
-        assert!(defaults.iter().take(2).all(|quick| leads(&quick.id)) && !leads("waiting"));
-        assert_eq!(first_quick_filters().active.as_deref(), Some("mine"));
-        assert!(defaults.iter().all(|quick| quick_icon(&quick.id) != IconName::ListFilter));
+        assert_eq!(first_quick_filters().active.as_deref(), Some("kanban"));
         assert!(!shows_cancelled(&set(&[("status", "done")])));
         assert!(shows_cancelled(&set(&[("status", "cancelled")])));
     }

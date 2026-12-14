@@ -138,8 +138,13 @@ impl WorkspaceView {
         self.sidebar.visible
     }
 
+    /// Whether the section's sidebar is beside the main area: not for Tasks, whose views are tabs.
+    pub(super) fn shows_sidebar(&self) -> bool {
+        self.sidebar_visible() && self.rail() != Rail::Tasks
+    }
+
     pub(super) fn navigation_width(&self, window: &Window, cx: &App) -> Pixels {
-        NAV_RAIL_WIDTH + if self.sidebar_visible() { Split::section(window, cx).width } else { Pixels::ZERO }
+        NAV_RAIL_WIDTH + if self.shows_sidebar() { Split::section(window, cx).width } else { Pixels::ZERO }
     }
 
     pub(super) fn render_sidebar_handle(window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -267,7 +272,7 @@ impl WorkspaceView {
         };
         let body = match section {
             Rail::Conversations => self.render_conversations(cx),
-            Rail::Tasks => self.render_task_sidebar(cx),
+            Rail::Tasks => div().into_any_element(),
             Rail::Projects => self.render_projects_sidebar(cx),
             Rail::Reviews => self.render_reviews_sidebar(cx),
             Rail::Repos => self.render_repos_sidebar(cx),

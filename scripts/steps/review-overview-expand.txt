@@ -13,11 +13,11 @@ sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main
 entity task id=t1 status=in_review
 click 26 105
 text Search tasks
-click 1166 19
-sql SELECT json_extract(body, '$.value.list') FROM entities WHERE kind = 'ui_state' AND id = 'board' => 1
+click List
+sql SELECT json_extract(body, '$.value.tasks.items[0].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list
 entity review id=r1 on.ticket=t1
 textmatch Review CR-1 · .*
-click 520 105
+click AH-1 Check the greeting
 textcount 1 Open review
 text Waiting on you
 click 700 131

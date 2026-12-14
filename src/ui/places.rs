@@ -8,10 +8,10 @@ use std::sync::OnceLock;
 
 use gpui::{App, Context, Entity, Global, Subscription};
 
-use super::board::{Board, Layout, Scope};
+use super::board::{Board, Scope};
 use super::task_filters::first_quick_filters;
 use super::workspace::WorkspaceView;
-use ar_store::ui_state::{self, BoardState, TASKS, TASKS_BOARD, UiState, UiStore};
+use ar_store::ui_state::{self, BoardState, TASKS, UiState, UiStore};
 use ar_tasks::TaskId;
 
 /// The app's UI state.
@@ -159,16 +159,21 @@ impl WorkspaceView {
     }
 }
 
-/// Notes the board's layout, its views' filters and the quick filters in `state`.
+/// The prefix of the keys the views' unsaved filters are kept under.
+fn edits_prefix() -> String {
+    ui_state::task_view_filters("")
+}
+
+/// Notes the board's scope, the views (with their layouts) and each view's unsaved filters in `state`.
 fn note_board(board: &Board, state: &mut UiState) {
-    state.board = BoardState { list: board.layout == Layout::List, deleted: board.scope == Scope::Deleted };
-    if board.filters.is_empty() {
-        state.filters.remove(TASKS_BOARD);
-    } else {
-        state.filters.insert(TASKS_BOARD.to_owned(), board.filters.clone());
+    state.board = BoardState { list: false, deleted: board.scope == Scope::Deleted };
+    let prefix = edits_prefix();
+    state.filters.retain(|key, _| !key.starts_with(&prefix));
+    for (view, edits) in board.edits.iter().filter(|(_, edits)| !edits.is_empty()) {
+        state.filters.insert(ui_state::task_view_filters(view), edits.clone());
     }
-    // Untouched, it's not saved: the board opens on My tasks until the
-    // operator picks another view or changes the quick filters.
+    // Untouched, it's not saved: the board opens on Kanban until the
+    // operator picks another view or changes the views.
     if board.quick == first_quick_filters() {
         state.quick_filters.remove(TASKS);
     } else {
@@ -178,61 +183,65 @@ fn note_board(board: &Board, state: &mut UiState) {
 
 /// Puts the board back as `state` noted it.
 fn apply_board(board: &mut Board, state: &UiState) {
-    board.layout = if state.board.list { Layout::List } else { Layout::Board };
     board.scope = if state.board.deleted { Scope::Deleted } else { Scope::Tasks };
-    board.filters = state.filters.get(TASKS_BOARD).cloned().unwrap_or_default();
+    let prefix = edits_prefix();
+    board.edits = state
+        .filters
+        .iter()
+        .filter_map(|(key, set)| Some((key.strip_prefix(&prefix)?.to_owned(), set.clone())))
+        .collect();
     board.quick = state.quick_filters.get(TASKS).cloned().unwrap_or_else(first_quick_filters);
-    crate::ui::task_filters::upgrade_saved_filters(&mut board.quick, &mut board.filters);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::board::Layout;
 
     #[test]
     fn the_board_comes_back_as_it_was() {
         use crate::ui::filter::quick::{self, QuickEdit};
-        use crate::ui::task_filters::default_quick_filters;
+        use crate::ui::task_filters::{KANBAN, default_views};
         let mut board = Board::default();
-        board.layout = Layout::List;
         board.scope = Scope::Deleted;
         let mut main = ui_state::FilterSet::default();
         main.set("created", Some("7d"));
         main.toggle("status", "cancelled");
         main.negate("status");
-        board.filters = main.clone();
-        let defaults = default_quick_filters();
-        quick::pin(&mut board.quick, &defaults, "Fresh".into(), main.clone());
-        quick::edit(&mut board.quick, &defaults, &QuickEdit::Remove("waiting".into()));
-        quick::edit(&mut board.quick, &defaults, &QuickEdit::Move("pin-1".into(), -1));
+        let defaults = default_views();
+        quick::pin(&mut board.quick, &defaults, "Fresh".into(), main.clone(), Layout::List);
+        quick::edit(&mut board.quick, &defaults, KANBAN, &QuickEdit::SetLayout("backlog".into(), Layout::Board));
+        board.edits.insert("pin-1".into(), main.clone());
+        board.edits.insert("review".into(), ui_state::FilterSet::default());
 
         let store = UiStore::in_memory();
         store.update(|state| note_board(&board, state));
         let mut again = Board::default();
         apply_board(&mut again, &store.get());
-        assert_eq!(again.layout, Layout::List);
         assert_eq!(again.scope, Scope::Deleted);
-        assert_eq!(again.filters, main);
+        // Views changed in no way leave nothing of their own.
+        assert_eq!(again.edits, std::collections::BTreeMap::from([("pin-1".to_owned(), main)]));
         assert_eq!(again.quick, board.quick);
         assert_eq!(again.quick.active.as_deref(), Some("pin-1"));
+        let saved = quick::merged(&again.quick, &defaults);
+        assert_eq!(saved.iter().find(|view| view.id == "backlog").map(|view| view.layout), Some(Layout::Board));
 
-        // Cleared filters and untouched quick filters leave nothing behind.
+        // Untouched views and no changes to filters leave nothing behind.
         store.update(|state| note_board(&Board::new(), state));
         let state = store.get();
         assert!(state.filters.is_empty() && state.quick_filters.is_empty());
     }
 
     #[test]
-    fn the_board_opens_on_my_tasks_until_another_view_is_picked() {
+    fn the_board_opens_on_kanban_until_another_view_is_picked() {
         let store = UiStore::in_memory();
         let mut board = Board::default();
         apply_board(&mut board, &store.get());
-        assert_eq!(board.quick.active.as_deref(), Some("mine"));
-        // All tasks, once picked, is what it opens on.
-        board.quick.active = None;
+        assert_eq!(board.quick.active.as_deref(), Some("kanban"));
+        board.quick.active = Some("all".into());
         store.update(|state| note_board(&board, state));
         let mut again = Board::default();
         apply_board(&mut again, &store.get());
-        assert_eq!(again.quick.active, None);
+        assert_eq!(again.quick.active.as_deref(), Some("all"));
     }
 }

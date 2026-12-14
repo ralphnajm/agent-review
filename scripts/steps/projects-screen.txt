@@ -45,13 +45,13 @@ sql SELECT coalesce(json_extract(body, '$.archived'), 0) FROM entities WHERE kin
 sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.project') = 'p1' => 1
 # The board filters on the project.
 click Tasks
-click All tasks, 1
-click 392 19                  # back from the ticket to the board
+click 97 19                  # back from the ticket to the board
+click All tickets
 within 9 text Search tasks
 key f
 click Project
 click Project: Website
 click 700 700
-sql select json_extract(body, '$.value."tasks.board".clauses[0].field') from entities where kind = 'ui_state' and id = 'filters' => project
-sql select json_extract(body, '$.value."tasks.board".clauses[0].values') from entities where kind = 'ui_state' and id = 'filters' => ["p1"]
+sql select json_extract(body, '$.value."tasks.view.all".clauses[0].field') from entities where kind = 'ui_state' and id = 'filters' => project
+sql select json_extract(body, '$.value."tasks.view.all".clauses[0].values') from entities where kind = 'ui_state' and id = 'filters' => ["p1"]
 shot filter

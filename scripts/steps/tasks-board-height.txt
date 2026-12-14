@@ -3,7 +3,7 @@
 # sideways when its columns don't fit across.
 click 25 105
 text Search tasks
-click 1103 19                 # + in the title bar
+click New task                 # + in the title bar
 text Task title
 click Create more
 click 600 199                 # back in the title
@@ -59,10 +59,10 @@ click 981 151                 # the dialog's close button
 notext Task title
 shot board
 mark
-scroll 808 500 30             # To do, to its end
-changed 678 100 260 750
+scroll 516 544 30             # To do, to its end
+changed 386 144 260 750
 shot column-end
 mark
 drag 600 866 900 866          # the horizontal scrollbar: the board scrolls sideways
-changed 380 60 900 40
+changed 90 104 900 40
 shot scrolled

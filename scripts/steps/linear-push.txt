@@ -23,7 +23,7 @@ sql SELECT json_extract(body, '$.states."3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10".l
 scroll 900 435 -12
 click WW status map
 click Tasks
-click All tasks, 3
+click All tickets
 click WW-1 Sync the board
 settled
 shot before-edit

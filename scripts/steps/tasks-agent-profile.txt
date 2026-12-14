@@ -22,7 +22,7 @@ sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t3", "status
 within 20 item Model: fable; mode: auto; agents: Explore on haiku.
 click Tasks
 text Search tasks
-click All tasks, 3           # the bot's tickets
+click All tickets           # the bot's tickets
 click AH-1 Fix the typo
 text Leave a comment…
 text Ran Haiku · Med

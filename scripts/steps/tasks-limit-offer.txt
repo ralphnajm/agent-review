@@ -27,7 +27,7 @@ sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(bod
 # The ticket's page says why Claude Code is out; it has no button to go on elsewhere.
 click Tasks
 text Search tasks
-click All tasks, 1            # the bot's ticket isn't the operator's
+click All tickets            # the bot's ticket isn't the operator's
 click AH-1 Port the parser
 text Leave a comment…
 textmatch Claude Code hit its 5-hour limit \(resets .*\)\.

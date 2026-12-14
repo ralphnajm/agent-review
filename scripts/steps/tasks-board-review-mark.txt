@@ -14,9 +14,9 @@ text Review CR-1 · Waiting on you · Open the review
 notext Review requested
 hscroll 800 400 20             # the board, to In review
 shot board
-move 810 151                  # the review mark
+move 795 195                  # the review mark
 wait 800                      # the tooltip shows after a rest, with nothing new in the tree
 shot hover
-click 810 151
+click 795 195
 click Files
 text Filter files

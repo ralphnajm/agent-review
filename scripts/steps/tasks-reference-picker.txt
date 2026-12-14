@@ -3,7 +3,7 @@
 # offers nothing, and Escape closes the picker. The description does it too.
 click 25 105
 text Search tasks
-click 1103 19                 # + in the title bar
+click New task                 # + in the title bar
 text Task title
 type Login screen
 key ctrl+Return
@@ -11,9 +11,9 @@ entity task "title=Login screen"
 notext Task title
 # Its page opens
 text Leave a comment…
-click 417 19                  # Tasks, back to the board
+click 97 19                  # back to the board
 text Search tasks
-click 1103 19
+click New task
 text Task title
 type Release notes
 key ctrl+Return
@@ -43,11 +43,11 @@ type for the copy
 key ctrl+Return
 within 10 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.text') = 'See AH-1 for the copy' => 1
 shot sent
-click 470 370                 # AH-1 in the comment is a link to its ticket
+click 254 370                 # AH-1 in the comment is a link to its ticket
 # The description takes # too, and a click on a row picks it.
 mark
-click 478 129                 # Add description…
-changed 412 110 570 110       # Its editor opens
+click 262 129                 # Add description…
+changed 196 110 570 110       # Its editor opens
 type Copy from #rel
 text AH-2 Release notes
 click AH-2 Release notes       # A click picks it too

@@ -32,7 +32,7 @@ pub struct MenuData {
     pub fields: Vec<Field>,
     pub choices: HashMap<&'static str, Vec<Choice>>,
     pub set: FilterSet,
-    /// Whether "Pin to sidebar" is offered (when filters are set).
+    /// Whether "Save as new view" is offered (when filters are set).
     pub pin: bool,
 }
 
@@ -417,7 +417,7 @@ impl FilterMenu {
                         .into_any_element(),
                 ),
             ),
-            Row::Pin => (field_icon(IconName::Pin, cx), "Pin to sidebar".into(), None),
+            Row::Pin => (field_icon(IconName::Plus, cx), "Save as new view".into(), None),
         };
         let name = if name.is_empty() { label.clone() } else { name };
         h_flex()

@@ -361,8 +361,8 @@ mod tests {
         assert_eq!(state.sidebar.project.as_deref(), Some("p1"));
         assert_eq!(state.board_drafts.new_task.unwrap().properties, json!({"repo": "/repo", "in_project": "p1"}));
         let filters = body("ui_state", "filters");
-        assert_eq!(filters["value"]["tasks.board"]["clauses"][0]["field"], "project");
-        assert_eq!(filters["value"]["tasks.board"]["clauses"][1]["field"], "project");
+        assert_eq!(filters["value"]["tasks.view.kanban"]["clauses"][0]["field"], "project");
+        assert_eq!(filters["value"]["tasks.view.kanban"]["clauses"][1]["field"], "project");
         let transcript = hub.read(|read| read.seq_range::<OldMessage>("t1", 4..5)).unwrap();
         assert_eq!(transcript[0].0, 4);
         assert_eq!(transcript[0].1.0["cards"][0]["source"]["repo"], "/repo");

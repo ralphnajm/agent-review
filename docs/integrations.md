@@ -558,7 +558,7 @@ Tools: `project_list`, `project_get`, `project_create` (`name`, `lead`, `status`
   part of this work.
 - **The operator.** A connection's `viewer` is who the token belongs to. Its account is written to
   the `operator` person's `accounts`, so an issue assigned to Ralph in Linear is assigned to the
-  operator here, lands in My tasks, and a review requested from his GitHub login is waiting on him.
+  operator here, lands in Kanban, and a review requested from his GitHub login is waiting on him.
 - **Parties.** `Party::Person { id }` already covers teammates. `Assignee::Person` too. Bots and
   agents have no accounts on a host and never get one.
 

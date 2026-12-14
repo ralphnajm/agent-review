@@ -220,7 +220,7 @@ pub struct UiState {
     pub hidden_panes: BTreeSet<Pane>,
     /// What was being written on the board and not sent yet.
     pub board_drafts: BoardDrafts,
-    /// Each list's filters, by view: see [`TASKS_BOARD`].
+    /// Each list's filters, by view: see [`TASKS_BOARD`] and [`task_view_filters`].
     pub filters: BTreeMap<String, FilterSet>,
     /// Each section's quick filters, by section: see [`TASKS`].
     pub quick_filters: BTreeMap<String, QuickFilters>,
@@ -289,8 +289,13 @@ pub enum RepoPick {
 const LEGACY_TASKS_SIDEBAR: &str = "tasks.sidebar";
 /// The Tasks board, or list, in the main area.
 pub const TASKS_BOARD: &str = "tasks.board";
-/// The Tasks section, for its quick filters.
+/// The Tasks section, for its views.
 pub const TASKS: &str = "tasks";
+
+/// Where the filters a view's user changed and didn't save are kept, in [`UiState::filters`].
+pub fn task_view_filters(view: &str) -> String {
+    format!("tasks.view.{view}")
+}
 
 /// A list's filters: an item is listed when it matches every clause.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -377,26 +382,34 @@ impl FilterSet {
     }
 }
 
-/// A section's quick filters: saved filter sets listed in its sidebar, one applied at a time.
+/// The Tasks section's views: the app's own and the ones saved, one shown at a time.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct QuickFilters {
-    /// In the order shown: the section's defaults and the ones pinned.
+    /// In the order shown: the app's views, then the ones saved. Only the layout of the app's
+    /// views is read.
     pub items: Vec<QuickFilter>,
-    /// The one applied, by id.
+    /// The one shown, by id.
     pub active: Option<String>,
+}
+
+/// How a view lays tickets out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewLayout {
+    #[default]
+    Board,
+    List,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct QuickFilter {
-    /// The default's name for the defaults (such as `waiting`); `pin-` and a number for pinned ones.
+    /// The app's name for its own views (such as `kanban`); `pin-` and a number for saved ones.
     pub id: String,
     pub name: String,
     pub filters: FilterSet,
-    /// A default the user hid; pinned ones are unpinned instead.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub hidden: bool,
+    pub layout: ViewLayout,
 }
 
 /// A new task being written.
@@ -619,7 +632,9 @@ pub struct FileViewer {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BoardState {
-    /// Shown as a list rather than a board.
+    /// Shown as a list rather than a board: how it was before each view had its own layout,
+    /// still read by the migration that moves it there.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub list: bool,
     /// Showing the Recently deleted view.
     pub deleted: bool,
@@ -1111,8 +1126,9 @@ mod tests {
         let mut board = FilterSet::default();
         board.toggle("priority", "urgent");
         board.negate("priority");
-        let pinned = QuickFilter { id: "pin-1".into(), name: "Urgent".into(), filters: board.clone(), hidden: false };
-        let hidden = QuickFilter { id: "bots".into(), name: "Bots".into(), hidden: true, ..QuickFilter::default() };
+        let pinned =
+            QuickFilter { id: "pin-1".into(), name: "Urgent".into(), filters: board.clone(), layout: ViewLayout::List };
+        let hidden = QuickFilter { id: "kanban".into(), name: "Kanban".into(), ..QuickFilter::default() };
         store.update(|state| {
             state.filters.insert(TASKS_BOARD.into(), board.clone());
             state.quick_filters.insert(

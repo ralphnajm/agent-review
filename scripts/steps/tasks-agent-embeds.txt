@@ -18,10 +18,10 @@ noentity task id=t1 files.3.name=gone.png
 click 26 105
 text Search tasks
 shot board
-click 1270 125                # its card opens its page
+click AH-1 Fix the header      # its card opens its page
 text Leave a comment…
 shot description
-click 575 270
+click 370 270
 text Image preview
 text 1 of 3
 text 480 × 200
@@ -30,7 +30,7 @@ key Right
 text 2 of 3
 key Escape
 notext Image preview
-click 435 518
+click 230 518
 text Image preview
 text 2 of 3
 shot preview-attachment
@@ -38,7 +38,7 @@ click 20 430
 notext Image preview
 scroll 700 500 10
 shot comment
-click 576 446
+click 371 446
 text Image preview
 text 2 of 3
 shot preview-comment

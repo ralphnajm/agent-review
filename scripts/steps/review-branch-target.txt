@@ -12,10 +12,10 @@ entity review id=r1 request.snapshot.base_branch=release request.snapshot.branch
 sh test "$(git -C "$REPO" rev-parse release)" != "$(git -C "$REPO" rev-parse main)"
 click 26 105
 text Search tasks
-click 1166 19
-sql SELECT json_extract(body, '$.value.list') FROM entities WHERE kind = 'ui_state' AND id = 'board' => 1
+click List
+sql SELECT json_extract(body, '$.value.tasks.items[0].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list
 textmatch Review CR-1 · .*
-click 520 105
+click AH-1 Check the release work
 text Open review
 click 700 131
 click Files

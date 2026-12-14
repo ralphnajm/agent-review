@@ -15,7 +15,7 @@ sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Tidy the
 sh python3 scripts/mcp-call.py "hello hubie" task_comment '{"id": "t1", "text": "Keep the first line."}'
 # The operator comments on its page.
 click Tasks
-click All tasks, 1           # Hubie's ticket isn't the operator's
+click All tickets           # Hubie's ticket isn't the operator's
 click AH-1 Tidy the README
 click Leave a comment…
 type Do the LICENSE too.

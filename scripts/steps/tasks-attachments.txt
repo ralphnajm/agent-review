@@ -7,7 +7,7 @@
 # env: PATH=$REPO/../bin:$PATH
 click 25 105
 text Search tasks
-click 1103 19                 # + in the title bar
+click New task                 # + in the title bar
 text Task title
 type Fix the login page
 key Return                    # on to the description
@@ -22,9 +22,9 @@ entity task "title=Fix the login page" files.0.media_type=image/png
 notext Task title
 sh rm "$REPO/../inbox/shot.png"
 mark
-click 392 19                  # back to the board
+click 97 19                  # back to the board
 changed 694 106 155 45
-click 780 135                 # its card opens its page
+click AH-1 Fix the login page                 # its card opens its page
 text Leave a comment…
 file data/agent-hub/tasks/t1/files/*/Screenshot* PNG
 nofile data/agent-hub/tasks/drafts/new
@@ -40,12 +40,12 @@ entity task "title=Fix the login page" files.1.name=report.pdf files.1.media_typ
 shot commented
 scroll 700 600 10             # down to the comment
 shot comment
-click 490 660                 # its chip opens the PDF
+click 285 660                 # its chip opens the PDF
 file $REPO/../opened.txt tasks/t1/files/
 file $REPO/../opened.txt /report.pdf
 mark
-click 958 344                 # remove the PDF from the Attachments section
-changed 420 330 200 40
+click 855 342                 # remove the PDF from the Attachments section
+changed 215 322 640 40
 noentity task "title=Fix the login page" files.1.name=report.pdf
 entity task "title=Fix the login page" files.0.media_type=image/png
 nofile data/agent-hub/tasks/t1/files/*/report.pdf

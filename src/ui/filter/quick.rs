@@ -1,15 +1,13 @@
-//! Quick filters: saved filter sets listed above a section's list in the
-//! sidebar, each with how many items it finds. Clicking one applies it
-//! (clicking it again clears it), and it combines with the list's own
-//! filters. A section has defaults, which can be hidden, renamed and
-//! reordered; the filter menu's "Pin to sidebar" adds more, which can be
-//! unpinned.
+//! A section's views: filter sets shown as pill tabs above its list, like Linear's. The app has
+//! views of its own (their filters are always the app's; each keeps the layout last picked), and
+//! the filter menu's "Save as new view" adds more, which can be renamed and deleted from the
+//! tab's right-click menu. Choosing a view shows it; each keeps its own filters and layout.
 
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
+    StatefulInteractiveElement as _, Styled as _, Window, prelude::FluentBuilder as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Confirm, DialogFooter};
@@ -17,171 +15,153 @@ use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex};
 
-use super::{FilterSet, QuickFilter, QuickFilters};
+use super::{FilterSet, QuickFilter, QuickFilters, ViewLayout};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 
-/// A change to a section's quick filters.
+/// A change to a section's views.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuickEdit {
-    /// Applies it, or clears it when it's applied.
+    /// Shows it.
     Apply(String),
+    /// Lays it out as a board or a list.
+    SetLayout(String, ViewLayout),
+    /// Renames a saved view.
     Rename(String, String),
-    /// Moves it up (-1) or down (1) among those shown.
-    Move(String, isize),
-    /// Unpins a pinned one, hides a default.
+    /// Deletes a saved view.
     Remove(String),
-    /// Shows a hidden default again.
-    Show(String),
 }
 
 pub type OnQuick = Rc<dyn Fn(QuickEdit, &mut Window, &mut App)>;
 
-/// The prefix of pinned quick filters' ids.
+/// The prefix of saved views' ids.
 const PINNED: &str = "pin-";
 
 pub fn is_pinned(id: &str) -> bool {
     id.starts_with(PINNED)
 }
 
-/// The section's quick filters: those saved, in their order, with the
-/// defaults' own filters, and the defaults not saved yet at the end.
+/// The section's views: the app's own in its order, with the app's filters and the layout saved,
+/// then those saved, in their order.
 pub fn merged(saved: &QuickFilters, defaults: &[QuickFilter]) -> Vec<QuickFilter> {
-    let mut items: Vec<QuickFilter> = saved
-        .items
+    let mut items: Vec<QuickFilter> = defaults
         .iter()
-        .filter_map(|item| {
-            if is_pinned(&item.id) {
-                return Some(item.clone());
-            }
-            let default = defaults.iter().find(|default| default.id == item.id)?;
-            Some(QuickFilter { filters: default.filters.clone(), ..item.clone() })
+        .map(|default| {
+            let layout =
+                saved.items.iter().find(|item| item.id == default.id).map_or(default.layout, |item| item.layout);
+            QuickFilter { layout, ..default.clone() }
         })
         .collect();
-    for default in defaults {
-        if !items.iter().any(|item| item.id == default.id) {
-            items.push(default.clone());
-        }
-    }
+    items.extend(saved.items.iter().filter(|item| is_pinned(&item.id)).cloned());
     items
 }
 
-/// The quick filter applied, if it's still there and shown.
+/// The view shown, if it's still there.
 pub fn active<'a>(state: &QuickFilters, items: &'a [QuickFilter]) -> Option<&'a QuickFilter> {
     let id = state.active.as_deref()?;
-    items.iter().find(|item| item.id == id && !item.hidden)
+    items.iter().find(|item| item.id == id)
 }
 
-/// Makes `edit` to `state`.
-pub fn edit(state: &mut QuickFilters, defaults: &[QuickFilter], edit: &QuickEdit) {
+/// Makes `edit` to `state`; `first` is the view shown when the one shown is deleted.
+pub fn edit(state: &mut QuickFilters, defaults: &[QuickFilter], first: &str, edit: &QuickEdit) {
     state.items = merged(state, defaults);
     let find = |state: &QuickFilters, id: &str| state.items.iter().position(|item| item.id == id);
     match edit {
         QuickEdit::Apply(id) => {
-            state.active = if state.active.as_deref() == Some(id) { None } else { Some(id.clone()) };
-        }
-        QuickEdit::Rename(id, name) => {
-            if let (Some(index), false) = (find(state, id), name.trim().is_empty()) {
-                name.trim().clone_into(&mut state.items[index].name);
+            if find(state, id).is_some() {
+                state.active = Some(id.clone());
             }
         }
-        QuickEdit::Move(id, by) => {
-            let Some(index) = find(state, id) else { return };
-            let shown: Vec<usize> = (0..state.items.len()).filter(|at| !state.items[*at].hidden).collect();
-            let Some(place) = shown.iter().position(|at| *at == index) else { return };
-            if let Some(other) = place.checked_add_signed(*by).and_then(|place| shown.get(place)) {
-                state.items.swap(index, *other);
+        QuickEdit::SetLayout(id, layout) => {
+            if let Some(index) = find(state, id) {
+                state.items[index].layout = *layout;
+            }
+        }
+        QuickEdit::Rename(id, name) => {
+            if let (Some(index), false, true) = (find(state, id), name.trim().is_empty(), is_pinned(id)) {
+                name.trim().clone_into(&mut state.items[index].name);
             }
         }
         QuickEdit::Remove(id) => {
             let Some(index) = find(state, id) else { return };
-            if is_pinned(id) {
-                state.items.remove(index);
-            } else {
-                state.items[index].hidden = true;
+            if !is_pinned(id) {
+                return;
             }
+            state.items.remove(index);
             if state.active.as_deref() == Some(id) {
-                state.active = None;
-            }
-        }
-        QuickEdit::Show(id) => {
-            if let Some(index) = find(state, id) {
-                state.items[index].hidden = false;
+                state.active = Some(first.to_owned());
             }
         }
     }
 }
 
-/// Saves `filters` as a new quick filter named `name`, applied; returns its id.
-pub fn pin(state: &mut QuickFilters, defaults: &[QuickFilter], name: String, filters: FilterSet) -> String {
+/// Saves `filters` as a new view named `name`, shown; returns its id.
+pub fn pin(
+    state: &mut QuickFilters,
+    defaults: &[QuickFilter],
+    name: String,
+    filters: FilterSet,
+    layout: ViewLayout,
+) -> String {
     state.items = merged(state, defaults);
     let taken = |n: usize| state.items.iter().any(|item| item.id == format!("{PINNED}{n}"));
     let number = (1..=state.items.len() + 1).find(|n| !taken(*n)).unwrap_or(1);
     let id = format!("{PINNED}{number}");
-    state.items.push(QuickFilter { id: id.clone(), name, filters, hidden: false });
+    state.items.push(QuickFilter { id: id.clone(), name, filters, layout });
     state.active = Some(id.clone());
     id
 }
 
-/// A quick filter's row, as the sidebar lists it.
-pub struct QuickRow {
-    pub id: String,
-    pub name: String,
-    pub icon: IconName,
-    pub count: usize,
-    pub active: bool,
-    pub first: bool,
-    pub last: bool,
-}
-
-/// A compact row: icon, name and count; right-click to rename, reorder, unpin or hide it.
-pub fn row(prefix: &str, row: QuickRow, on: &OnQuick, cx: &App) -> AnyElement {
+/// A view's tab, in the row above the list: a pill, filled while it's the one shown. Saved views
+/// are renamed and deleted from its right-click menu.
+pub fn tab(prefix: &str, view: &QuickFilter, selected: bool, on: &OnQuick, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let QuickRow { id, name, icon: glyph, count, active, first, last } = row;
+    let (id, name) = (view.id.clone(), view.name.clone());
     let apply = on.clone();
     let menu_on = on.clone();
     let apply_id = id.clone();
-    h_flex()
-        .id(SharedString::from(format!("{prefix}-quick-{id}")))
+    let pinned = is_pinned(&id);
+    let menu_name = name.clone();
+    let base = h_flex()
+        .id(SharedString::from(format!("{prefix}-view-{id}")))
         .role(gpui::Role::Button)
-        .aria_label(SharedString::from(format!("{name}, {count}")))
-        .mx_1()
-        .px_2()
+        .aria_label(SharedString::from(name.clone()))
+        .flex_none()
+        .px_3()
         .h_7()
-        .gap_2()
-        .rounded_md()
+        .rounded_full()
+        .border_1()
+        .border_color(if selected { theme.secondary } else { theme.border })
         .tab_index(0)
         .cursor_pointer()
         .text(Text::Sm, cx)
-        .when(active, |row| row.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
-        .hover(|style| style.bg(theme.sidebar_accent))
+        .when(selected, |tab| tab.bg(theme.secondary).text_color(theme.secondary_foreground))
+        .when(!selected, |tab| tab.text_color(theme.muted_foreground).hover(|style| style.bg(theme.secondary)))
         .on_click(move |_, window, cx| apply(QuickEdit::Apply(apply_id.clone()), window, cx))
-        .child(icon(glyph, IconSize::Md).text_color(if active { theme.primary } else { theme.muted_foreground }))
-        .child(div().flex_1().min_w_0().truncate().child(SharedString::from(name.clone())))
-        .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(SharedString::from(count.to_string())))
-        .context_menu(move |menu, _, _| {
-            let item = |label: &'static str, glyph: IconName, edit: QuickEdit| {
-                let on = menu_on.clone();
-                let name = name.clone();
-                PopupMenuItem::new(label).icon(icon(glyph, IconSize::Sm)).on_click(move |_, window, cx| {
-                    if let QuickEdit::Rename(id, _) = &edit {
-                        rename(id.clone(), name.clone(), on.clone(), window, cx);
-                    } else {
-                        on(edit.clone(), window, cx);
-                    }
-                })
-            };
-            let remove = if is_pinned(&id) { ("Unpin", IconName::PinOff) } else { ("Hide", IconName::EyeOff) };
-            menu.item(item("Rename…", IconName::Pencil, QuickEdit::Rename(id.clone(), String::new())))
-                .when(!first, |menu| menu.item(item("Move up", IconName::ArrowUp, QuickEdit::Move(id.clone(), -1))))
-                .when(!last, |menu| menu.item(item("Move down", IconName::ArrowDown, QuickEdit::Move(id.clone(), 1))))
-                .separator()
-                .item(item(remove.0, remove.1, QuickEdit::Remove(id.clone())))
-        })
-        .into_any_element()
+        .child(SharedString::from(name));
+    if !pinned {
+        return base.into_any_element();
+    }
+    base.context_menu(move |menu, _, _| {
+        let (rename_on, remove_on) = (menu_on.clone(), menu_on.clone());
+        let (rename_id, remove_id, current) = (id.clone(), id.clone(), menu_name.clone());
+        menu.item(PopupMenuItem::new("Rename…").icon(icon(IconName::Pencil, IconSize::Sm)).on_click(
+            move |_, window, cx| {
+                rename(rename_id.clone(), current.clone(), rename_on.clone(), window, cx);
+            },
+        ))
+        .separator()
+        .item(
+            PopupMenuItem::new("Delete view")
+                .icon(icon(IconName::Trash, IconSize::Sm))
+                .danger()
+                .on_click(move |_, window, cx| remove_on(QuickEdit::Remove(remove_id.clone()), window, cx)),
+        )
+    })
+    .into_any_element()
 }
 
-/// Asks for a quick filter's new name.
+/// Asks for a view's new name.
 fn rename(id: String, name: String, on: OnQuick, window: &mut Window, cx: &mut App) {
     let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
     let focused = std::cell::Cell::new(false);
@@ -191,7 +171,7 @@ fn rename(id: String, name: String, on: OnQuick, window: &mut Window, cx: &mut A
         }
         let (on, id, value) = (on.clone(), id.clone(), input.clone());
         dialog
-            .title("Rename quick filter")
+            .title("Rename view")
             .overlay_closable(true)
             .on_ok(move |_, window, cx| {
                 let name = value.read(cx).value().to_string();
@@ -215,62 +195,64 @@ fn rename(id: String, name: String, on: OnQuick, window: &mut Window, cx: &mut A
 mod tests {
     use super::*;
 
-    fn default(id: &str) -> QuickFilter {
+    fn default(id: &str, layout: ViewLayout) -> QuickFilter {
         let mut filters = FilterSet::default();
         filters.toggle("status", id);
-        QuickFilter { id: id.into(), name: id.to_uppercase(), filters, hidden: false }
+        QuickFilter { id: id.into(), name: id.to_uppercase(), filters, layout }
     }
 
     fn ids(state: &QuickFilters, defaults: &[QuickFilter]) -> Vec<String> {
-        merged(state, defaults).into_iter().filter(|item| !item.hidden).map(|item| item.id).collect()
+        merged(state, defaults).into_iter().map(|item| item.id).collect()
     }
 
     #[test]
-    fn defaults_show_until_changed_and_new_ones_are_added() {
-        let defaults = [default("a"), default("b")];
+    fn the_apps_views_keep_their_own_filters_and_the_layout_saved() {
+        let defaults = [default("a", ViewLayout::Board), default("b", ViewLayout::List)];
         let mut state = QuickFilters::default();
         assert_eq!(ids(&state, &defaults), ["a", "b"]);
-        edit(&mut state, &defaults, &QuickEdit::Move("b".into(), -1));
-        edit(&mut state, &defaults, &QuickEdit::Rename("b".into(), " Mine ".into()));
-        let more = [default("a"), default("b"), default("c")];
+        edit(&mut state, &defaults, "a", &QuickEdit::SetLayout("b".into(), ViewLayout::Board));
+        // A name or filters saved for one of the app's views are the app's.
+        state.items[1].name = "Mine".into();
+        state.items[1].filters = FilterSet::default();
+        let more = [default("a", ViewLayout::Board), default("b", ViewLayout::List), default("c", ViewLayout::List)];
         let items = merged(&state, &more);
-        assert_eq!(items.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["b", "a", "c"]);
-        assert_eq!(items[0].name, "Mine");
-        // A default's filters are always the app's own.
-        assert_eq!(items[0].filters, more[1].filters);
-        state.items[0].filters = FilterSet::default();
-        assert_eq!(merged(&state, &more)[0].filters, more[1].filters);
+        assert_eq!(items.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert_eq!((items[1].name.as_str(), items[1].layout), ("B", ViewLayout::Board));
+        assert_eq!(items[1].filters, more[1].filters);
+        assert_eq!(items[2].layout, ViewLayout::List);
     }
 
     #[test]
-    fn applying_again_clears_and_hidden_ones_drop_out() {
-        let defaults = [default("a"), default("b"), default("c")];
+    fn applying_shows_a_view_and_the_apps_cant_be_deleted_or_renamed() {
+        let defaults = [default("a", ViewLayout::Board), default("b", ViewLayout::List)];
         let mut state = QuickFilters::default();
-        edit(&mut state, &defaults, &QuickEdit::Apply("b".into()));
+        edit(&mut state, &defaults, "a", &QuickEdit::Apply("b".into()));
+        edit(&mut state, &defaults, "a", &QuickEdit::Apply("b".into()));
         assert_eq!(active(&state, &merged(&state, &defaults)).map(|item| item.id.as_str()), Some("b"));
-        edit(&mut state, &defaults, &QuickEdit::Apply("b".into()));
-        assert_eq!(state.active, None);
-        edit(&mut state, &defaults, &QuickEdit::Apply("b".into()));
-        edit(&mut state, &defaults, &QuickEdit::Remove("b".into()));
-        assert_eq!((ids(&state, &defaults), state.active.clone()), (vec!["a".into(), "c".into()], None));
-        // Moving steps over hidden ones.
-        edit(&mut state, &defaults, &QuickEdit::Move("c".into(), -1));
-        assert_eq!(ids(&state, &defaults), ["c", "a"]);
-        edit(&mut state, &defaults, &QuickEdit::Show("b".into()));
-        assert_eq!(ids(&state, &defaults).len(), 3);
+        edit(&mut state, &defaults, "a", &QuickEdit::Apply("nope".into()));
+        assert_eq!(state.active.as_deref(), Some("b"));
+        edit(&mut state, &defaults, "a", &QuickEdit::Remove("b".into()));
+        edit(&mut state, &defaults, "a", &QuickEdit::Rename("b".into(), "Other".into()));
+        assert_eq!(ids(&state, &defaults), ["a", "b"]);
+        assert_eq!(merged(&state, &defaults)[1].name, "B");
     }
 
     #[test]
-    fn pinned_ones_are_added_and_unpinned() {
-        let defaults = [default("a")];
+    fn saved_views_are_added_renamed_and_deleted() {
+        let defaults = [default("a", ViewLayout::Board)];
         let mut state = QuickFilters::default();
-        let first = pin(&mut state, &defaults, "Urgent".into(), default("x").filters);
-        let second = pin(&mut state, &defaults, "Mine".into(), default("y").filters);
+        let first =
+            pin(&mut state, &defaults, "Urgent".into(), default("x", ViewLayout::Board).filters, ViewLayout::List);
+        let second =
+            pin(&mut state, &defaults, "Mine".into(), default("y", ViewLayout::Board).filters, ViewLayout::Board);
         assert_eq!((first.as_str(), second.as_str()), ("pin-1", "pin-2"));
         assert_eq!(state.active.as_deref(), Some("pin-2"));
         assert_eq!(ids(&state, &defaults), ["a", "pin-1", "pin-2"]);
-        edit(&mut state, &defaults, &QuickEdit::Remove(first));
-        assert_eq!(ids(&state, &defaults), ["a", "pin-2"]);
-        assert_eq!(pin(&mut state, &defaults, "Again".into(), FilterSet::default()), "pin-1");
+        edit(&mut state, &defaults, "a", &QuickEdit::Rename(first.clone(), " Hot ".into()));
+        assert_eq!(merged(&state, &defaults)[1].name, "Hot");
+        assert_eq!(merged(&state, &defaults)[1].layout, ViewLayout::List);
+        edit(&mut state, &defaults, "a", &QuickEdit::Remove(second));
+        assert_eq!((ids(&state, &defaults), state.active.as_deref()), (vec!["a".into(), "pin-1".into()], Some("a")));
+        assert_eq!(pin(&mut state, &defaults, "Again".into(), FilterSet::default(), ViewLayout::Board), "pin-2");
     }
 }

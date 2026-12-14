@@ -80,6 +80,8 @@ mod threads_without_review_state;
 mod ticket_and_review_keys;
 #[path = "2026_12_11_ticket_document_links.rs"]
 mod ticket_document_links;
+#[path = "2026_12_14_ticket_views_as_tabs.rs"]
+mod ticket_views_as_tabs;
 #[path = "2026_12_08_tickets_have_people.rs"]
 mod tickets_have_people;
 #[path = "2026_12_09_update_summaries_as_comments.rs"]
@@ -142,6 +144,8 @@ pub const SCRIPTS: &[Script] = &[
     settings_tab_without_repos::SCRIPT,
     // Raw UI state too.
     reviews_without_filters::SCRIPT,
+    // Raw UI state: the Tasks sidebar's quick filters, as the views shown as tabs.
+    ticket_views_as_tabs::SCRIPT,
     // Tickets assigned to a bot by its name: after the scripts that give tickets their assignees and threads their participants.
     bot_assignees_by_id::SCRIPT,
     // Reads connections and tickets as stored now: after the scripts that bring tickets to their current shape.

@@ -1,5 +1,5 @@
 # The Blocked filter shows tickets with open blockers in their own status. It's in
-# the filter menu (no longer a default view), pinned to the sidebar here.
+# the filter menu (no longer a default view), saved as a view of its own here.
 click 25 65
 text Start a chat
 click 835 444
@@ -16,28 +16,31 @@ entity task "title=Publish the release" status=to_do blocked_by='["t1"]'
 entity task "title=Obtain the signing key" status=done
 click 25 105
 text Search tasks
-click All tasks, 4
+click All tickets
+click Board
 key f                        # the filter menu
 click Relations
 mark
 click Relations: Blocked
-changed 395 105 258 145      # The backlog cards disappear
+text AH-2 Publish the release
+notext AH-1 Approve the release
 key Escape                   # back to the fields
-click Pin to sidebar
-text Blocked, 1
+click Save as new view
+text Blocked
 mark
-move 736 151                 # Blocker mark on the To do card
-changed 685 176 270 65        # The tooltip appears below the card
+move 416 195                 # Blocker mark on the To do card
+changed 400 205 270 70        # The tooltip appears below the card
 shot board
-click 1166 19                # List
-changed 690 110 225 55
+click List                # List
+shot list-before
 mark
-move 598 106                 # Blocker mark on the To do row
-changed 610 120 270 65        # The tooltip appears below the row
+move 400 150                 # Blocker mark on the To do row
+changed 400 160 270 65        # The tooltip appears below the row
 shot list
 move 480 230
 mark
 sh python3 scripts/mcp-call.py "blocker fixture" task_update '{"id": "t1", "status": "cancelled"}'
 entity task "title=Approve the release" status=cancelled
 entity task "title=Publish the release" status=to_do blocked_by='["t1"]'
-changed 390 90 730 36         # With its blocker closed, the row leaves the filter
+notext AH-2 Publish the release
+

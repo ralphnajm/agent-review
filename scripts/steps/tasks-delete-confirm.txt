@@ -2,7 +2,7 @@
 # Confirming moves it to Recently deleted, and Restore brings it back.
 click 25 105
 text Search tasks
-click 1103 19                 # + in the title bar
+click New task                 # + in the title bar
 text Task title
 type Remove the old logs
 key ctrl+Return
@@ -19,15 +19,16 @@ shot confirm
 entity task "title=Remove the old logs" deleted=false
 click 825 532                 # Delete in the confirmation
 entity task "title=Remove the old logs" deleted=true
-click Recently deleted, 1
+click More options
+click Recently deleted
 text Restore
 shot deleted
-click 1230 74                 # Restore
+click Restore
 entity task "title=Remove the old logs" deleted=false status=to_do
 mark
-click My tasks, 1             # back on the board
-changed 694 106 155 45
-click 780 135                 # its card opens its page, selecting it
+click Kanban             # back on the board
+text AH-1 Remove the old logs
+click AH-1 Remove the old logs   # its card opens its page, selecting it
 key Delete                    # asks again
 text Delete task?
 shot confirm-key
@@ -36,12 +37,12 @@ notext Delete task?
 entity task "title=Remove the old logs" deleted=false
 shot kept
 # The board's context menu also asks first.
-click 405 19                  # Tasks breadcrumb
+click 97 19                  # Tasks breadcrumb
 text Search tasks
 mark
-rclick 780 135
-changed 780 142 90 30
-click 830 152                 # Delete
+rclick AH-1 Remove the old logs
+text Delete
+click Delete
 text Delete task?
 click 751 532                 # Cancel
 notext Delete task?

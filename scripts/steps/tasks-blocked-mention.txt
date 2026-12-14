@@ -22,13 +22,10 @@ entity task "title=Sign the release" status=blocked unblocks_to=in_development
 within 30 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000b-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%is blocked waiting on you%Which signing key should it use, @hubie?%' => 1
 click 25 105
 text Search tasks
-click All tasks, 1           # Hubie's ticket isn't the operator's
+click All tickets           # Hubie's ticket isn't the operator's
 text Waiting on @Hubie
-mark
-click Hide sidebar           # So the Blocked column shows
-changed 380 60 900 80        # The columns move left
 shot card
-click 1250 125               # The card opens its ticket page
+click AH-1 Sign the release   # The card opens its ticket page
 text blocked it: waiting on @Hubie
 shot page
 # Hubie answers: the ticket stays blocked, shows the answer came, and its worker thread gets it.
@@ -50,12 +47,11 @@ sh python3 scripts/mcp-call.py "hello hubie" task_create '{"title": "Rotate the 
 sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t2", "status": "blocked", "comment": "Can you rotate it in the vault, @you?"}' "waiting on @operator"
 entity task "title=Rotate the key" status=blocked unblocks_to=to_do
 log Desktop notification: AH-2: Rotate the key: Blocked: waiting on you
-click Show sidebar
-click Waiting on me, 1
-click 1166 19                # List
+click Waiting on me
+click List                # List
 text Waiting on you
 shot waiting
-click 500 105                # Its row opens the ticket
+click AH-2 Rotate the key     # Its row opens the ticket
 text blocked it: waiting on you
 # The operator answers in a comment: it stays blocked, answered, and its owner Hubie hears it.
 click Leave a comment…
@@ -69,11 +65,12 @@ within 30 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000b-1-0' AND
 sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t2", "status": "to_do"}'
 entity task "title=Rotate the key" status=to_do
 notext You answered
-click 408 19                 # Tasks
+click 97 19                 # Tasks
 mark
-click All tasks, 2
-changed 390 140 500 60       # Its In development group shows
-click 500 189                # Sign the release
+click All tickets
+text AH-1 Sign the release
+# Its In development group shows
+click AH-1 Sign the release
 # Its page: Hubie, then its worker, moved it into development.
 textcount 2 moved it to In development
 # Blocked by hand: the comment box opens with @ and offers whom to ask.

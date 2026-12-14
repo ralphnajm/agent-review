@@ -12,9 +12,9 @@ sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main
 entity task id=t1 status=in_review
 click 26 105
 text Search tasks
-click 1166 19
+click List
 textmatch Review CR-1 · .*
-click 520 105
+click AH-1 Check the lines
 text Waiting on you
 click 700 131
 # The Overview: a thread on a line, opened in place, then comments after it to
