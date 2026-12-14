@@ -41,6 +41,7 @@ use ar_repo::pinned::{self, Behind, PinError};
 use ar_store::git_content;
 use ar_store::git_data::CONNECTOR;
 
+use crate::hosted::reviews::RefreshReview;
 use crate::model::{Actor, CommentThread, ReviewCommit, ReviewFile, ReviewSnapshot, ReviewVersion, TaskId, ThreadRef};
 use crate::permissions::Role;
 use crate::review::{CodeReview, ReviewId};
@@ -350,10 +351,10 @@ pub fn book(read: &Reader<'_>) -> Result<Book, Error> {
 /// them, isn't merged, and is open or approved and waiting to be merged.
 pub fn follows(review: &CodeReview) -> bool {
     let request = &review.request;
-    request.merged.is_none()
+    (request.merged.is_none() || request.hosted.is_some())
         && request.branches().is_some()
         && review.repo.is_some()
-        && (review.is_open() || request.awaits_merge())
+        && (review.is_open() || request.awaits_merge() || request.hosted.is_some())
 }
 
 /// The reviews the connector follows.
@@ -403,6 +404,8 @@ pub enum ReviewGitAction {
     Claim(MergeClaim),
     /// What the connector read of a review, for a read started at `asked_at`.
     Read { git: Box<ReviewGit>, asked_at: i64 },
+    /// A hosted read, valid only for the comparison it was fetched for.
+    ReadHosted { git: Box<ReviewGit>, snapshot: Box<ReviewSnapshot>, asked_at: i64 },
     /// The connector pinned what review `git.review` shows as its request
     /// `ask` asked: its snapshot and its threads' files. Stale, for a
     /// request asked again since, it's dropped.
@@ -414,12 +417,24 @@ pub enum ReviewGitAction {
     Checked { claim: String, outcome: ClaimOutcome },
 }
 
+impl ReviewGitAction {
+    pub fn read(review: &CodeReview, git: ReviewGit, asked_at: i64) -> Self {
+        let git = Box::new(git);
+        if review.remote.is_some()
+            && let Some(snapshot) = &review.request.snapshot
+        {
+            return Self::ReadHosted { git, snapshot: Box::new(snapshot.clone()), asked_at };
+        }
+        Self::Read { git, asked_at }
+    }
+}
+
 impl Action for ReviewGitAction {
     fn name(&self) -> &'static str {
         match self {
             Self::Ask { .. } => "review_git.ask",
             Self::Claim(_) => "review_git.claim",
-            Self::Read { .. } => "review_git.read",
+            Self::Read { .. } | Self::ReadHosted { .. } => "review_git.read",
             Self::Pinned { .. } => "review_git.pinned",
             Self::PinFailed { .. } => "review_git.pin_failed",
             Self::Checked { .. } => "review_git.checked",
@@ -437,6 +452,12 @@ impl Action for ReviewGitAction {
                 let id = review.key();
                 let pin = tx.read().get::<ReviewGitRequest>(&id).map_err(invalid)?.and_then(|asked| asked.pin);
                 tx.put(&ReviewGitRequest { review: *review, at: tx.now(), pin });
+                if crate::data::review(&tx.read(), *review)
+                    .map_err(invalid)?
+                    .is_some_and(|r| r.request.hosted.is_some())
+                {
+                    tx.put(&RefreshReview { review: *review, at: tx.now() });
+                }
             }
             Self::Claim(claim) => {
                 if connector {
@@ -451,8 +472,22 @@ impl Action for ReviewGitAction {
                 if !connector {
                     return Err(only_git());
                 }
-                keep(tx, git)?;
-                retire(tx, git.review, *asked_at)?;
+                if crate::data::review(&tx.read(), git.review).map_err(invalid)?.is_none_or(|r| r.remote.is_none()) {
+                    keep(tx, git)?;
+                    retire(tx, git.review, *asked_at)?;
+                }
+            }
+            Self::ReadHosted { git, snapshot, asked_at } => {
+                if !connector {
+                    return Err(only_git());
+                }
+                if crate::data::review(&tx.read(), git.review)
+                    .map_err(invalid)?
+                    .is_some_and(|r| r.remote.is_some() && r.request.snapshot.as_ref() == Some(snapshot.as_ref()))
+                {
+                    keep(tx, git)?;
+                    retire(tx, git.review, *asked_at)?;
+                }
             }
             Self::Pinned { git, snapshot, texts, ask } => {
                 if !connector {
@@ -632,6 +667,10 @@ fn retire_pin(tx: &mut Tx<'_>, id: ReviewId, ask: u64) -> Result<(), Refused> {
 /// head and its base branch's; none when it isn't followed or they can't be
 /// read. Cheap: two lookups.
 pub fn tips(review: &CodeReview) -> Option<(String, String)> {
+    if review.request.hosted.is_some() {
+        let snapshot = review.request.snapshot.as_ref()?;
+        return Some((snapshot.head.clone(), snapshot.base.clone()));
+    }
     let (branch, target) = review.request.branches()?;
     let repo = Repo::discover(review.repo.as_deref()?).ok()?;
     let base = repo.review_base_branch(Some(target)).ok()?;
@@ -675,30 +714,40 @@ fn read_into(
 ) -> anyhow::Result<()> {
     let request = &review.request;
     let requested = Range { base: snapshot.base.clone(), head: snapshot.head.clone() };
-    let range = match (request.branches(), &request.merged) {
-        (Some((branch, target)), None) => {
-            let base = repo.review_base_branch(Some(target)).unwrap_or_else(|_| target.to_owned());
-            let (merge_base, head) = repo.review_range(branch, target)?;
-            let base_tip = repo.resolve(&format!("refs/heads/{base}"))?;
-            git.conflicts = repo.merge_conflicts(&base_tip, &head).unwrap_or_else(|err| {
-                tracing::debug!("Couldn't check whether {branch} conflicts with {base}: {err:#}");
-                None
-            });
-            git.base = Some(Tip { commit: base_tip, branch: base.clone() });
-            git.head = Some(Tip { branch: branch.to_owned(), commit: head.clone() });
-            git.behind = repo.behind(&base);
-            if request.merges().is_some() && (review.is_open() || request.awaits_merge()) {
-                git.landed = pinned::branch_landed(&repo.root, branch, target, &snapshot.base)
-                    .map(|commit| Landed { commit: commit.id, subject: commit.subject });
+    let range = if request.hosted.is_some() {
+        let (head_branch, base_branch) =
+            request.branches().ok_or_else(|| anyhow::anyhow!("Pull request has no branches"))?;
+        pinned::fetch_review(repo, &review.id.key(), &snapshot.head, &snapshot.base)?;
+        git.head = Some(Tip { branch: head_branch.to_owned(), commit: snapshot.head.clone() });
+        git.base = Some(Tip { branch: base_branch.to_owned(), commit: snapshot.base.clone() });
+        git.conflicts = repo.merge_conflicts(&snapshot.base, &snapshot.head).unwrap_or(None);
+        Range { base: repo.merge_base(&snapshot.base, &snapshot.head)?, head: snapshot.head.clone() }
+    } else {
+        match (request.branches(), &request.merged) {
+            (Some((branch, target)), None) => {
+                let base = repo.review_base_branch(Some(target)).unwrap_or_else(|_| target.to_owned());
+                let (merge_base, head) = repo.review_range(branch, target)?;
+                let base_tip = repo.resolve(&format!("refs/heads/{base}"))?;
+                git.conflicts = repo.merge_conflicts(&base_tip, &head).unwrap_or_else(|err| {
+                    tracing::debug!("Couldn't check whether {branch} conflicts with {base}: {err:#}");
+                    None
+                });
+                git.base = Some(Tip { commit: base_tip, branch: base.clone() });
+                git.head = Some(Tip { branch: branch.to_owned(), commit: head.clone() });
+                git.behind = repo.behind(&base);
+                if request.merges().is_some() && (review.is_open() || request.awaits_merge()) {
+                    git.landed = pinned::branch_landed(&repo.root, branch, target, &snapshot.base)
+                        .map(|commit| Landed { commit: commit.id, subject: commit.subject });
+                }
+                Range { base: merge_base, head }
             }
-            Range { base: merge_base, head }
+            // Merged: what landed, of the work asked for, or the commit alone.
+            (_, Some(merged)) if repo.is_ancestor(&snapshot.head, &merged.commit) => {
+                Range { base: snapshot.base.clone(), head: merged.commit.clone() }
+            }
+            (_, Some(merged)) => Range { base: repo.parent_or_empty(&merged.commit), head: merged.commit.clone() },
+            (None, None) => requested.clone(),
         }
-        // Merged: what landed, of the work asked for, or the commit alone.
-        (_, Some(merged)) if repo.is_ancestor(&snapshot.head, &merged.commit) => {
-            Range { base: snapshot.base.clone(), head: merged.commit.clone() }
-        }
-        (_, Some(merged)) => Range { base: repo.parent_or_empty(&merged.commit), head: merged.commit.clone() },
-        (None, None) => requested.clone(),
     };
     let diff = git_content::range(cache, &repo.root, &range.base, &range.head)?;
     let blobs: BTreeMap<&str, &str> = diff.blobs.iter().map(|(path, blob)| (path.as_str(), blob.as_str())).collect();
@@ -712,7 +761,7 @@ fn read_into(
         .collect();
     git.commits = repo.commits_between(&range.base, &range.head, MAX_COMMITS)?.into_iter().map(commit).collect();
     // The work moved since it was asked for: where its threads are now.
-    if range != requested && request.merged.is_none() {
+    if range != requested && request.merged.is_none() && request.hosted.is_none() {
         let files: Vec<ReviewFile> =
             diff.blobs.iter().map(|(path, blob)| ReviewFile { path: path.clone(), blob: blob.clone() }).collect();
         let changed = review_threads::changed_paths(&snapshot.files, &files);

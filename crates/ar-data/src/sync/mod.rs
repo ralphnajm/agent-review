@@ -114,6 +114,11 @@ pub enum SyncError {
     Offline,
     NeedsSignIn,
     Failed(String),
+    /// A remote failure with a server-specified minimum delay.
+    RetryAfter {
+        delay: Duration,
+        message: String,
+    },
 }
 
 impl std::fmt::Display for SyncError {
@@ -121,7 +126,7 @@ impl std::fmt::Display for SyncError {
         match self {
             Self::Offline => f.write_str("Offline"),
             Self::NeedsSignIn => f.write_str("Needs sign-in"),
-            Self::Failed(message) => f.write_str(message),
+            Self::Failed(message) | Self::RetryAfter { message, .. } => f.write_str(message),
         }
     }
 }

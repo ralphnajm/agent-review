@@ -357,6 +357,7 @@ struct MainView {
     geometry: Option<WindowGeometry>,
     _bounds: Subscription,
     _appearance: Subscription,
+    _activation: Subscription,
 }
 
 impl MainView {
@@ -382,7 +383,30 @@ impl MainView {
         let appearance = cx.observe_window_appearance(window, |_, _, cx| theme::apply(cx));
         let geometry = settings.main_window;
         Self::report_newer_files(window, cx);
-        Self { installed, repo, settings, screen, geometry, _bounds: bounds, _appearance: appearance }
+        let mut away: Option<std::time::Instant> = None;
+        let activation = cx.observe_window_activation(window, move |_, window, cx| {
+            if window.is_window_active() {
+                if away.take().is_some_and(|at| at.elapsed() >= std::time::Duration::from_mins(5)) {
+                    crate::data::apply(
+                        ar_data::Actor::App,
+                        ar_tasks::ConnectionAction::Refresh { host: ar_tasks::Host::Github },
+                        cx,
+                    );
+                }
+            } else {
+                away = Some(std::time::Instant::now());
+            }
+        });
+        Self {
+            installed,
+            repo,
+            settings,
+            screen,
+            geometry,
+            _bounds: bounds,
+            _appearance: appearance,
+            _activation: activation,
+        }
     }
 
     /// A test hook (debug builds): the window on one component alone, as `AR_TEST_DOC_EDITOR` says.

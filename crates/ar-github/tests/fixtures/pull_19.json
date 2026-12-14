@@ -1,0 +1,70 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "id": "PR_demo_19",
+        "number": 19,
+        "url": "https://github.com/fixture/demo/pull/19",
+        "title": "Bring the notes up to date",
+        "body": "An imported pull request.",
+        "state": "OPEN",
+        "isDraft": false,
+        "createdAt": "2026-12-11T12:06:00Z",
+        "updatedAt": "2026-12-11T12:15:00Z",
+        "author": {
+          "id": "U_ada",
+          "login": "ada",
+          "name": "Ada Lovelace",
+          "url": "https://github.com/ada",
+          "avatarUrl": null,
+          "email": ""
+        },
+        "headRefName": "own-branch",
+        "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "baseRefName": "main",
+        "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "mergeCommit": null,
+        "mergedAt": null,
+        "reviewDecision": "CHANGES_REQUESTED",
+        "statusCheckRollup": {
+          "state": "FAILURE"
+        },
+        "assignees": {
+          "nodes": []
+        },
+        "reviewRequests": {
+          "nodes": []
+        },
+        "latestOpinionatedReviews": {
+          "nodes": []
+        },
+        "reviews": {
+          "nodes": [
+            {
+              "id": "PRR_own",
+              "url": "https://github.com/fixture/demo/pull/19#pullrequestreview-2",
+              "body": "The patch is ready to look at.",
+              "author": {
+                "id": "U_pat",
+                "login": "pat",
+                "name": "Pat Contributor",
+                "url": "https://github.com/pat",
+                "avatarUrl": null,
+                "email": ""
+              },
+              "submittedAt": "2026-12-11T12:10:00Z",
+              "createdAt": "2026-12-11T12:09:00Z",
+              "state": "CHANGES_REQUESTED"
+            }
+          ]
+        },
+        "reviewThreads": {
+          "nodes": []
+        },
+        "comments": {
+          "nodes": []
+        }
+      }
+    }
+  }
+}

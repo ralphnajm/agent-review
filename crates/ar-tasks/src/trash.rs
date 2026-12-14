@@ -78,7 +78,12 @@ impl Action for Purge {
             .filter(|review| review.ticket().is_some_and(|ticket| remove.contains(&ticket)))
             .cloned()
             .collect();
-        for review in reviews {
+        for mut review in reviews {
+            if review.remote.is_some() {
+                review.on = crate::ReviewOn::Unlinked;
+                tx.put(&review);
+                continue;
+            }
             tasks.review_records_mut().remove(&review.id);
             tx.delete::<CodeReview>(&review.id.key());
             tx.delete::<ReviewDraft>(&review.id.key());

@@ -1,0 +1,28 @@
+[
+  {
+    "number": 17,
+    "updated_at": "2026-12-11T12:16:00Z",
+    "state": "open",
+    "head": {
+      "ref": "github-feature",
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "base": {
+      "ref": "main",
+      "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  },
+  {
+    "number": 18,
+    "updated_at": "2026-12-11T12:15:00Z",
+    "state": "open",
+    "head": {
+      "ref": "unrelated",
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "base": {
+      "ref": "main",
+      "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  }
+]

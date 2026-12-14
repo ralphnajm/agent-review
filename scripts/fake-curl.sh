@@ -96,6 +96,73 @@ linear() {
     esac
 }
 
+# Pull fixtures use only commits made inside this check's private Git repository.
+github_pull() {
+    local state="${XDG_STATE_HOME:-}"
+    local stage=""
+    [ -z "$state" ] || stage=$(cat "$state/github-stage" 2>/dev/null || true)
+    local fixture="pulls" etag=initial
+    case "$stage" in
+        "") fixture=""; etag=empty ;;
+        updated) fixture=pulls_updated; etag=updated ;;
+    esac
+    local headers=""
+    local body=${config//\\/}
+    if [[ "$url" == */pulls\?* ]]; then
+        [[ "$url" == *'per_page=10&'* ]] || { echo "fake-curl: expected a small GitHub page" >&2; exit 2; }
+        case "$url" in
+            *'&page=1') ;;
+            *'&page=2') fixture=pulls_page_2; etag=page2 ;;
+            *) echo "fake-curl: unexpected GitHub page" >&2; exit 2 ;;
+        esac
+        local link=""
+        if [ -n "$stage" ] && [[ "$url" == *'&page=1' ]]; then
+            link=',"link":["<https://api.github.com/repos/fixture/demo/pulls?per_page=10&page=2>; rel=\"next\""]'
+        fi
+        headers=$(printf '{"etag":[%s%s%s]%s}' '"\"' "$etag" '\""' "$link")
+        if [[ "$body" == *"If-None-Match: \"$etag\""* ]]; then
+            printf '\nheaders:%s\n304' "$headers"
+            [ -z "$state" ] || printf '%s\n' 304 >> "$state/fake-github.ops"
+            return
+        fi
+        [ -z "$state" ] || printf 'page %s\n' "${url##*=}" >> "$state/fake-github.ops"
+    else
+        local number
+        local number_pattern='"number":([0-9]+)'
+        [[ "$body" =~ $number_pattern ]] || exit 2
+        number=${BASH_REMATCH[1]}
+        if [ "$number" = 18 ] && [ -f "$state/github-limit-once" ]; then
+            rm "$state/github-limit-once"
+            printf 'limited 18 %s\n' "$(date +%s%N)" >> "$state/fake-github.ops"
+            answer ar-github secondary_limit.json 403 '{"retry-after":["2"],"x-ratelimit-remaining":["4800"]}'
+            return
+        fi
+        if [ "$number" = 18 ]; then
+            printf 'read 18 %s\n' "$(date +%s%N)" >> "$state/fake-github.ops"
+        fi
+        case "$number" in
+            17) if [ "$stage" = updated ]; then fixture=pull_17_updated; else fixture=pull_17; fi ;;
+            18|19) fixture="pull_$number" ;;
+            *) echo "fake-curl: unexpected pull request" >&2; exit 2 ;;
+        esac
+        [ -z "$state" ] || printf '%s\n' "$number" >> "$state/fake-github.ops"
+    fi
+    if [ -z "$fixture" ]; then
+        printf '[]'
+    else
+        local head base
+        read -r head base < "$state/github-commits"
+        sed -e "s/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/$head/g" \
+            -e "s/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/$base/g" "$root/crates/ar-github/tests/fixtures/$fixture.json"
+    fi
+    [ -z "$headers" ] || printf '\nheaders:%s' "$headers"
+    printf '\n200'
+}
+
+if [[ "$url" == https://api.github.com/* ]] && [ -n "${XDG_STATE_HOME:-}" ]; then
+    date +%s%N >> "$XDG_STATE_HOME/fake-github.times"
+fi
+
 case "$url" in
     https://api.linear.app/graphql) linear ;;
     https://api.github.com/user)
@@ -104,6 +171,7 @@ case "$url" in
             *) answer ar-github bad_credentials.json 401 ;;
         esac
         ;;
+    https://api.github.com/graphql | https://api.github.com/repos/fixture/demo/pulls\?*) github_pull ;;
     https://api.github.com/repos/fixture/demo) answer ar-github user.json 200 ;;
     https://api.github.com/repos/*) answer ar-github not_found.json 404 ;;
     *) echo "curl: (6) Could not resolve host" >&2; exit 6 ;;

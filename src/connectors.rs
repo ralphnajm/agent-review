@@ -346,7 +346,7 @@ impl Drop for OnScreen {
     }
 }
 
-fn on_screen() -> Vec<ReviewId> {
+pub(crate) fn on_screen() -> Vec<ReviewId> {
     ON_SCREEN.lock().unwrap_or_else(PoisonError::into_inner).keys().copied().collect()
 }
 
@@ -495,7 +495,7 @@ impl GitConnector {
                 }
             } else {
                 let git = review_git::read(review, book.get(review.id), &self.cache, started);
-                Box::new(ReviewGitAction::Read { git: Box::new(git), asked_at: request.at })
+                Box::new(ReviewGitAction::read(review, git, request.at))
             });
         }
         for claim in book.claims.iter().filter(|claim| claim.outcome.is_none()) {
@@ -532,7 +532,7 @@ impl GitConnector {
                 continue;
             }
             let git = review_git::read(review, kept, &self.cache, started);
-            actions.push(Box::new(ReviewGitAction::Read { git: Box::new(git), asked_at: started }));
+            actions.push(Box::new(ReviewGitAction::read(review, git, started)));
         }
         if all {
             self.reviews_read.set(Some(Instant::now()));

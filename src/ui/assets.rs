@@ -72,6 +72,7 @@ gpui_kit_assets::icon_assets!(
         Image,
         Info,
         Keyboard,
+        Link,
         List,
         ListChecks,
         ListFilter,

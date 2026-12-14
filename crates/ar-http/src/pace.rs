@@ -15,13 +15,15 @@ use std::hash::{BuildHasher as _, RandomState};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde_json::Value;
+
 use crate::{Error, Http, Request, Response};
 
 /// Remaining requests under this fraction of the limit slow the pace down.
 const LOW: f64 = 0.1;
 /// The first hold after a limit that says nothing of when it ends.
 const FIRST_HOLD: Duration = Duration::from_secs(30);
-/// No hold lasts longer than this, whatever the service says.
+/// The cap on an inferred backoff, when the service did not give a deadline.
 const LONGEST_HOLD: Duration = Duration::from_mins(15);
 /// A query this costly (Linear's `X-Complexity`) is worth a warning: the cap is 10,000.
 const HEAVY: f64 = 2_500.0;
@@ -49,6 +51,7 @@ struct State {
 #[derive(Debug)]
 pub struct Pacer {
     min_gap: Duration,
+    first_hold: Duration,
     state: Mutex<State>,
     /// Held while a request is out: one at a time.
     in_flight: Mutex<()>,
@@ -77,19 +80,53 @@ fn until_reset(reset: f64, now_ms: f64) -> Duration {
     Duration::from_secs_f64(((at_ms - now_ms) / 1000.0).clamp(0.0, 3600.0))
 }
 
+fn rate_limit_body(response: &Response) -> bool {
+    if !matches!(response.status, 200 | 400 | 403)
+        || !(response.body.contains("RATELIMITED")
+            || response.body.contains("RATE_LIMITED")
+            || response.body.contains("secondary rate limit"))
+    {
+        return false;
+    }
+    let Ok(body) = response.json() else { return false };
+    let secondary = |message: &Value| message.as_str().is_some_and(|text| text.contains("secondary rate limit"));
+    let limited = |code: &Value| matches!(code.as_str(), Some("RATELIMITED" | "RATE_LIMITED"));
+    (response.status == 403 && secondary(&body["message"]))
+        || body["errors"].as_array().is_some_and(|errors| {
+            errors.iter().any(|error| {
+                limited(&error["type"]) || limited(&error["extensions"]["code"]) || secondary(&error["message"])
+            })
+        })
+}
+
 impl Pacer {
     /// A pacer that keeps at least `min_gap` between requests.
     pub fn new(min_gap: Duration) -> Self {
         Self {
             min_gap,
+            first_hold: FIRST_HOLD,
             state: Mutex::new(State { last_sent: None, gap: min_gap, hold_until: None, strikes: 0 }),
             in_flight: Mutex::new(()),
         }
     }
 
+    /// The provider's minimum first backoff when it gives no deadline.
+    #[must_use]
+    pub fn with_initial_hold(mut self, delay: Duration) -> Self {
+        self.first_hold = delay;
+        self
+    }
+
     /// Until when the service asked to be left alone, if it still does.
     pub fn held_until(&self) -> Option<Instant> {
         lock(&self.state).hold_until.filter(|until| *until > Instant::now())
+    }
+
+    /// The next time a request can start, including budget-based spacing.
+    pub fn ready_at(&self) -> Option<Instant> {
+        let state = lock(&self.state);
+        let spaced = state.last_sent.and_then(|last| last.checked_add(state.gap));
+        state.hold_until.max(spaced).filter(|at| *at > Instant::now())
     }
 
     /// Forgets a hold (a user asking to try now).
@@ -129,31 +166,46 @@ impl Pacer {
             tracing::warn!(cost, "a request cost a lot of the service's complexity budget");
         }
         let mut state = lock(&self.state);
-        let limited = response.status == 429 || (response.status >= 400 && response.body.contains("RATELIMITED"));
+        let exhausted = FAMILIES.into_iter().any(|family| {
+            response.header_number(&format!("x-ratelimit-{family}remaining")).is_some_and(|left| left < 1.0)
+        });
+        let limited = response.status == 429
+            || rate_limit_body(response)
+            || (response.status == 403 && (exhausted || response.retry_after.is_some()));
         if limited {
             state.strikes = state.strikes.saturating_add(1);
-            let hold = match response.retry_after {
-                Some(seconds) => Duration::from_secs(seconds).mul_f64(jitter(0.2)),
-                None => FIRST_HOLD.saturating_mul(1 << (state.strikes - 1).min(6)).mul_f64(jitter(0.4)),
-            };
-            state.hold_until = Some(now + hold.min(LONGEST_HOLD));
-            return;
+        } else {
+            state.strikes = 0;
         }
-        state.strikes = 0;
         let mut gap = self.min_gap;
+        let mut reset_hold = None;
         for family in FAMILIES {
             let number = |name: &str| response.header_number(&format!("x-ratelimit-{family}{name}"));
-            let (Some(limit), Some(remaining)) = (number("limit"), number("remaining")) else { continue };
+            let Some(remaining) = number("remaining") else { continue };
             let reset = number("reset").map(|reset| until_reset(reset, now_ms));
             if remaining < 1.0 {
-                if let Some(reset) = reset {
-                    state.hold_until = Some(now + reset.min(LONGEST_HOLD));
-                }
-            } else if remaining < limit * LOW
+                reset_hold = reset_hold.max(reset);
+            } else if number("limit").is_some_and(|limit| remaining < limit * LOW)
                 && let Some(reset) = reset
             {
                 gap = gap.max(reset.div_f64(remaining));
             }
+        }
+        if exhausted || limited {
+            let instructed = response.retry_after.map(Duration::from_secs).max(reset_hold);
+            let fallback =
+                self.first_hold.saturating_mul(1 << state.strikes.saturating_sub(1).min(6)).min(LONGEST_HOLD);
+            let delay = instructed.map_or(fallback, |delay| {
+                if limited && !exhausted && state.strikes > 1 {
+                    delay.max(fallback)
+                } else {
+                    delay.max(Duration::from_secs(1))
+                }
+            });
+            let spread = if instructed.is_some() { 0.2 } else { 0.4 };
+            let delay = delay.saturating_add(delay.mul_f64(jitter(spread) - 1.0));
+            let hold = now.checked_add(delay).or_else(|| Some(now + Duration::from_hours(24)));
+            state.hold_until = state.hold_until.max(hold);
         }
         state.gap = gap;
     }
@@ -224,7 +276,7 @@ mod tests {
             let now = Instant::now();
             pacer.observe_at(&empty, now, 1_700_000_000_000.0);
             let until = lock(&pacer.state).hold_until.unwrap();
-            assert_eq!(until - now, Duration::from_secs(60), "{reset}");
+            assert!((Duration::from_secs(60)..=Duration::from_secs(72)).contains(&(until - now)), "{reset}");
         }
     }
 
@@ -253,7 +305,36 @@ mod tests {
         for _ in 0..10 {
             pacer.observe_at(&answer(429, &[]), now, 0.0);
         }
-        assert!(lock(&pacer.state).hold_until.unwrap() - now <= LONGEST_HOLD);
+        assert!(lock(&pacer.state).hold_until.unwrap() - now <= LONGEST_HOLD.mul_f64(1.4));
+    }
+
+    #[test]
+    fn github_distinguishes_forbidden_responses_from_primary_and_secondary_limits() {
+        let now = Instant::now();
+        let pacer = Pacer::new(GAP).with_initial_hold(Duration::from_mins(1));
+        pacer.observe_at(&answer(403, &[("x-ratelimit-remaining", "4700")]), now, 0.0);
+        assert!(pacer.held_until().is_none());
+
+        // The primary reset must be honored even when Retry-After is shorter
+        // and the response omitted the total budget.
+        let mut exhausted = answer(429, &[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "90")]);
+        exhausted.retry_after = Some(2);
+        pacer.observe_at(&exhausted, now, 0.0);
+        assert!(lock(&pacer.state).hold_until.unwrap() >= now + Duration::from_secs(90));
+
+        let secondary = Response::new(403, r#"{"message":"You have exceeded a secondary rate limit."}"#);
+        pacer.release();
+        pacer.observe_at(&secondary, now, 0.0);
+        assert!(lock(&pacer.state).hold_until.unwrap() >= now + Duration::from_mins(1));
+
+        let graph = Response::new(200, r#"{"errors":[{"type":"RATE_LIMITED"}]}"#);
+        pacer.release();
+        pacer.observe_at(&graph, now, 0.0);
+        assert!(pacer.held_until().is_some());
+        pacer.release();
+        let discussion = Response::new(200, r#"{"data":{"body":"RATE_LIMITED"}}"#);
+        pacer.observe_at(&discussion, now, 0.0);
+        assert!(pacer.held_until().is_none());
     }
 
     #[test]

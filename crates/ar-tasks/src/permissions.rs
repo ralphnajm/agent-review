@@ -71,7 +71,10 @@ pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
         tasks.get(id).ok_or(Refused::NotFound(id))?;
     }
     if let Some(id) = op.review() {
-        tasks.review(id).ok_or(Refused::NoReview(ReviewRef::Id(id)))?;
+        let review = tasks.review(id).ok_or(Refused::NoReview(ReviewRef::Id(id)))?;
+        if review.remote.is_some() {
+            return Err(Refused::NotAllowed(format!("{} is a read-only hosted review", review.key())));
+        }
     }
     for id in referenced(&op) {
         tasks.get(id).ok_or(Refused::NotFound(id))?;

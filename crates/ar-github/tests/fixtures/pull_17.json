@@ -1,0 +1,153 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "id": "PR_demo_17",
+        "number": 17,
+        "url": "https://github.com/fixture/demo/pull/17",
+        "title": "Import the demo patch",
+        "body": "An imported pull request.",
+        "state": "OPEN",
+        "isDraft": false,
+        "createdAt": "2026-12-11T12:06:00Z",
+        "updatedAt": "2026-12-11T12:15:00Z",
+        "author": {
+          "id": "U_grace",
+          "login": "grace",
+          "name": "Grace Hopper",
+          "url": "https://github.com/grace",
+          "avatarUrl": null,
+          "email": ""
+        },
+        "headRefName": "github-feature",
+        "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "baseRefName": "main",
+        "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "mergeCommit": null,
+        "mergedAt": null,
+        "reviewDecision": null,
+        "statusCheckRollup": {
+          "state": "PENDING"
+        },
+        "assignees": {
+          "nodes": []
+        },
+        "reviewRequests": {
+          "nodes": [
+            {
+              "requestedReviewer": {
+                "id": "U_ada",
+                "login": "ada",
+                "name": "Ada Lovelace",
+                "url": "https://github.com/ada",
+                "avatarUrl": null,
+                "email": "",
+                "__typename": "User"
+              }
+            },
+            {
+              "requestedReviewer": {
+                "__typename": "Team"
+              }
+            }
+          ]
+        },
+        "latestOpinionatedReviews": {
+          "nodes": []
+        },
+        "reviews": {
+          "nodes": [
+            {
+              "id": "PRR_first",
+              "url": "https://github.com/fixture/demo/pull/17#pullrequestreview-1",
+              "body": "The patch is ready to look at.",
+              "author": {
+                "id": "U_pat",
+                "login": "pat",
+                "name": "Pat Contributor",
+                "url": "https://github.com/pat",
+                "avatarUrl": null,
+                "email": ""
+              },
+              "submittedAt": "2026-12-11T12:10:00Z",
+              "createdAt": "2026-12-11T12:09:00Z",
+              "state": "APPROVED"
+            }
+          ]
+        },
+        "reviewThreads": {
+          "nodes": [
+            {
+              "id": "PRRT_first",
+              "path": "README.md",
+              "line": 5,
+              "startLine": 4,
+              "originalLine": 5,
+              "originalStartLine": 4,
+              "diffSide": "RIGHT",
+              "startDiffSide": "RIGHT",
+              "isResolved": true,
+              "isOutdated": false,
+              "comments": {
+                "nodes": [
+                  {
+                    "id": "PRRC_first",
+                    "url": "https://github.com/fixture/demo/pull/17#comment-PRRC_first",
+                    "body": "Keep this explanation with the change.",
+                    "author": {
+                      "id": "U_pat",
+                      "login": "pat",
+                      "name": "Pat Contributor",
+                      "url": "https://github.com/pat",
+                      "avatarUrl": null,
+                      "email": ""
+                    },
+                    "createdAt": "2026-12-11T12:10:00Z",
+                    "state": "SUBMITTED",
+                    "pullRequestReview": {
+                      "id": "PRR_first"
+                    }
+                  },
+                  {
+                    "id": "PRRC_reply",
+                    "url": "https://github.com/fixture/demo/pull/17#comment-PRRC_reply",
+                    "body": "Agreed.",
+                    "author": {
+                      "id": "U_grace",
+                      "login": "grace",
+                      "name": "Grace Hopper",
+                      "url": "https://github.com/grace",
+                      "avatarUrl": null,
+                      "email": ""
+                    },
+                    "createdAt": "2026-12-11T12:11:00Z",
+                    "state": "SUBMITTED",
+                    "pullRequestReview": null
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "comments": {
+          "nodes": [
+            {
+              "id": "IC_first",
+              "url": "https://github.com/fixture/demo/pull/17#comment-IC_first",
+              "body": "Ready for a second look.",
+              "author": {
+                "id": "U_grace",
+                "login": "grace",
+                "name": "Grace Hopper",
+                "url": "https://github.com/grace",
+                "avatarUrl": null,
+                "email": ""
+              },
+              "createdAt": "2026-12-11T12:12:00Z"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -16,7 +16,7 @@ use github::{Account, Repository};
 
 /// The GitHub repository a folder's `origin` is, as `owner/name`, if it's on github.com.
 pub fn github_repository(folder: &Path) -> Option<String> {
-    let repository = github::repository(folder)?;
+    let repository = github::origin(folder)?;
     Some(format!("{}/{}", repository.owner, repository.name))
 }
 

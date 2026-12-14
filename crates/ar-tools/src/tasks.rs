@@ -1571,6 +1571,7 @@ fn review_heading(review: &CodeReview) -> String {
     let on = match &review.on {
         ReviewOn::Ticket { ticket } => format!("Ticket {ticket}"),
         ReviewOn::Thread { thread } => format!("Thread {}", thread.id),
+        ReviewOn::Unlinked => "Unlinked".to_owned(),
     };
     let state = match review.state() {
         ReviewState::WaitingOnReviewer => "open".to_owned(),

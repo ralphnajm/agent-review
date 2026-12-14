@@ -142,6 +142,8 @@ pub enum ReviewOn {
     Ticket { ticket: TaskId },
     /// The thread that asked for it, which works on no ticket.
     Thread { thread: ThreadRef },
+    /// A hosted review without a ticket.
+    Unlinked,
 }
 
 /// Where a review stands in its life: open, or ended (answered or merged),
@@ -153,6 +155,27 @@ pub enum ReviewStatus {
     Open,
     Closed,
     Cancelled,
+}
+
+/// The rolled-up status of the checks on a hosted review's head.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewChecks {
+    #[default]
+    None,
+    Passing,
+    Failing,
+    Running,
+}
+
+/// Details the host supplies for a pull request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostedReview {
+    pub number: u64,
+    pub draft: bool,
+    pub checks: ReviewChecks,
+    /// Whether this open review belongs to the connection's chosen scope.
+    pub in_scope: bool,
 }
 
 /// A code review.
@@ -199,7 +222,7 @@ impl CodeReview {
     pub fn ticket(&self) -> Option<TaskId> {
         match &self.on {
             ReviewOn::Ticket { ticket } => Some(*ticket),
-            ReviewOn::Thread { .. } => None,
+            ReviewOn::Thread { .. } | ReviewOn::Unlinked => None,
         }
     }
 
@@ -230,6 +253,15 @@ impl CodeReview {
         }
     }
 
+    /// The host can mark an open review as a draft while its author works on it.
+    pub fn state_label(&self) -> String {
+        if self.is_open() && self.request.hosted.as_ref().is_some_and(|pr| pr.draft) {
+            "Draft".to_owned()
+        } else {
+            self.state().label()
+        }
+    }
+
     /// Whether it's open and waits on its reviewer.
     pub fn awaits_reviewer(&self) -> bool {
         self.state() == ReviewState::WaitingOnReviewer
@@ -243,6 +275,10 @@ impl CodeReview {
 
     /// Whether it waits on `party`: open, the reviewers' turn, and they're one.
     pub fn awaits(&self, party: &Party) -> bool {
+        if self.request.hosted.is_some() && self.is_open() && self.request.waiting_on == WaitingOn::Author {
+            return !self.request.hosted.as_ref().is_some_and(|pr| pr.draft)
+                && self.created_by.party().as_ref() == Some(party);
+        }
         self.awaits_reviewer() && self.has_reviewer(party)
     }
 
@@ -270,7 +306,7 @@ impl CodeReview {
         let Actor::Agent { thread } = actor else { return false };
         let on = match &self.on {
             ReviewOn::Thread { thread } => Some(thread),
-            ReviewOn::Ticket { .. } => None,
+            ReviewOn::Ticket { .. } | ReviewOn::Unlinked => None,
         };
         [self.requester.as_ref(), on, working].into_iter().flatten().any(|author| author == thread)
     }

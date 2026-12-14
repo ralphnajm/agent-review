@@ -1,0 +1,28 @@
+[
+  {
+    "number": 19,
+    "updated_at": "2026-12-11T12:15:00Z",
+    "state": "open",
+    "head": {
+      "ref": "own-branch",
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "base": {
+      "ref": "main",
+      "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  },
+  {
+    "number": 20,
+    "updated_at": "2026-12-11T12:15:00Z",
+    "state": "closed",
+    "head": {
+      "ref": "old-branch",
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "base": {
+      "ref": "main",
+      "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  }
+]

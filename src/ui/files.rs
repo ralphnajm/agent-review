@@ -1596,7 +1596,7 @@ mod tests {
         let screen = window.update(|window, cx| {
             cx.new(|cx| {
                 let id = ar_tasks::ReviewId(1);
-                crate::ui::review::ReviewScreen::new(id, None, None, reviews, &folder, window, cx)
+                crate::ui::review::ReviewScreen::new(id, None, reviews, &folder, window, cx)
             })
         });
         drop(folder);

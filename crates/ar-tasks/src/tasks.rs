@@ -674,10 +674,10 @@ impl Tasks {
         self.records().filter_map(|task| task.threads.executing.as_ref())
     }
 
-    /// Every review there is to see, oldest first: those on a thread, and
-    /// those on a ticket that isn't deleted.
+    /// Every review there is to see, oldest first. Hosted reviews remain visible
+    /// while a linked ticket is in the trash.
     pub fn reviews(&self) -> impl Iterator<Item = &CodeReview> {
-        self.reviews.values().filter(|review| review.ticket().is_none_or(|ticket| self.get(ticket).is_some()))
+        self.reviews.values().filter(|review| self.review_visible(review))
     }
 
     /// Every review kept, those of deleted tickets too.
@@ -692,7 +692,11 @@ impl Tasks {
 
     /// Review `id`, if there's one to see.
     pub fn review(&self, id: ReviewId) -> Option<&CodeReview> {
-        self.reviews.get(&id).filter(|review| review.ticket().is_none_or(|ticket| self.get(ticket).is_some()))
+        self.reviews.get(&id).filter(|review| self.review_visible(review))
+    }
+
+    fn review_visible(&self, review: &CodeReview) -> bool {
+        review.remote.is_some() || review.ticket().is_none_or(|ticket| self.get(ticket).is_some())
     }
 
     /// The review `name` names: by its id, or by the task id it had when
@@ -763,6 +767,7 @@ impl Tasks {
         let ticket_open = match on {
             ReviewOn::Ticket { ticket } => self.get(*ticket).is_none_or(Task::is_open),
             ReviewOn::Thread { .. } => true,
+            ReviewOn::Unlinked => false,
         };
         open.or_else(|| reviews.pop().filter(|last| ticket_open && last.request.awaits_merge()))
     }
@@ -773,6 +778,7 @@ impl Tasks {
         let review = self.reviews.get(&id)?;
         review.requester.clone().or_else(|| match &review.on {
             ReviewOn::Thread { thread } => Some(thread.clone()),
+            ReviewOn::Unlinked => None,
             ReviewOn::Ticket { ticket } => self.get(*ticket).and_then(|ticket| ticket.threads.executing.clone()),
         })
     }
@@ -1313,6 +1319,9 @@ impl Run<'_> {
         // What the git connector pins for it, once it's recorded.
         let pin = new.pin.take();
         if let Some(current) = self.tasks.review_for_request(&on) {
+            if current.remote.is_some() {
+                return Err(Refused::NotAllowed(format!("{} is a read-only hosted review", current.key())));
+            }
             let id = current.id;
             let request = std::mem::take(&mut new.request);
             // A request naming its head branch says where: the review's git is read there from now on.
@@ -2196,7 +2205,7 @@ impl Run<'_> {
                 self.move_to(child, Status::Cancelled, Some(Cause::ParentCancelled { parent: id }));
             }
             // Its review won't be answered.
-            if let Some(review) = self.tasks.open_review_of(id).map(|review| review.id) {
+            if let Some(review) = self.tasks.open_review_of(id).filter(|r| r.remote.is_none()).map(|review| review.id) {
                 self.cancel_review(review);
             }
         }

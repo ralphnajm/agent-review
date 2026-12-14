@@ -14,7 +14,6 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use crate::ui::host_mark::host_mark;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_tasks::model::ReviewState;
 use ar_tasks::{CodeReview, Host, ReviewId, Tasks, review_activity};
 
 /// Which section of the Reviews screen a review belongs in.
@@ -39,7 +38,7 @@ pub struct ReviewRow {
     pub ticket_key: Option<String>,
     /// Who asked for it: the thread's title, or the actor.
     pub requester: Option<String>,
-    pub state: ReviewState,
+    pub state_label: String,
     pub open_threads: usize,
     /// When it last moved, in Unix seconds.
     pub activity: i64,
@@ -55,7 +54,7 @@ impl ReviewRow {
             repo: review.repo.as_deref().map(folder_name),
             ticket_key: review.ticket().map(|ticket| tasks.key_of(ticket)),
             requester,
-            state: review.state(),
+            state_label: review.state_label(),
             open_threads: review.request.open_threads().count(),
             activity: review_activity(review),
         }
@@ -83,7 +82,7 @@ impl ReviewRow {
             self.repo.clone(),
             self.ticket_key.clone(),
             self.requester.clone(),
-            Some(self.state.label()),
+            Some(self.state_label.clone()),
         ]
         .into_iter()
         .flatten()
@@ -158,7 +157,7 @@ mod tests {
             repo: repo.map(Into::into),
             ticket_key: ticket.map(Into::into),
             requester: requester.map(Into::into),
-            state: ReviewState::WaitingOnReviewer,
+            state_label: ar_tasks::model::ReviewState::WaitingOnReviewer.label(),
             open_threads: 0,
             activity: 0,
         }
@@ -166,7 +165,7 @@ mod tests {
 
     #[test]
     fn second_line_leads_with_key_and_time() {
-        let state = ReviewState::WaitingOnReviewer.label();
+        let state = ar_tasks::model::ReviewState::WaitingOnReviewer.label();
         let full = row(Some("wg"), Some("AH-291"), Some("Do you have linear access?"));
         assert_eq!(
             full.meta("now".into()),

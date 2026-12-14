@@ -72,12 +72,10 @@ pub enum ViewStatus {
 fn viewed_status<'a>(
     mut marks: impl DoubleEndedIterator<Item = &'a Mark>,
     blob: &str,
-    on: &ReviewOn,
-    on_of: impl Fn(ReviewRef) -> Option<ReviewOn>,
+    applies: impl Fn(ReviewRef) -> bool,
 ) -> ViewStatus {
     // A mark names its review as it was named then: by its id, or the task id it had.
-    let latest =
-        marks.rfind(|mark| mark.review.as_deref().and_then(|id| id.parse().ok()).and_then(&on_of).as_ref() == Some(on));
+    let latest = marks.rfind(|mark| mark.review.as_deref().and_then(|id| id.parse().ok()).is_some_and(&applies));
     match latest {
         Some(mark) if mark.reviewed && mark.blob == blob => ViewStatus::Viewed,
         Some(mark) if mark.reviewed => ViewStatus::Changed,
@@ -182,11 +180,6 @@ impl Reviews {
         Some(&self.get(id)?.request)
     }
 
-    /// Whether review `id` still takes comments and an answer.
-    pub fn is_open(&self, id: ReviewId) -> bool {
-        self.get(id).is_some_and(|review| review.state().is_open())
-    }
-
     /// Viewed status on this ticket: a mark made on a version of the file
     /// stands for that version through the review's updates.
     pub fn viewed_status(&self, id: ReviewId, path: &str, blob: Option<&str>) -> ViewStatus {
@@ -194,8 +187,9 @@ impl Reviews {
         let Some(marks) = review.repo.as_ref().and_then(|repo| self.marks.get(&repo_key(repo))) else {
             return ViewStatus::Unviewed;
         };
-        viewed_status(marks.history(path), blob, &review.on, |marked| {
-            self.named(marked).map(|marked| marked.on.clone())
+        viewed_status(marks.history(path), blob, |marked| {
+            self.named(marked)
+                .is_some_and(|marked| marked.id == id || (review.on != ReviewOn::Unlinked && marked.on == review.on))
         })
     }
 
@@ -396,13 +390,10 @@ mod tests {
     #[test]
     fn viewed_carries_over_by_blob_on_the_same_ticket_until_unmarked() {
         let path = "src/file.rs";
-        let ticket = ReviewOn::Ticket { ticket: TaskId(1) };
         let status = |marks: &Marks, blob| {
-            viewed_status(marks.history(path), blob, &ticket, |review| match review {
+            viewed_status(marks.history(path), blob, |review| {
                 // A mark from when reviews were tasks names the review by the task id it had.
-                ReviewRef::Id(ReviewId(2)) | ReviewRef::Task(TaskId(3)) => Some(ticket.clone()),
-                ReviewRef::Id(ReviewId(5)) => Some(ReviewOn::Ticket { ticket: TaskId(4) }),
-                _ => None,
+                matches!(review, ReviewRef::Id(ReviewId(2)) | ReviewRef::Task(TaskId(3)))
             })
         };
         let mark = |review: &str, blob: &str, reviewed| Mark {

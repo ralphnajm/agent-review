@@ -294,6 +294,10 @@ impl Worker<'_> {
                 self.pull_failures = 0;
                 self.plan_pull(true);
             }
+            Err(SyncError::RetryAfter { delay, message }) => {
+                self.pull_retry = Some(after(delay.max(Duration::from_secs(1))));
+                self.set_status(ConnectorStatus::Error { message })?;
+            }
             Err(SyncError::Failed(message)) => {
                 self.pull_failures = self.pull_failures.saturating_add(1);
                 self.pull_retry = Some(after(self.schedule.backoff.delay(self.pull_failures)));
@@ -335,7 +339,9 @@ impl Worker<'_> {
             Ok(Outcome::Done | Outcome::AlreadyApplied) => {
                 self.finish(id, "done", attempts, 0, self.synced_state(self.state.cursor.clone()))
             }
-            Ok(Outcome::RetryAfter { delay, message }) => self.retry(id, attempts, delay, message),
+            Ok(Outcome::RetryAfter { delay, message }) | Err(SyncError::RetryAfter { delay, message }) => {
+                self.retry(id, attempts, delay, message)
+            }
             Ok(Outcome::Rejected { message }) => self.reject(id, attempts, message),
             Err(SyncError::Failed(message)) => self.retry(id, attempts, Duration::ZERO, message),
             Err(error) => {
@@ -377,7 +383,7 @@ impl Worker<'_> {
         match error {
             SyncError::Offline => ConnectorStatus::Offline,
             SyncError::NeedsSignIn => ConnectorStatus::NeedsSignIn,
-            SyncError::Failed(message) => ConnectorStatus::Error { message },
+            SyncError::Failed(message) | SyncError::RetryAfter { message, .. } => ConnectorStatus::Error { message },
         }
     }
 

@@ -12,6 +12,7 @@
 //! [`TaskAction`]: crate::TaskAction
 
 pub mod linear_edits;
+pub mod reviews;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -181,6 +182,8 @@ pub fn open_remote_ids_in(read: &Reader<'_>, host: Host, scopes: &BTreeSet<Strin
 pub enum HostedAction {
     /// Upsert one page (its connector alone); made with [`HostedAction::store`].
     Store(Box<Pulled>),
+    /// Upsert pull requests as reviews.
+    StoreReviews(Box<reviews::PulledReviews>),
     /// Ask for hosted ticket `task` to be read again now (the user, or the app).
     Refresh { task: TaskId },
 }
@@ -195,12 +198,14 @@ impl Action for HostedAction {
     fn name(&self) -> &'static str {
         match self {
             Self::Store(_) => "hosted.store",
+            Self::StoreReviews(_) => "hosted.store_reviews",
             Self::Refresh { .. } => "hosted.refresh",
         }
     }
 
     fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
         match self {
+            Self::StoreReviews(pulled) => reviews::store(tx, pulled),
             Self::Store(pulled) => {
                 let host = pulled.host;
                 let connector = matches!(tx.actor(), DataActor::Connector { name } if name == host.key());
@@ -246,7 +251,7 @@ fn store(tx: &mut Tx<'_>, host: Host, pulled: &Pulled) -> Result<(), Refused> {
     if conn != before {
         tx.put(&conn);
     }
-    let people = store_people(tx, host, pulled)?;
+    let people = store_people(tx, host, &pulled.people, pulled.viewer.as_ref())?;
     // What a page asked before its team was turned off is not stored.
     let tickets: Vec<&PulledTicket> = pulled
         .tickets
@@ -313,13 +318,18 @@ fn learn_states(conn: &mut Connection, pulled: &Pulled) {
 /// Our people by the ids of their accounts on `host`.
 type People = BTreeMap<String, String>;
 
-fn store_people(tx: &mut Tx<'_>, host: Host, pulled: &Pulled) -> Result<People, Refused> {
+fn store_people(
+    tx: &mut Tx<'_>,
+    host: Host,
+    people: &[PulledPerson],
+    viewer: Option<&PulledPerson>,
+) -> Result<People, Refused> {
     let mut stored = tx.read().all::<Person>().map_err(invalid)?;
     let mut taken: BTreeSet<String> = stored.iter().map(|person| person.id.clone()).collect();
     taken.insert(crate::model::OPERATOR.to_owned());
 
     // The viewer is the operator.
-    if let Some(viewer) = &pulled.viewer {
+    if let Some(viewer) = viewer {
         let at = stored.iter().position(Person::is_operator);
         let mut operator = at.map_or_else(Person::operator, |at| stored[at].clone());
         let account = account_of(viewer);
@@ -340,9 +350,9 @@ fn store_people(tx: &mut Tx<'_>, host: Host, pulled: &Pulled) -> Result<People, 
             }
         }
     }
-    let viewer_id = pulled.viewer.as_ref().map(|viewer| viewer.id.as_str());
+    let viewer_id = viewer.map(|viewer| viewer.id.as_str());
 
-    for found in &pulled.people {
+    for found in people {
         if Some(found.id.as_str()) == viewer_id {
             continue;
         }
@@ -416,7 +426,7 @@ fn unique_id(name: &str, taken: &mut BTreeSet<String>) -> String {
         }
     }
     let slug = slug.trim_end_matches('-');
-    let base = if slug.is_empty() { "linear-user" } else { slug };
+    let base = if slug.is_empty() { "user" } else { slug };
     let mut id = base.to_owned();
     let mut n = 1;
     while !taken.insert(id.clone()) {

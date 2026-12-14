@@ -1,0 +1,51 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "id": "PR_demo_18",
+        "number": 18,
+        "url": "https://github.com/fixture/demo/pull/18",
+        "title": "A draft from another contributor",
+        "body": "An imported pull request.",
+        "state": "OPEN",
+        "isDraft": true,
+        "createdAt": "2026-12-11T12:06:00Z",
+        "updatedAt": "2026-12-11T12:15:00Z",
+        "author": {
+          "id": "U_pat",
+          "login": "pat",
+          "name": "Pat Contributor",
+          "url": "https://github.com/pat",
+          "avatarUrl": null,
+          "email": ""
+        },
+        "headRefName": "unrelated",
+        "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "baseRefName": "main",
+        "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "mergeCommit": null,
+        "mergedAt": null,
+        "reviewDecision": null,
+        "statusCheckRollup": null,
+        "assignees": {
+          "nodes": []
+        },
+        "reviewRequests": {
+          "nodes": []
+        },
+        "latestOpinionatedReviews": {
+          "nodes": []
+        },
+        "reviews": {
+          "nodes": []
+        },
+        "reviewThreads": {
+          "nodes": []
+        },
+        "comments": {
+          "nodes": []
+        }
+      }
+    }
+  }
+}

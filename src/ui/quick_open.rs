@@ -724,7 +724,7 @@ impl WorkspaceView {
             .map(|review| {
                 let mut row = Row::new(Target::Review(review.id), review.title.clone())
                     .key(review.key.clone())
-                    .detail(review.state.label());
+                    .detail(review.state_label.clone());
                 if let Some(repo) = &review.repo {
                     row = row.repo(repo.clone());
                 }

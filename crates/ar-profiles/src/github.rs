@@ -72,6 +72,10 @@ pub(crate) fn git(repo: &Path, args: &[&str]) -> Option<String> {
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+pub(crate) fn origin(repo: &Path) -> Option<Repository> {
+    parse_remote(&git(repo, &["config", "--get", "remote.origin.url"])?)
+}
+
 pub(crate) fn repository(repo: &Path) -> Option<Repository> {
     let remotes = git(repo, &["remote", "-v"])?;
     let mut github = remotes.lines().filter_map(|line| {

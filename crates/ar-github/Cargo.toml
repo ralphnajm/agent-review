@@ -3,7 +3,7 @@ name = "ar-github"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
-description = "GitHub: its REST API, and the connector that checks the connection"
+description = "GitHub: pull requests and the connection that syncs them"
 license = "MIT"
 publish = false
 
@@ -12,6 +12,8 @@ ar-data = { path = "../ar-data" }
 ar-http = { path = "../ar-http" }
 ar-profiles = { path = "../ar-profiles" }
 ar-tasks = { path = "../ar-tasks" }
+serde.workspace = true
+jiff.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 

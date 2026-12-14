@@ -612,7 +612,7 @@ pub fn review_card(name: ReviewRef, tasks: &Tasks, names: &Names<'_>, facts: &Re
             let title = tasks.get(*ticket).map_or("Deleted", |ticket| ticket.title.as_str());
             lines.push(fact("Ticket", format!("{} {title}", tasks.key_of(*ticket))));
         }
-        ReviewOn::Thread { .. } => {}
+        ReviewOn::Thread { .. } | ReviewOn::Unlinked => {}
     }
     let files = request.changed_files().len();
     if files > 0 {

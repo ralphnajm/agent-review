@@ -1,0 +1,75 @@
+# GitHub pull requests use the recorded HTTP fixture and a private Git remote.
+# The clone starts with no objects from the PR's head and no corresponding local branch.
+# setup: git clone -q "$REPO" "$XDG/../github-source" && git -C "$XDG/../github-source" checkout -qb github-feature
+# setup: printf '\nThe GitHub pull request adds this line.\nSecond line of the patch.\n' >> "$XDG/../github-source/README.md" && git -C "$XDG/../github-source" commit -qam "A GitHub change"
+# setup: git -C "$XDG/../github-source" update-ref refs/pull/17/head HEAD && git -C "$XDG/../github-source" config uploadpack.allowReachableSHA1InWant true
+# setup: git -C "$REPO" remote add origin https://github.com/fixture/demo.git && git -C "$REPO" config "url.$XDG/../github-source.insteadOf" https://github.com/fixture/demo.git
+# setup: mkdir -p "$XDG/state" && printf initial > "$XDG/state/github-stage" && printf '%s %s\n' "$(git -C "$XDG/../github-source" rev-parse HEAD)" "$(git -C "$REPO" rev-parse main)" > "$XDG/state/github-commits"
+# setup: touch "$XDG/state/github-limit-once"
+# setup: printf '#!/bin/sh\n[ "$1 $2" = "auth token" ] && { echo ghp_fixture; exit 0; }\nexit 1\n' > "$XDG/../bin/gh"
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: GIT_ALLOW_PROTOCOL=file
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+window
+within 30 entity review remote.key=demo#17 on.type=unlinked request.hosted.checks=running
+file state/fake-github.ops limited 18
+within 30 entity review remote.key=demo#19 created_by.type=operator request.waiting_on=author
+# A secondary limit with requests still available pauses the queue. The list
+# and completed PR are not read again, and the next page is still visited.
+sh test "$(grep -c '^page 1$' "$XDG/state/fake-github.ops")" = 1 && test "$(grep -c '^page 2$' "$XDG/state/fake-github.ops")" = 1
+sh test "$(grep -c '^17$' "$XDG/state/fake-github.ops")" = 1
+sh python3 -c 'import sys; lines = open(sys.argv[1]).read().splitlines(); limited = next(int(line.split()[-1]) for line in lines if line.startswith("limited 18 ")); resumed = next(int(line.split()[-1]) for line in lines if line.startswith("read 18 ")); assert resumed - limited >= 2_000_000_000' "$XDG/state/fake-github.ops"
+sh python3 -c 'import sys; times = [int(line) for line in open(sys.argv[1])]; assert len(times) >= 8; assert min(b-a for a,b in zip(times,times[1:])) >= 350_000_000' "$XDG/state/fake-github.times"
+noentity review remote.key=demo#18
+noentity review remote.key=demo#20
+entity person id=operator accounts.github.login=ada
+entity person accounts.github.login=grace name="Grace Hopper"
+sql SELECT json_extract(body, '$.request.threads[0].resolved') || ' ' || json_array_length(json_extract(body, '$.request.threads[0].comments')) FROM entities WHERE kind = 'review' AND json_extract(body, '$.remote.key') = 'demo#17' => 1 2
+sql SELECT count(*) FROM entities, json_each(body, '$.request.timeline') WHERE kind = 'review' AND json_extract(body, '$.remote.key') = 'demo#17' AND json_extract(value, '$.event') IN ('submitted', 'comment') => 2
+# Sync now uses the ETag and does not reread any of the unchanged pull requests.
+click Sync now
+file state/fake-github.ops 304
+sh test "$(grep -c '^17$' "$XDG/state/fake-github.ops")" = 1
+# One changed pull request causes one full read and updates its checks and conversation.
+sh printf updated > "$XDG/state/github-stage"
+click Sync now
+within 30 entity review remote.key=demo#17 request.hosted.checks=passing
+sh test "$(grep -c '^17$' "$XDG/state/fake-github.ops")" = 2
+sh test "$(grep -c '^18$' "$XDG/state/fake-github.ops")" = 1
+click Involving me
+click All open
+within 30 entity review remote.key=demo#18 request.hosted.draft=true
+noentity review remote.key=demo#20
+# Prepare an unrelated local ticket, then link it from the review.
+click Conversations
+click 835 444
+type GitHub pull fixture chat
+key Return
+item OK: GitHub pull fixture chat
+sh python3 scripts/mcp-call.py "GitHub pull fixture chat" task_create '{"title":"Ticket for the patch"}'
+entity task id=t1
+click Reviews
+text Waiting on you · 2
+text demo#17 Import the demo patch
+key j
+key Return
+text Checks passing
+notext Approve
+notext Add reviewer
+notext Comment
+click Link to ticket
+type AH-1
+click Link ticket
+entity review remote.key=demo#17 on.ticket=t1
+entity task id=t1 status=in_review
+notext Link to ticket
+click Files
+text 0 / 1 viewed
+within 30 sql SELECT json_extract(g.body, '$.files[0].path') FROM entities r JOIN entities g ON g.kind = 'review_git' AND g.id = r.id WHERE r.kind = 'review' AND json_extract(r.body, '$.remote.key') = 'demo#17' => README.md
+# The imported comparison created only the app's two refs for each review.
+sh test "$(git -C "$REPO" for-each-ref --format='%(refname)' refs/heads refs/remotes refs/tags)" = refs/heads/main
+sh read -r head base < "$XDG/state/github-commits"; ref="$(git -C "$REPO" for-each-ref --format='%(refname)' refs/agent-hub/reviews | head -1)"; test "$(git -C "$REPO" rev-parse "${ref%/*}/head")" = "$head" && test "$(git -C "$REPO" rev-parse "${ref%/*}/base")" = "$base" && test "$(git -C "$REPO" rev-parse refs/heads/main)" = "$base"
+sh test ! -f "$REPO/.git/FETCH_HEAD"
+shot hosted-diff

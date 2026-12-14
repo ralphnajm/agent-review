@@ -181,7 +181,7 @@ impl Tasks {
     /// Every review there is to see, by who it waits on, newest activity first.
     pub fn review_inbox(&self) -> ReviewInbox<'_> {
         let mut inbox = ReviewInbox::default();
-        for review in self.reviews() {
+        for review in self.reviews().filter(|review| review.request.hosted.as_ref().is_none_or(|pr| pr.in_scope)) {
             if review.awaits_operator() {
                 inbox.waiting_on_you.push(review);
             } else if review.is_open() {

@@ -215,6 +215,9 @@ pub struct Connection {
     /// Whether the token came from the GitHub CLI rather than the keyring.
     #[serde(default)]
     pub from_cli: bool,
+    /// An explicit refresh, including those requested when the app regains focus.
+    #[serde(default)]
+    pub refresh: u64,
     /// Off after Disconnect, until a token is saved or the user connects again.
     pub on: bool,
 }
@@ -283,6 +286,7 @@ impl Connection {
             token_error: None,
             from_cli: false,
             on: true,
+            refresh: 0,
         }
     }
 
@@ -311,6 +315,10 @@ pub enum ConnectionAction {
     },
     /// Check `host` now. Connects again after Disconnect.
     SyncNow {
+        host: Host,
+    },
+    /// Refresh an existing connection, leaving it off if disconnected.
+    Refresh {
         host: Host,
     },
     /// Stop syncing through `host`. What was synced stays, and so does what was chosen.
@@ -365,6 +373,7 @@ impl ConnectionAction {
             Self::TokenSaved { host }
             | Self::SyncNow { host }
             | Self::Disconnect { host }
+            | Self::Refresh { host }
             | Self::SetTeam { host, .. }
             | Self::SetRepo { host, .. }
             | Self::SetPullRequests { host, .. }
@@ -381,6 +390,7 @@ impl Action for ConnectionAction {
             Self::TokenSaved { .. } => "connection.token_saved",
             Self::SyncNow { .. } => "connection.sync_now",
             Self::Disconnect { .. } => "connection.disconnect",
+            Self::Refresh { .. } => "connection.refresh",
             Self::SetTeam { .. } => "connection.set_team",
             Self::SetStateIn { .. } => "connection.set_state_in",
             Self::SetStateOut { .. } => "connection.set_state_out",
@@ -408,10 +418,16 @@ impl Action for ConnectionAction {
             Self::TokenSaved { .. } | Self::SyncNow { .. } => {
                 let mut now = changed.unwrap_or_else(|| Connection::new(host));
                 now.on = true;
+                now.refresh = now.refresh.saturating_add(1);
                 if matches!(self, Self::TokenSaved { .. }) {
                     now.token_error = None;
                 }
                 changed = Some(now);
+            }
+            Self::Refresh { .. } => {
+                if let Some(now) = changed.as_mut().filter(|now| now.on) {
+                    now.refresh = now.refresh.saturating_add(1);
+                }
             }
             Self::Disconnect { .. } => {
                 if let Some(now) = changed.as_mut() {

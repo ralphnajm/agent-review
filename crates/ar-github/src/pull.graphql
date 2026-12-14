@@ -1,0 +1,33 @@
+query PullRequest($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      id number url title body state isDraft createdAt updatedAt author { ...Person }
+      headRefName headRefOid baseRefName baseRefOid
+      mergeCommit { oid messageHeadline }
+      mergedAt
+      reviewDecision
+      statusCheckRollup { state }
+      assignees(first: 25) { nodes { ...Person } }
+      reviewRequests(first: 25) { nodes { requestedReviewer { __typename ... on User { ...Person } } } }
+      latestOpinionatedReviews(first: 100) { nodes { state } }
+      reviews(first: 50, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) {
+        nodes { id url body author { ...Person } submittedAt createdAt state }
+      }
+      reviewThreads(first: 50) {
+        nodes {
+          id path line startLine originalLine originalStartLine diffSide startDiffSide isResolved isOutdated
+          comments(first: 25) {
+            nodes { id url body author { ...Person } createdAt state pullRequestReview { id } }
+          }
+        }
+      }
+      comments(first: 50) { nodes { id url body author { ...Person } createdAt } }
+    }
+  }
+}
+
+fragment Person on Actor {
+  login url avatarUrl
+  ... on Node { id }
+  ... on User { name email }
+}

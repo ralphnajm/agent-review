@@ -29,11 +29,13 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
+use gpui_component::dialog::{Confirm, DialogFooter};
 use gpui_component::diff::{
     DiffAnnotation, DiffDecoration, DiffEvent, DiffFile, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::notification::Notification;
 use gpui_component::scroll::Scrollbar;
 use gpui_component::text::TextView;
 use gpui_component::tooltip::Tooltip;
@@ -61,12 +63,14 @@ use ar_store::git_content::{Content, ContentRequest, GitContentAction};
 use ar_store::threads::relative_time;
 use ar_store::ui_state::ReviewLayout;
 use ar_syntax::Language;
+use ar_tasks::hosted::reviews::LinkReview;
 use ar_tasks::model::{
     Actor, CommentThread, LineComment, LineRange, ReviewChange, ReviewCommit, ReviewEvent, ReviewItem, ReviewRequest,
     ReviewSnapshot, Verdict,
 };
+use ar_tasks::review::ReviewChecks;
 use ar_tasks::review_git::{ReviewGit, ReviewGitAction, ThreadPlace};
-use ar_tasks::{CodeReview, Party, ReviewId, TaskId, ThreadRef};
+use ar_tasks::{CodeReview, Party, ReviewId, ReviewOn, TaskId, ThreadRef};
 
 /// The width of the list of files.
 const FILES_WIDTH: f32 = 300.;
@@ -317,8 +321,12 @@ pub enum Moment<'a> {
 /// and what happened to it, in one stream, oldest first; a commit goes
 /// before what happened at the same second.
 pub fn stream(request: &ReviewRequest) -> Vec<Moment<'_>> {
-    let mut commits: Vec<&ReviewCommit> =
-        request.snapshot.as_ref().map_or_else(Vec::new, |snapshot| snapshot.commits.iter().rev().collect());
+    let commits = request.snapshot.as_ref().map_or(&[][..], |snap| snap.commits.as_slice());
+    stream_with_commits(request, commits)
+}
+
+fn stream_with_commits<'a>(request: &'a ReviewRequest, commits: &'a [ReviewCommit]) -> Vec<Moment<'a>> {
+    let mut commits: Vec<_> = commits.iter().rev().collect();
     commits.sort_by_key(|commit| commit.time);
     let mut commits = commits.into_iter().peekable();
     let mut moments = Vec::new();
@@ -478,8 +486,6 @@ struct ScrollSelection {
 
 pub struct ReviewScreen {
     pub id: ReviewId,
-    /// The ticket the review belongs to.
-    pub ticket: Option<TaskId>,
     /// The thread that asked, and its title.
     thread: Option<(ThreadRef, String)>,
     reviews: Entity<Reviews>,
@@ -545,7 +551,6 @@ impl ReviewScreen {
     /// Review `id`, of the work in `folder`, which `thread` (with its title) asked for.
     pub fn new(
         id: ReviewId,
-        ticket: Option<TaskId>,
         thread: Option<(ThreadRef, String)>,
         reviews: Entity<Reviews>,
         folder: &Entity<Folder>,
@@ -615,7 +620,6 @@ impl ReviewScreen {
         ];
         let mut this = Self {
             id,
-            ticket,
             thread,
             reviews,
             root,
@@ -896,7 +900,11 @@ impl ReviewScreen {
 
     /// Whether the review still takes comments and an answer.
     fn open(&self, cx: &App) -> bool {
-        self.reviews.read(cx).is_open(self.id)
+        self.reviews.read(cx).get(self.id).is_some_and(|r| r.is_open() && r.remote.is_none())
+    }
+
+    fn hosted(&self, cx: &App) -> bool {
+        self.reviews.read(cx).get(self.id).is_some_and(|review| review.remote.is_some())
     }
 
     /// What shows while the git connector hasn't pinned what the review's
@@ -1194,7 +1202,10 @@ impl ReviewScreen {
 
     /// Whether its conversation takes comments: unless it was cancelled, even once it's over.
     fn takes_comments(&self, cx: &App) -> bool {
-        self.reviews.read(cx).get(self.id).is_some_and(|review| review.status != ar_tasks::ReviewStatus::Cancelled)
+        self.reviews
+            .read(cx)
+            .get(self.id)
+            .is_some_and(|review| review.remote.is_none() && review.status != ar_tasks::ReviewStatus::Cancelled)
     }
 
     fn press_answer(&mut self, _: &crate::ui::AnswerReview, window: &mut Window, cx: &mut Context<Self>) {
@@ -1298,7 +1309,11 @@ impl ReviewScreen {
         let title = self.reviews.read(cx).get(self.id).map_or_default(|task| task.title.clone());
         let hosted =
             self.reviews.read(cx).get(self.id).and_then(|review| review.remote.clone().map(|r| (r, review.key())));
-        let ticket_key = self.ticket.map(|ticket| self.reviews.read(cx).ticket_key(ticket));
+        let ticket = self.reviews.read(cx).get(self.id).and_then(CodeReview::ticket);
+        let ticket_key = ticket.map(|id| self.reviews.read(cx).ticket_key(id));
+        let checks = self.reviews.read(cx).get(self.id).and_then(|r| {
+            Some((r.request.hosted.as_ref()?.checks, format!("{}/checks", r.remote.as_ref()?.url.as_deref()?)))
+        });
         h_flex()
             .flex_1()
             .min_w_0()
@@ -1320,7 +1335,7 @@ impl ReviewScreen {
                     .min_w_0()
                     .gap_1p5()
                     .text_color(theme.muted_foreground)
-                    .children(self.ticket.map(|ticket| {
+                    .children(ticket.map(|ticket| {
                         h_flex()
                             .flex_none()
                             .gap_1p5()
@@ -1346,6 +1361,21 @@ impl ReviewScreen {
                             .child(SharedString::from(title)),
                     ),
             )
+            .children(checks.map(|(checks, url)| {
+                let (glyph, color, label) = match checks {
+                    ReviewChecks::Passing => (IconName::CircleCheck, theme.success, "Checks passing"),
+                    ReviewChecks::Failing => (IconName::CircleX, theme.danger, "Checks failing"),
+                    ReviewChecks::Running => (IconName::CircleDot, theme.warning, "Checks running"),
+                    ReviewChecks::None => (IconName::CircleDashed, theme.muted_foreground, "No checks"),
+                };
+                Button::new("review-checks")
+                    .icon(icon(glyph, IconSize::Sm).text_color(color))
+                    .ghost()
+                    .small()
+                    .accessibility_label(label)
+                    .tooltip(label)
+                    .on_click(move |_, _, cx| cx.open_url(&url))
+            }))
             .children(hosted.map(|(remote, key)| crate::ui::host_mark::host_chip("review-host".into(), &remote, &key)))
             .into_any_element()
     }
@@ -1499,7 +1529,68 @@ impl ReviewScreen {
                         .on_click(cx.listener(|this, _, _, cx| this.answer_round(cx))),
                 )
             })
+            .when(task.as_ref().is_some_and(|r| r.remote.is_some() && r.on == ReviewOn::Unlinked), |this| {
+                this.child(
+                    Button::new("link-review-ticket")
+                        .icon(icon(IconName::Link, IconSize::Sm))
+                        .label("Link to ticket")
+                        .ghost()
+                        .small()
+                        .on_click(cx.listener(|this, _, window, cx| this.link_ticket(window, cx))),
+                )
+            })
             .when(!open, |this| this.children(task.map(|task| status_chip(&task, cx))))
+    }
+
+    fn link_ticket(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Ticket key"));
+        let focus = input.read(cx).focus_handle(cx);
+        let first = Cell::new(true);
+        let id = self.id;
+        let view = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if first.replace(false) {
+                focus.focus(window, cx);
+            }
+            let input = input.clone();
+            let view = view.clone();
+            dialog
+                .title("Link to ticket")
+                .centered()
+                .child(Input::new(&input))
+                .footer(
+                    DialogFooter::new()
+                        .child(Button::new("cancel-link-ticket").label("Cancel").on_click(|_, window, cx| {
+                            window.close_dialog(cx);
+                        }))
+                        .child(Button::new("confirm-link-ticket").label("Link ticket").primary().on_click(
+                            |_, window, cx| window.dispatch_action(Box::new(Confirm { secondary: false }), cx),
+                        )),
+                )
+                .on_ok(move |_, window, cx| {
+                    let ticket = input.read(cx).value().trim().to_owned();
+                    if ticket.is_empty() {
+                        return false;
+                    }
+                    let hub = crate::data::hub(cx);
+                    let action = LinkReview { review: id, ticket };
+                    let work = cx.background_spawn(async move { hub.apply(&ar_data::Actor::Operator, &action) });
+                    let _ = view.update(cx, |_, cx| {
+                        cx.spawn_in(window, async move |view, cx| {
+                            let outcome = work.await;
+                            let _ = view.update_in(cx, |_, window, cx| {
+                                let toast = match outcome {
+                                    Ok(_) => Notification::success("Pull request linked"),
+                                    Err(error) => Notification::error(error.to_string()),
+                                };
+                                window.push_notification(toast, cx);
+                            });
+                        })
+                        .detach();
+                    });
+                    true
+                })
+        });
     }
 
     /// The tabs, diff controls, viewed count and review actions.
@@ -1587,7 +1678,7 @@ impl ReviewScreen {
         let files = self.files();
         let shown = filter_files(files, &query);
         let reviews = self.reviews.read(cx);
-        let comments = reviews.written(self.id);
+        let comments = if self.hosted(cx) { &[] } else { reviews.written(self.id) };
         let threads = reviews.request(self.id).map_or(&[][..], |request| request.threads.as_slice());
         let mut list = v_flex().gap_px();
         for (index, file) in shown.into_iter().enumerate() {
@@ -1702,8 +1793,9 @@ impl ReviewScreen {
         let mut thread = thread.clone();
         thread.outdated = self.live_thread(&thread).outdated;
         let reviews = self.reviews.read(cx);
-        let pending: Vec<_> = reviews
-            .replies(self.id)
+        let hosted = self.hosted(cx);
+        let replies = if hosted { &[] } else { reviews.replies(self.id) };
+        let pending: Vec<_> = replies
             .iter()
             .enumerate()
             .filter(|(_, reply)| reply.thread == thread.id)
@@ -1711,7 +1803,7 @@ impl ReviewScreen {
             .collect();
         ThreadCard {
             place,
-            reviewing: reviews.reviewing(self.id),
+            reviewing: !hosted && reviews.reviewing(self.id),
             expanded: !pending.is_empty() || !thread.is_settled() || self.expanded.contains(&thread.id),
             pending,
             authors: thread.comments.iter().map(|comment| self.name(&comment.by)).collect(),
@@ -1761,6 +1853,9 @@ impl ReviewScreen {
             // An outdated one says the lines it was on.
             let said = if current.outdated { thread.place() } else { target.place() };
             place(format!("thread-{}", thread.id), &target, Note::Thread(self.thread_card(thread, said, cx)));
+        }
+        if self.hosted(cx) {
+            return (annotations, notes);
         }
         let editing = self.composer.as_ref().and_then(|composer| composer.editing);
         for (index, comment) in reviews.written(self.id).iter().enumerate() {
@@ -2192,7 +2287,7 @@ impl ReviewScreen {
         let candidates: Vec<(Party, String)> =
             self.parties.iter().filter(|(party, _)| !review.has_reviewer(party)).cloned().collect();
         let (id, reviews) = (self.id, self.reviews.clone());
-        let add = (review.is_open() && !candidates.is_empty()).then(|| {
+        let add = (self.open(cx) && !candidates.is_empty()).then(|| {
             Button::new("review-add-reviewer")
                 .icon(icon(IconName::UserPlus, IconSize::Sm))
                 .label("Add reviewer")
@@ -2244,7 +2339,13 @@ impl ReviewScreen {
                 pushed.clear();
             }
         };
-        for moment in stream(request) {
+        let git = self.reviews.read(cx).git(review.id);
+        let timeline = if review.remote.is_some() {
+            stream_with_commits(request, git.map_or(&[][..], |git| git.commits.as_slice()))
+        } else {
+            stream(request)
+        };
+        for moment in timeline {
             let (index, event) = match moment {
                 Moment::Commit(commit) => {
                     pushed.push(commit);
@@ -2290,7 +2391,14 @@ impl ReviewScreen {
             for thread in started {
                 moment = moment.child(indented(self.render_started(thread, cx)));
             }
-            rows.push(self.keep_place.anchor(format!("event:{index}"), moment).into_any_element());
+            let remote = match &event.what {
+                ReviewChange::Submitted { remote, .. } | ReviewChange::Comment { remote, .. } => remote.as_ref(),
+                _ => None,
+            };
+            let anchor = remote
+                .and_then(|remote| remote.id.as_ref())
+                .map_or_else(|| format!("event:{index}"), |id| format!("remote:{id}"));
+            rows.push(self.keep_place.anchor(anchor, moment).into_any_element());
         }
         flush(&mut pushed, &mut rows);
         let rest: Vec<&CommentThread> = request.threads.iter().filter(|thread| !shown.contains(&thread.id)).collect();

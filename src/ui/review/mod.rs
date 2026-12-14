@@ -267,6 +267,9 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         let review = ar_tools::tasks::review_named(self.tasks.tasks(), review)?;
+        if review.remote.is_some() {
+            return Err(format!("{} is a read-only hosted review", review.key()));
+        }
         let (id, request) = (review.id, &review.request);
         if let Some(merged) = &request.merged {
             // Agent Hub can see the commit on the base branch, and close the review
@@ -500,7 +503,7 @@ impl WorkspaceView {
         let tasks = self.tasks.tasks();
         // By its id, or a task id it had when reviews were tasks.
         let review = tasks.review_named(name.into())?;
-        let (id, ticket) = (review.id, review.ticket());
+        let id = review.id;
         let thread = tasks.requester(id);
         let repo = review.repo.clone();
         let title = thread
@@ -508,6 +511,7 @@ impl WorkspaceView {
             .and_then(|thread| self.workspace.thread(&thread.repo, &thread.id))
             .map(|meta| meta.title.clone());
         let folder = match (&thread, repo) {
+            (_, Some(repo)) if review.remote.is_some() => repo,
             (Some(thread), _) => self.thread_folder(thread, cx),
             (None, Some(repo)) => repo,
             (None, None) => return None,
@@ -517,7 +521,7 @@ impl WorkspaceView {
         let reviews = self.reviews.clone();
         let (names, parties) = (self.review_names(id), self.review_parties());
         Some(cx.new(|cx| {
-            let mut screen = ReviewScreen::new(id, ticket, thread, reviews, &folder, window, cx);
+            let mut screen = ReviewScreen::new(id, thread, reviews, &folder, window, cx);
             screen.set_names(names, parties, cx);
             screen
         }))
@@ -690,7 +694,7 @@ pub(crate) fn status_chip(review: &CodeReview, cx: &App) -> impl IntoElement + u
         ReviewState::Cancelled | ReviewState::Closed => IconName::CircleX,
     };
     let color: Hsla = if waits_on_you { theme.primary } else { theme.muted_foreground };
-    let label: SharedString = state.label().into();
+    let label: SharedString = review.state_label().into();
     h_flex()
         .id(SharedString::from(format!("review-state-{}", review.id)))
         .role(gpui::Role::Status)
@@ -735,7 +739,7 @@ pub(crate) fn state_words(review: &CodeReview) -> String {
     } else if review.awaits_operator() {
         "Waiting on you".to_owned()
     } else {
-        review.state().label()
+        review.state_label()
     }
 }
 

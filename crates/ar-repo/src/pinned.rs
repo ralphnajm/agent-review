@@ -22,6 +22,67 @@ pub fn head_ref(id: &str) -> String {
     format!("refs/agent-hub/reviews/{id}/head")
 }
 
+/// Keep the two exact objects of a hosted review under our refs. Explicit
+/// destinations and an empty refmap ignore origin's configured tracking refs.
+pub fn fetch_review(repo: &Repo, id: &str, head: &str, base: &str) -> Result<()> {
+    let commit = |oid: &str| matches!(oid.len(), 40 | 64) && oid.bytes().all(|c| c.is_ascii_hexdigit());
+    if !commit(head)
+        || !commit(base)
+        || !id.strip_prefix(['r', 'q']).is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+    {
+        bail!("Invalid pull request comparison");
+    }
+    let head_ref = head_ref(id);
+    let base_ref = format!("refs/agent-hub/reviews/{id}/base");
+    let ready = |reference: &str, oid: &str| repo.resolve(reference).is_ok_and(|there| there == oid);
+    if ready(&head_ref, head) && ready(&base_ref, base) {
+        return Ok(());
+    }
+
+    if repo.resolve(head).is_ok() && repo.resolve(base).is_ok() {
+        let mut child = repo
+            .command()
+            .args(["update-ref", "--stdin"])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("Could not run git update-ref")?;
+        if let Some(mut input) = child.stdin.take() {
+            use std::io::Write as _;
+            writeln!(input, "update {head_ref} {head}\nupdate {base_ref} {base}")?;
+        }
+        if !child.wait()?.success() {
+            bail!("Couldn't keep the pull request commits");
+        }
+        return Ok(());
+    }
+
+    let output = repo
+        .command()
+        .args(["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=20"])
+        .args([
+            "fetch",
+            "--atomic",
+            "--no-tags",
+            "--no-prune",
+            "--no-prune-tags",
+            "--no-write-fetch-head",
+            "--no-recurse-submodules",
+            "--no-auto-maintenance",
+            "--refmap=",
+            "origin",
+        ])
+        .arg(format!("+{head}:{head_ref}"))
+        .arg(format!("+{base}:{base_ref}"))
+        .output()
+        .context("Could not run git fetch")?;
+    if !output.status.success() {
+        // Git's output can include credentials from the configured origin URL.
+        bail!("Couldn't fetch the pull request commits from origin");
+    }
+    Ok(())
+}
+
 /// A branch's committed work, pinned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pinned {

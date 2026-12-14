@@ -344,6 +344,8 @@ dependencies = [
  "ar-http",
  "ar-profiles",
  "ar-tasks",
+ "jiff",
+ "serde",
  "serde_json",
  "tempfile",
  "tracing",
