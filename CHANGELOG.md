@@ -10,6 +10,7 @@ notes of its GitHub release.
 ### Fixed
 
 - The updates icon in the status bar is the size of the agent icons beside it and lines up with them.
+- The voice recording strip's waveform runs across the whole width of the message box.
 
 ## [2.0.0-alpha.1] - 2026-12-15
 

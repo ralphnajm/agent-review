@@ -26,8 +26,9 @@ const HOLD: Duration = Duration::from_millis(350);
 /// How often the levels move while recording: about 20 frames a second, or 4 with reduced motion.
 const FRAME: Duration = Duration::from_millis(50);
 const FRAME_STILL: Duration = Duration::from_millis(250);
-/// The bars the strip draws, newest last, and their width, gap and tallest height.
-const BARS: usize = 48;
+/// The bars the strip draws, newest last, and their width, gap and tallest height. Enough bars
+/// to fill the strip in a wide window; a narrower one clips the oldest.
+const BARS: usize = 320;
 const BAR_WIDTH: f32 = 3.;
 const BAR_GAP: f32 = 2.;
 const BAR_MAX: f32 = 20.;
