@@ -11,7 +11,7 @@ type lin_api_good
 key Return
 within 15 entity connection id=linear viewer.login=ada on=true
 text Done
-click 883 305
+click Sync Workgenius
 within 30 entity task remote.key=WW-4 deleted=true
 click Done
 click Tasks
@@ -37,3 +37,4 @@ sh grep -q IssueCreate "$XDG/state/linear-mutations.jsonl"
 within 60 sql SELECT count(*) FROM outbox WHERE kind = 'comment.create' AND state = 'done' => 1
 sh grep -q CommentCreate "$XDG/state/linear-mutations.jsonl"
 shot moved
+within 10 notext Move to Linear…

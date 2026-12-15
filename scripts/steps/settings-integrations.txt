@@ -76,7 +76,7 @@ shot linear-teams
 # Picking a team is saved.
 click Done
 click Manage Linear
-click 883 305
+click Sync Workgenius
 within 15 entity connection id=linear scope.teams.0=3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10
 # No token is in the data layer, the settings or the requests' arguments (the fake curl refuses those).
 sh ! grep -aq -e lin_api_good -e lin_api_bad -e ghp_fixture -e ghp_good "$HUB"*

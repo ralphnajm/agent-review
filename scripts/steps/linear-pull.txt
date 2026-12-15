@@ -16,7 +16,7 @@ key Return
 within 15 entity connection id=linear viewer.login=ada on=true
 text Done
 sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.remote.host') = 'linear' => 0
-click 883 305
+click Sync Workgenius
 within 15 entity connection id=linear scope.teams.0=3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10
 # Every issue of the team comes in, hosted: their keys are Linear's, the numbers their own.
 within 30 entity task remote.key=WW-4 deleted=true status=done

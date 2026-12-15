@@ -562,12 +562,13 @@ fn teams_rows<T: 'static>(
     ];
     for team in &connection.teams {
         let (id, on) = (team.id.clone(), connection.scope.teams.contains(&team.id));
-        let switch = Switch::new(SharedString::from(format!("team-{}", team.key))).checked(on).on_click(
-            move |on: &bool, _, cx| {
+        let switch = Switch::new(SharedString::from(format!("team-{}", team.key)))
+            .checked(on)
+            .accessibility_label(format!("Sync {}", team.name))
+            .on_click(move |on: &bool, _, cx| {
                 let action = ConnectionAction::SetTeam { host: Host::Linear, team: id.clone(), on: *on };
                 crate::data::apply(Actor::Operator, action, cx);
-            },
-        );
+            });
         let map = connection.states.get(&team.id).filter(|map| on && !map.states.is_empty());
         let shown = open.contains(&team.id);
         let id = team.id.clone();

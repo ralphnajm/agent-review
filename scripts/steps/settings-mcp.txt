@@ -15,7 +15,7 @@ type lin_api_good
 key Return
 within 15 entity connection id=linear viewer.login=ada on=true
 text Done
-click 883 305
+click Sync Workgenius
 within 15 entity connection id=linear scope.teams.0=3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10
 click Done
 # The settings page is on Appearance: Density says Comfortable until the agent changes it.

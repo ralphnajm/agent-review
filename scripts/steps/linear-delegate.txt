@@ -12,7 +12,7 @@ type lin_api_good
 key Return
 within 15 entity connection id=linear viewer.login=ada on=true
 text Done
-click 883 305
+click Sync Workgenius
 within 30 entity task remote.key=WW-4 deleted=true
 click Done
 click Conversations

@@ -1596,34 +1596,41 @@ impl WorkspaceView {
                     ))),
             )
             .child(
-                v_flex().mt_auto().child(self.move_to_linear_button(task, cx)).child(
-                    Button::new("delete-task")
-                        .small()
-                        .w_full()
-                        .h_8()
-                        .px_2()
-                        .accessibility_label("Delete task")
-                        .when_some(task.remote.as_ref(), |button, remote| {
-                            button.tooltip(format!("Delete this ticket here and archive it in {}", remote.host.label()))
-                        })
-                        .custom(
-                            ButtonCustomVariant::new(cx)
-                                .foreground(theme.muted_foreground)
-                                .hover_foreground(theme.danger)
-                                .hover(theme.secondary)
-                                .active(theme.secondary),
-                        )
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .gap_2()
-                                .child(mark_slot(icon(IconName::Trash, IconSize::Md)))
-                                .child(div().font_weight(FontWeight::NORMAL).child("Delete task")),
-                        )
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| this.confirm_task_delete(id, false, window, cx)),
-                        ),
-                ),
+                v_flex()
+                    .mt_auto()
+                    // A ticket already on Linear has nowhere to move.
+                    .when(task.remote.is_none(), |column| column.child(self.move_to_linear_button(task, cx)))
+                    .child(
+                        Button::new("delete-task")
+                            .small()
+                            .w_full()
+                            .h_8()
+                            .px_2()
+                            .accessibility_label("Delete task")
+                            .when_some(task.remote.as_ref(), |button, remote| {
+                                button.tooltip(format!(
+                                    "Delete this ticket here and archive it in {}",
+                                    remote.host.label()
+                                ))
+                            })
+                            .custom(
+                                ButtonCustomVariant::new(cx)
+                                    .foreground(theme.muted_foreground)
+                                    .hover_foreground(theme.danger)
+                                    .hover(theme.secondary)
+                                    .active(theme.secondary),
+                            )
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap_2()
+                                    .child(mark_slot(icon(IconName::Trash, IconSize::Md)))
+                                    .child(div().font_weight(FontWeight::NORMAL).child("Delete task")),
+                            )
+                            .on_click(
+                                cx.listener(move |this, _, window, cx| this.confirm_task_delete(id, false, window, cx)),
+                            ),
+                    ),
             )
     }
 }
