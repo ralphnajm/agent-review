@@ -28,6 +28,7 @@ use ar_agents::delivery::{
 };
 use ar_agents::handoff::{Continuation, HANDOFF_CAP, continuation_prompt};
 use ar_agents::policy::ToolPolicy;
+use ar_agents::title::TitleRequest;
 use ar_agents::transcript::{Activity, Continued, Item, Rewind, ToolStatus, Transcript};
 use ar_agents::usage::UsageUpdate;
 use ar_agents::{
@@ -41,8 +42,8 @@ use ar_store::git_data::{self, GitAction, How, RemovalStatus, WorktreeRemoval};
 use ar_store::policy::PolicyStore;
 use ar_store::thread_data::{self, ThreadAction, TranscriptAction};
 use ar_store::threads::{
-    Draft, FirstStart, Participant, Participants, Pause, PausedBy, ThreadMeta, ThreadState, ThreadStore, title_from,
-    worktree_name,
+    Draft, FirstStart, Participant, Participants, Pause, PausedBy, ThreadMeta, ThreadState, ThreadStore, TitleSource,
+    title_from, worktree_name,
 };
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::mcp;
@@ -282,6 +283,10 @@ pub struct ThreadRunner {
     restart_message: Option<String>,
     /// Its name as saved, for when its first message isn't at hand.
     title: Option<String>,
+    /// Who named it: until something does, its first message does.
+    title_source: TitleSource,
+    /// The request for its name is out.
+    naming: bool,
     /// The waiting messages and whether they were held, as last saved.
     saved_queue: (Vec<Queued>, bool),
     /// Who its agent works with: who started it, and the operator once they write in it or answer it.
@@ -291,6 +296,29 @@ pub struct ThreadRunner {
     /// operator, by request id, with the bot's name. The operator may still
     /// answer them; any other waits on the operator.
     routed: HashMap<String, String>,
+}
+
+/// What names a chat from its first turn: its one message and the agent's
+/// reply to it, from the conversation's `items` (the whole of it, from item
+/// `offset` 0); none when the conversation holds more than the first turn,
+/// or no reply yet.
+fn first_turn_title_request(items: &[Item], offset: usize) -> Option<TitleRequest> {
+    if offset != 0 {
+        return None;
+    }
+    let mut users = items.iter().filter(|item| matches!(item, Item::User { .. }));
+    let (Some(Item::User { text, .. }), None) = (users.next(), users.next()) else { return None };
+    let reply: Vec<&str> = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Agent { text, .. } if !text.trim().is_empty() => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    if text.trim().is_empty() || reply.is_empty() {
+        return None;
+    }
+    Some(TitleRequest { user: text.clone(), reply: reply.join("\n\n") })
 }
 
 /// What a thread was before it went on with another agent, to go back to if that agent can't start.
@@ -570,6 +598,8 @@ impl ThreadRunner {
             restart_message,
             saved_queue,
             title: meta.as_ref().map(|meta| meta.title.clone()),
+            title_source: meta.as_ref().map_or_default(|meta| meta.title_source),
+            naming: false,
             participants: meta.as_ref().map_or_default(|meta| meta.participants.clone()),
             task_party: None,
             routed: HashMap::new(),
@@ -692,7 +722,7 @@ impl ThreadRunner {
     /// The thread as its repo's list shows it; `None` before its first message.
     pub fn meta(&self, cx: &App) -> Option<ThreadMeta> {
         // Its first message names it; when that isn't at hand, the name it has.
-        let title = if self.transcript.offset == 0 {
+        let title = if self.transcript.offset == 0 && !self.title_source.is_named() {
             self.transcript
                 .items
                 .iter()
@@ -716,6 +746,7 @@ impl ThreadRunner {
             id: self.id.clone(),
             agent: self.agent_kind()?,
             title,
+            title_source: self.title_source,
             created: self.created,
             updated: now(),
             finished_at: self.finished_at,
@@ -733,6 +764,61 @@ impl ThreadRunner {
             participants: self.participants.clone(),
             first_start: self.transcript.session_id.is_none().then_some(FirstStart { worktree: self.in_worktree }),
         })
+    }
+
+    /// Takes the name a rename gave the thread, kept in the data layer, as its own.
+    pub fn set_title(&mut self, title: &str, source: TitleSource) {
+        if source.rank() >= self.title_source.rank() {
+            self.title = Some(title.to_owned());
+            self.title_source = source;
+        }
+    }
+
+    /// What its first turn made of the chat to ask its agent's CLI for a name
+    /// with, when the chat is one the app names: a person's own, or a bot's
+    /// with the person, and not a ticket's; with its first line still its
+    /// name, and nothing but that turn in it. A chat is asked once: a later
+    /// turn, or a restart, doesn't ask again for one that went unnamed.
+    fn title_request(&self) -> Option<TitleRequest> {
+        let operator = self.participants.is_empty() || self.participants.has_operator();
+        if self.title_source.is_named() || self.naming || self.task_party.is_some() || !operator {
+            return None;
+        }
+        first_turn_title_request(&self.transcript.items, self.transcript.offset)
+    }
+
+    /// After the chat's first turn, asks its agent's CLI for a short name in
+    /// the background; the first line stays its name until one comes, and if
+    /// none does.
+    fn name_after_first_turn(&mut self, cx: &mut Context<Self>) {
+        let (Some(request), Some(agent)) = (self.title_request(), self.agents.get(self.active).cloned()) else {
+            return;
+        };
+        self.naming = true;
+        let asked = cx.background_spawn(async move { agents::name_chat(&agent, &request) });
+        cx.spawn(async move |this, cx| {
+            let name = asked.await;
+            let _ = this.update(cx, |this, cx| this.named(name, cx));
+        })
+        .detach();
+    }
+
+    fn named(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        self.naming = false;
+        let Some(name) = name else { return };
+        let action = ThreadAction::Rename { id: self.id.clone(), title: name, source: TitleSource::Auto };
+        match crate::data::database().apply(&ar_data::Actor::App, &action) {
+            Ok(applied) if !applied.changes.changes.is_empty() => {
+                let stored = crate::data::database().read(|read| read.get::<thread_data::StoredThread>(&self.id));
+                if let Ok(Some(stored)) = stored {
+                    self.set_title(&stored.meta.title, stored.meta.title_source);
+                    cx.notify();
+                }
+            }
+            Ok(_) => tracing::info!("The chat was named already; the automatic name isn't used"),
+            // A chat that isn't saved yet has no record to name.
+            Err(err) => tracing::info!("Could not name the chat: {err}"),
+        }
     }
 
     /// Who the thread's agent works with.
@@ -2469,6 +2555,7 @@ impl ThreadRunner {
                 more_waiting,
                 background: self.background_work > 0,
             });
+            self.name_after_first_turn(cx);
         }
         if let Some(thread_event) = thread_event {
             cx.emit(thread_event);
@@ -3662,6 +3749,34 @@ mod tests {
         // Not a ticket's first message: nothing to start specially.
         assert_eq!(restored_start(Some(kept), false, true), kept);
         assert_eq!(restored_start(Some(FirstStart { worktree: true }), false, true), kept);
+    }
+
+    fn said(who: &str, text: &str) -> Item {
+        let mut transcript = Transcript::default();
+        if who == "user" {
+            transcript.push_user(text.into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
+        } else {
+            transcript.apply(Event::TextDelta(text.into()));
+        }
+        transcript.items.remove(0)
+    }
+
+    #[test]
+    fn a_chats_first_turn_makes_the_request_for_its_name() {
+        let first =
+            [said("user", "Fix the login bug"), said("agent", "Check the cookie."), said("agent", "Then retry.")];
+        let request = first_turn_title_request(&first, 0).unwrap();
+        assert_eq!(request.user, "Fix the login bug");
+        assert_eq!(request.reply, "Check the cookie.\n\nThen retry.");
+        // Once: after a second message the chat has had its turn, and isn't asked again.
+        let second = [first.as_slice(), &[said("user", "And then?"), said("agent", "Done.")]].concat();
+        assert_eq!(first_turn_title_request(&second, 0), None);
+        // Nor one whose earlier messages aren't at hand.
+        assert_eq!(first_turn_title_request(&first, 40), None);
+        // Nothing to name it from yet: no reply, or no words.
+        assert_eq!(first_turn_title_request(&first[..1], 0), None);
+        assert_eq!(first_turn_title_request(&[said("user", "  "), said("agent", "Hi")], 0), None);
+        assert_eq!(first_turn_title_request(&[said("user", "Hi"), said("agent", " ")], 0), None);
     }
 
     #[test]

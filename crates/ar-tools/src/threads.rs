@@ -17,11 +17,12 @@ use ar_agents::{AgentKind, Answer, PermissionRequest};
 use ar_store::links::WatchEvent;
 
 /// The thread tools, which every role has.
-pub const TOOLS: [&str; 8] = [
+pub const TOOLS: [&str; 9] = [
     "thread_list",
     "thread_read",
     "thread_send",
     "thread_stop",
+    "thread_rename",
     "thread_watch",
     "thread_answer",
     "thread_permit",
@@ -48,6 +49,8 @@ pub enum Call {
     /// Stops the turn `thread`'s agent is in, as the user's Stop does;
     /// `reason` says why, on the thread's line.
     Stop { thread: String, reason: Option<String> },
+    /// Renames the chat `thread` (the caller's own too) to `title`.
+    Rename { thread: String, title: String },
     /// Tell the caller when `thread` does one of `events`, or stop telling it.
     Watch { thread: String, events: Vec<WatchEvent>, stop: bool },
     /// Decides `request`, which `thread`'s agent waits on, with a word for
@@ -101,6 +104,10 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             reply: arguments.get("reply").and_then(Value::as_bool).unwrap_or(true),
         },
         "thread_stop" => Call::Stop { thread: thread()?, reason: text("reason").map(str::to_owned) },
+        "thread_rename" => Call::Rename {
+            thread: thread()?,
+            title: text("title").context("title is missing: give the chat a name of a few words")?.to_owned(),
+        },
         "thread_watch" => {
             let stop = arguments.get("stop").and_then(Value::as_bool).unwrap_or(false);
             let events = match arguments.get("events") {
@@ -267,6 +274,18 @@ pub fn definitions() -> Vec<Value> {
             },
         }),
         json!({
+            "name": "thread_rename",
+            "description": "Renames a chat, yours or another thread's, as the user's Rename does: the name shows in the user's list of conversations and in history search, and stays, so Agent Hub doesn't name the chat again. Use it when the user asks you to name or rename a chat, or when a chat's name no longer says what it's about. Give a short title, about 3 to 6 words, plain, in the chat's language.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "thread": text("The chat's id, from thread_list; or your own thread's id to rename this chat."),
+                    "title": text("The new name, on one line."),
+                },
+                "required": ["thread", "title"],
+            },
+        }),
+        json!({
             "name": "thread_watch",
             "description": "Watches another thread: you get a message when it does one of the events, even while you're idle, until it's marked done or you stop. Events: turn_end (its agent finished a turn, with what it said), question (it asks the user something), error (its turn failed or stopped), paused (its usage limit paused it), done (marked done). A bot gets batched updates and only hears routine turn endings for tickets it waits on. Use it to follow work you handed over without checking on it.",
             "inputSchema": {
@@ -382,6 +401,12 @@ mod tests {
             Call::Stop { thread: "b".into(), reason: None }
         );
         assert!(parse("thread_stop", &json!({})).is_err());
+        assert_eq!(
+            parse("thread_rename", &json!({"thread": "b", "title": "  Fixing the login bug "})).unwrap(),
+            Call::Rename { thread: "b".into(), title: "Fixing the login bug".into() }
+        );
+        assert!(parse("thread_rename", &json!({"thread": "b", "title": "  "})).is_err());
+        assert!(parse("thread_rename", &json!({"title": "x"})).is_err());
         let Call::Watch { events, stop, .. } = parse("thread_watch", &json!({"thread": "b"})).unwrap() else {
             panic!("a watch")
         };

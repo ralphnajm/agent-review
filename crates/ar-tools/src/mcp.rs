@@ -118,6 +118,7 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         "thread_read" => shown("Looked back in the conversation", None),
         "thread_send" => shown("Messaged another thread", None),
         "thread_stop" => shown("Stopped another thread", None),
+        "thread_rename" => shown("Renamed a chat", None),
         "thread_watch" => shown("Watched another thread", None),
         "thread_answer" => shown("Answered another thread", None),
         "thread_permit" => shown("Decided another thread's tool", None),

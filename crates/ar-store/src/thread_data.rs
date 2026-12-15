@@ -24,7 +24,7 @@ use ar_repo::hash;
 
 use crate::durable;
 use crate::processes::Stopped;
-use crate::threads::{self, Draft, Participants, ThreadMeta, ThreadState, ThreadStore};
+use crate::threads::{self, Draft, Participants, ThreadMeta, ThreadState, ThreadStore, TitleSource};
 
 /// What marks the threads imported.
 pub const DOMAIN: &str = "threads";
@@ -133,9 +133,14 @@ pub enum ThreadAction {
         id: String,
         worktree: Option<PathBuf>,
     },
+    /// Names the thread. `source` says who: the title is cleaned to one
+    /// line, and an empty one is refused. A person's or an agent's name
+    /// always stands; the automatic one only names a thread nothing has
+    /// named yet, so it happens once and never after a rename.
     Rename {
         id: String,
         title: String,
+        source: TitleSource,
     },
     SetState {
         id: String,
@@ -227,13 +232,21 @@ impl Action for ThreadAction {
                 tx.put(&StoredThread { repo_key: repo_key(repo), meta: meta.clone() });
             }
             Self::Save { repo, meta } => {
-                let stored = StoredThread { repo_key: repo_key(repo), meta: meta.clone() };
                 let kept = get::<StoredThread>(tx, &meta.id)?;
+                let mut meta = meta.clone();
+                // A runner that hasn't heard of a new name doesn't take it back.
+                if let Some(kept) = &kept
+                    && kept.meta.title_source.rank() > meta.title_source.rank()
+                {
+                    meta.title.clone_from(&kept.meta.title);
+                    meta.title_source = kept.meta.title_source;
+                }
+                let stored = StoredThread { repo_key: repo_key(repo), meta };
                 if kept.as_ref() != Some(&stored) {
                     let was_done = kept.is_some_and(|kept| kept.meta.state == ThreadState::Done);
                     tx.put(&stored);
-                    if meta.state == ThreadState::Done && !was_done {
-                        stop_processes(tx, &meta.id, &Stopped::ThreadDone)?;
+                    if stored.meta.state == ThreadState::Done && !was_done {
+                        stop_processes(tx, &stored.meta.id, &Stopped::ThreadDone)?;
                     }
                 }
             }
@@ -252,7 +265,21 @@ impl Action for ThreadAction {
                     crate::git_data::remove_deleted_chat_worktree(tx, id, folder)?;
                 }
             }
-            Self::Rename { id, title } => change(tx, id, |meta| meta.title.clone_from(title))?,
+            Self::Rename { id, title, source } => {
+                let title = threads::clean_title(title);
+                if title.is_empty() {
+                    return Err(Refused::Invalid("A chat's name can't be empty".into()));
+                }
+                if *source == TitleSource::FirstLine {
+                    return Err(Refused::Invalid("The first line isn't a rename".into()));
+                }
+                change(tx, id, |meta| {
+                    if *source != TitleSource::Auto || !meta.title_source.is_named() {
+                        meta.title = title;
+                        meta.title_source = *source;
+                    }
+                })?;
+            }
             Self::SetState { id, state, at } => {
                 change(tx, id, |meta| {
                     meta.state = *state;
@@ -953,7 +980,8 @@ mod tests {
         let hub = Hub::in_memory().unwrap();
         apply(&hub, ThreadAction::Create { repo: repo(), meta: meta("a") }).unwrap();
         assert!(apply(&hub, ThreadAction::Create { repo: repo(), meta: meta("a") }).is_err());
-        apply(&hub, ThreadAction::Rename { id: "a".into(), title: "Fix it".into() }).unwrap();
+        apply(&hub, ThreadAction::Rename { id: "a".into(), title: "Fix it".into(), source: TitleSource::Person })
+            .unwrap();
         apply(&hub, ThreadAction::SetState { id: "a".into(), state: ThreadState::Running, at: 5 }).unwrap();
         let attach = ThreadAction::Attach { id: "a".into(), workspace: Some("/w".into()), branch: Some("b".into()) };
         apply(&hub, attach).unwrap();
@@ -973,7 +1001,7 @@ mod tests {
         let again = apply(&hub, ThreadAction::MarkDone { id: "a".into(), at: 10 }).unwrap();
         assert!(again.changes.changes.is_empty());
         assert!(matches!(
-            apply(&hub, ThreadAction::Rename { id: "b".into(), title: "x".into() }),
+            apply(&hub, ThreadAction::Rename { id: "b".into(), title: "x".into(), source: TitleSource::Person }),
             Err(Error::Refused(Refused::NotFound(_)))
         ));
         // Agents don't write threads.
@@ -981,6 +1009,86 @@ mod tests {
         assert!(matches!(by_agent, Err(Error::Refused(Refused::NotAllowed(_)))));
         assert_eq!(hub.read(|read| threads_of(read, &repo())).unwrap().len(), 1);
         assert_eq!(hub.read(|read| threads_of(read, Path::new("/other"))).unwrap(), []);
+    }
+
+    fn rename(hub: &Hub, id: &str, title: &str, source: TitleSource) -> Result<ar_data::Applied, Error> {
+        apply(hub, ThreadAction::Rename { id: id.into(), title: title.into(), source })
+    }
+
+    fn named(hub: &Hub, id: &str) -> (String, TitleSource) {
+        let meta = stored(hub, id);
+        (meta.title, meta.title_source)
+    }
+
+    #[test]
+    fn a_thread_starts_with_its_first_line_as_its_name() {
+        // Threads kept before names had sources read as named by their first line.
+        assert_eq!(meta("a").title_source, TitleSource::FirstLine);
+        assert!(!serde_json::to_string(&meta("a")).unwrap().contains("title_source"));
+        let named = ThreadMeta { title_source: TitleSource::Person, ..meta("a") };
+        let json = serde_json::to_string(&named).unwrap();
+        assert_eq!(serde_json::from_str::<ThreadMeta>(&json).unwrap().title_source, TitleSource::Person);
+    }
+
+    #[test]
+    fn the_automatic_name_is_given_once_and_never_after_a_rename() {
+        let hub = Hub::in_memory().unwrap();
+        for id in ["a", "b", "c"] {
+            apply(&hub, ThreadAction::Create { repo: repo(), meta: meta(id) }).unwrap();
+        }
+        // It replaces the first line, once.
+        rename(&hub, "a", "Fixing the login bug", TitleSource::Auto).unwrap();
+        assert_eq!(named(&hub, "a"), ("Fixing the login bug".into(), TitleSource::Auto));
+        let again = rename(&hub, "a", "Another name", TitleSource::Auto).unwrap();
+        assert!(again.changes.changes.is_empty());
+        assert_eq!(named(&hub, "a").0, "Fixing the login bug");
+        // A person's or an agent's name is never replaced by it.
+        rename(&hub, "b", "Mine", TitleSource::Person).unwrap();
+        rename(&hub, "b", "Automatic", TitleSource::Auto).unwrap();
+        assert_eq!(named(&hub, "b"), ("Mine".into(), TitleSource::Person));
+        rename(&hub, "c", "By an agent", TitleSource::Agent).unwrap();
+        rename(&hub, "c", "Automatic", TitleSource::Auto).unwrap();
+        assert_eq!(named(&hub, "c"), ("By an agent".into(), TitleSource::Agent));
+        // A person or an agent renames over any of them.
+        rename(&hub, "a", "Renamed by me", TitleSource::Person).unwrap();
+        assert_eq!(named(&hub, "a"), ("Renamed by me".into(), TitleSource::Person));
+        rename(&hub, "a", "Renamed by an agent", TitleSource::Agent).unwrap();
+        assert_eq!(named(&hub, "a"), ("Renamed by an agent".into(), TitleSource::Agent));
+    }
+
+    #[test]
+    fn a_name_is_one_clean_line_and_never_empty() {
+        let hub = Hub::in_memory().unwrap();
+        apply(&hub, ThreadAction::Create { repo: repo(), meta: meta("a") }).unwrap();
+        rename(&hub, "a", "  Fix \n the\tlogin   bug  ", TitleSource::Person).unwrap();
+        assert_eq!(named(&hub, "a").0, "Fix the login bug");
+        let long = "word ".repeat(40);
+        rename(&hub, "a", &long, TitleSource::Person).unwrap();
+        assert_eq!(named(&hub, "a").0.chars().count(), threads::MAX_TITLE - 1);
+        for empty in ["", "  ", "\n\t"] {
+            assert!(matches!(rename(&hub, "a", empty, TitleSource::Person), Err(Error::Refused(Refused::Invalid(_)))));
+        }
+        assert!(rename(&hub, "a", "x", TitleSource::FirstLine).is_err());
+        assert_eq!(named(&hub, "a").1, TitleSource::Person);
+    }
+
+    #[test]
+    fn a_runners_save_doesnt_take_back_a_better_name() {
+        let hub = Hub::in_memory().unwrap();
+        apply(&hub, ThreadAction::Create { repo: repo(), meta: meta("a") }).unwrap();
+        rename(&hub, "a", "Mine", TitleSource::Person).unwrap();
+        // The runner hasn't heard of it: it still has the first line.
+        let stale = ThreadMeta { updated: 9, ..meta("a") };
+        apply(&hub, ThreadAction::Save { repo: repo(), meta: stale }).unwrap();
+        let kept = stored(&hub, "a");
+        assert_eq!((kept.title.as_str(), kept.title_source, kept.updated), ("Mine", TitleSource::Person, 9));
+        // Nor does one with the automatic name take back a person's.
+        let auto = ThreadMeta { title: "Auto".into(), title_source: TitleSource::Auto, ..meta("a") };
+        apply(&hub, ThreadAction::Save { repo: repo(), meta: auto }).unwrap();
+        assert_eq!(named(&hub, "a"), ("Mine".into(), TitleSource::Person));
+        // A save that carries the name it has changes nothing else.
+        let mine = ThreadMeta { title: "Mine".into(), title_source: TitleSource::Person, ..meta("a") };
+        assert!(apply(&hub, ThreadAction::Save { repo: repo(), meta: mine }).is_ok());
     }
 
     #[test]

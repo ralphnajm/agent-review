@@ -7,6 +7,10 @@ It never reaches a model.
     fake-codex.py --version         the recorded version
     fake-codex.py login status      signed in
     fake-codex.py app-server        a JSON-RPC session on stdin and stdout
+    fake-codex.py exec ... PROMPT   the one-shot request that names a chat, which answers the message's first
+                                    line, or with `autoname` in it "Chat about <its
+                                    first three words>"; with `failtitle` it fails. It has to be
+                                    asked as the app does: nothing saved, no MCP servers.
 
 In a session it answers `initialize`, `model/list` (the recorded models),
 `thread/start` and `thread/resume` (in the folder asked for; a resumed thread
@@ -374,6 +378,27 @@ class Server:
                 self.answer(line)
 
 
+def name_chat(args):
+    """The one-shot request that titles a chat, asked as the app does."""
+    for required in ("--ephemeral", "mcp_servers={}"):
+        if required not in args:
+            sys.exit(f"fake-codex.py: the title request lacks {required}: {args[:-1]}")
+    first = re.search(r"<first_message>\n(.*?)\n</first_message>", args[-1], re.S)
+    message = first.group(1) if first else ""
+    # What was asked, for the checks: one line a request in $XDG_STATE_HOME/fake-title-requests.
+    state = os.environ.get("XDG_STATE_HOME")
+    if state:
+        with open(os.path.join(state, "fake-title-requests"), "a") as asked:
+            asked.write("asked: " + (message.strip().splitlines() or [""])[0] + "\n")
+    if "failtitle" in message:
+        sys.exit("fake-codex.py: no title today")
+    if "autoname" in message:
+        print("Chat about " + " ".join(message.split()[:3]))
+    else:
+        # A title that is the first line, as a model might give a short message.
+        print(message.strip().splitlines()[0] if message.strip() else "")
+
+
 def main():
     args = sys.argv[1:]
     if args[:1] == ["--version"]:
@@ -384,6 +409,8 @@ def main():
         print("No MCP servers configured yet.")
     elif args[:1] == ["app-server"]:
         Server().run()
+    elif args[:1] == ["exec"]:
+        name_chat(args)
     else:
         sys.exit(f"fake-codex.py: unsupported arguments {args}")
 

@@ -1,0 +1,15 @@
+# Escape cancels a rename in Conversations: the name it had stays, as does its source.
+click 835 444
+type autoname keep me
+key Return
+item OK: autoname keep me
+within 20 entity thread "title=Chat about autoname keep me" title_source=auto state=idle
+rclick Chat about autoname keep me
+click Rename
+key ctrl+a
+type Never saved
+key Escape
+text Chat about autoname keep me
+notext Never saved
+entity thread "title=Chat about autoname keep me" title_source=auto
+shot cancelled

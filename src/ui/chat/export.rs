@@ -95,6 +95,7 @@ mod tests {
             id: "t1".into(),
             agent: AgentKind::Claude,
             title: "Fix the login".into(),
+            title_source: ar_store::threads::TitleSource::FirstLine,
             created: 0,
             updated: 0,
             finished_at: None,

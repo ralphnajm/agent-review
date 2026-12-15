@@ -14,6 +14,8 @@ notes of its GitHub release.
 ### Changed
 
 - Linear ticket keys and GitHub pull request keys in chats, ticket text and comments now link to their tickets and reviews when Agent Hub has them; other look-alikes such as `ISO-9001` stay plain text.
+- Chats name themselves: after a chat's first reply, Agent Hub asks the chat's own agent CLI (Claude Code on Haiku, or Codex at low effort, with no tools and no MCP servers, and nothing saved as a session) for a title of about three to six words in the chat's language. It replaces the first line of your message as the chat's name in Conversations and History, and if the request fails or takes too long the first line stays. It happens once per chat, never after a rename, and not for a ticket's threads.
+- Rename in a chat's right-click menu in Conversations edits its name in place (Enter saves, Escape cancels, an empty name is refused), and agents can rename a chat with the new `thread_rename` tool.
 
 ### Fixed
 

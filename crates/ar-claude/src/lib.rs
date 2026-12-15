@@ -21,6 +21,7 @@ use wire::{Block, BlockStart, Delta, Message, Request, Streamed};
 
 use ar_agents::delivery::Steering;
 use ar_agents::policy::AllowRule;
+use ar_agents::title::TitleRequest;
 use ar_agents::{Adapter, AgentKind, DetectedAgent, PermissionMode, PlanStep, Readiness, StepStatus, parse_version};
 use ar_agents::{
     Attachment, Capabilities, Compaction, ContextCategory, ContextKind, ContextUsage, Decoded, Event, ModelOption,
@@ -53,6 +54,13 @@ impl Adapter for ClaudeAdapter {
 
     fn protocol(&self) -> Box<dyn Protocol> {
         Box::new(Claude::default())
+    }
+
+    /// One `claude -p` on Haiku, with no tools, no MCP servers and nothing saved.
+    fn name_chat(&self, agent: &DetectedAgent, request: &TitleRequest) -> anyhow::Result<Option<String>> {
+        let mut command = std::process::Command::new(&agent.path);
+        command.args(title_args(&request.prompt()));
+        Ok(ar_agents::title::clean(&ar_agents::title::run(&mut command)?))
     }
 
     fn check(&self, agent: &DetectedAgent) -> Readiness {
@@ -1220,9 +1228,41 @@ fn compact(input: &Value) -> String {
     }
 }
 
+/// The arguments of the one request that names a chat: Haiku answers
+/// `prompt` as plain text, with no tools, no MCP servers, no skills and no
+/// session kept, so it shows in no list of sessions.
+fn title_args(prompt: &str) -> Vec<OsString> {
+    let args = [
+        "-p",
+        "--model",
+        "haiku",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+        "--disable-slash-commands",
+        "--output-format",
+        "text",
+    ];
+    args.iter().map(OsString::from).chain([OsString::from("--"), OsString::from(prompt)]).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_title_request_has_no_tools_servers_or_session() {
+        let args: Vec<String> = title_args("name it").iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        let at = |flag: &str| args.iter().position(|arg| arg == flag).unwrap();
+        assert_eq!(args[at("--model") + 1], "haiku");
+        assert_eq!(args[at("--tools") + 1], "");
+        for flag in ["--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands"] {
+            assert!(args.contains(&flag.to_owned()), "{flag}");
+        }
+        assert_eq!(args.last().map(String::as_str), Some("name it"));
+        assert!(!args.contains(&"--mcp-config".to_owned()));
+    }
 
     fn decode(line: &Value) -> Decoded {
         Claude::default().decode(&line.to_string())

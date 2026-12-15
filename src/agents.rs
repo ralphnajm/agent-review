@@ -1,6 +1,7 @@
 //! The adapters the app drives agents with: the one place that knows which
 //! adapter speaks to each [`AgentKind`].
 
+use ar_agents::title::TitleRequest;
 use ar_agents::{Adapter, AgentKind, DetectedAgent};
 use ar_store::settings::Settings;
 
@@ -37,6 +38,25 @@ pub fn label(kind: AgentKind, model: Option<&ar_agents::ModelOption>) -> String 
 /// ([`Adapter::ticket_model`]); none for the agent's own default.
 pub fn ticket_model(spec: &ar_tasks::AgentSpec, strongest: bool) -> Option<String> {
     spec.model.clone().or_else(|| adapter(spec.kind)?.ticket_model(strongest).map(str::to_owned))
+}
+
+/// A short name for a chat from its first message and reply, asked of its
+/// agent's CLI ([`Adapter::name_chat`]). Blocks while the CLI answers: call
+/// it off the UI thread. A failure is logged and answers `None`, which
+/// leaves the chat the name it has.
+pub fn name_chat(agent: &DetectedAgent, request: &TitleRequest) -> Option<String> {
+    match adapter(agent.kind)?.name_chat(agent, request) {
+        Ok(name) => {
+            if name.is_none() {
+                tracing::info!("{} gave no usable name for a chat", agent.kind.name());
+            }
+            name
+        }
+        Err(err) => {
+            tracing::info!("Could not ask {} for a chat's name: {err:#}", agent.kind.name());
+            None
+        }
+    }
 }
 
 /// Whether the app can drive `kind` yet; others are only detected.

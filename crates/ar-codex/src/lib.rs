@@ -17,6 +17,7 @@ pub mod wire;
 
 use ar_agents::delivery::Steering;
 use ar_agents::policy::AllowRule;
+use ar_agents::title::TitleRequest;
 use ar_agents::{
     Adapter, AgentKind, Attachment, Capabilities, Compaction, ContextUsage, Decoded, DetectedAgent, Event, FileEdit,
     ModelOption, PermissionMode, PermissionRequest, PlanStep, Protocol, Readiness, Session, SlashCommand, Source,
@@ -73,6 +74,14 @@ impl Adapter for CodexAdapter {
 
     fn protocol(&self) -> Box<dyn Protocol> {
         Box::new(Codex::default())
+    }
+
+    /// One `codex exec` that keeps no session, reads nothing and has no MCP servers,
+    /// at low effort: its answer is what it prints on stdout.
+    fn name_chat(&self, agent: &DetectedAgent, request: &TitleRequest) -> anyhow::Result<Option<String>> {
+        let mut command = std::process::Command::new(&agent.path);
+        command.args(title_args(&request.prompt()));
+        Ok(ar_agents::title::clean(&ar_agents::title::run(&mut command)?))
     }
 
     fn check(&self, agent: &DetectedAgent) -> Readiness {
@@ -1076,9 +1085,38 @@ pub fn used_folders(home: &Path) -> Vec<(PathBuf, u64)> {
     folders.into_iter().collect()
 }
 
+/// The arguments of the one request that names a chat: Codex answers
+/// `prompt` from a read-only sandbox in an empty folder, at low effort, with
+/// no MCP servers and no session kept (so it's in no list of sessions).
+fn title_args(prompt: &str) -> Vec<OsString> {
+    let args = [
+        "exec",
+        "--ephemeral",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "read-only",
+        "-c",
+        "mcp_servers={}",
+        "-c",
+        "model_reasoning_effort=\"low\"",
+        "--",
+    ];
+    args.iter().map(OsString::from).chain([OsString::from(prompt)]).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_title_request_keeps_no_session_and_has_no_servers() {
+        let args: Vec<String> = title_args("name it").iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert_eq!(args[0], "exec");
+        for flag in ["--ephemeral", "--sandbox", "read-only", "mcp_servers={}"] {
+            assert!(args.contains(&flag.to_owned()), "{flag}");
+        }
+        assert_eq!(args.last().map(String::as_str), Some("name it"));
+    }
 
     #[test]
     fn the_permission_mode_sets_approvals_and_sandbox() {

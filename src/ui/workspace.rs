@@ -58,7 +58,7 @@ use ar_store::git_data;
 use ar_store::policy::PolicyStore;
 use ar_store::settings::{self, Settings};
 use ar_store::thread_data::{self, StoredThread, ThreadAction, TranscriptAction};
-use ar_store::threads::{Draft, ThreadMeta, ThreadState, ThreadStore, Workspace, new_thread_id};
+use ar_store::threads::{Draft, ThreadMeta, ThreadState, ThreadStore, TitleSource, Workspace, new_thread_id};
 use ar_store::ui_state::{RepoPick, SidebarState};
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::ipc;
@@ -188,6 +188,8 @@ pub struct WorkspaceView {
     pub(super) sidebar: SidebarState,
     pub(super) history: super::conversation_history::History,
     pub(super) sidebar_search: BTreeMap<Rail, Entity<InputState>>,
+    /// The chat whose name is being edited in Conversations.
+    pub(super) renaming_chat: Option<super::conversations::ChatRenaming>,
     pub(super) sidebar_scroll: BTreeMap<Rail, ScrollHandle>,
     pub(super) catalog: Entity<Catalog>,
     /// The threads at work or opened so far, by thread id.
@@ -383,6 +385,7 @@ impl WorkspaceView {
             if seq >= this.threads_seq {
                 this.threads_seq = seq;
                 this.workspace.set_all(threads);
+                this.sync_runner_titles(cx);
                 // A thread done: its worktree can go.
                 this.remove_done_worktrees(cx);
                 cx.notify();
@@ -500,6 +503,7 @@ impl WorkspaceView {
             sidebar,
             history,
             sidebar_search,
+            renaming_chat: None,
             sidebar_scroll: sidebar::scroll_handles(),
             catalog,
             runners: HashMap::new(),
@@ -1388,6 +1392,40 @@ impl WorkspaceView {
 
     /// Applies `action` to the threads now, so what follows sees it; the
     /// sidebar's live query follows.
+    /// Gives each runner the name its thread has in the data layer: a rename
+    /// made elsewhere reaches the thread's own copy, so its saves keep it.
+    fn sync_runner_titles(&self, cx: &mut Context<Self>) {
+        for (id, runner) in &self.runners {
+            if let Some(meta) = self.workspace.all_threads().find(|meta| meta.id == *id) {
+                runner.update(cx, |runner, _| runner.set_title(&meta.title, meta.title_source));
+            }
+        }
+    }
+
+    /// Names thread `id` of `repo` `title`, as `source` (a person, or an
+    /// agent) through its thread action; the name as kept, cleaned up.
+    pub(super) fn rename_thread(
+        &mut self,
+        repo: &Path,
+        id: &str,
+        title: &str,
+        source: TitleSource,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let action = ThreadAction::Rename { id: id.to_owned(), title: title.to_owned(), source };
+        let applied = data::database().apply(&Actor::App, &action).map_err(|err| err.to_string())?;
+        self.threads_seq = self.threads_seq.max(applied.changes.seq);
+        let stored = data::database().read(|read| read.get::<StoredThread>(id)).map_err(|err| err.to_string())?;
+        let meta = stored.ok_or_else(|| format!("There's no chat {id}"))?.meta;
+        if let Some(runner) = self.runners.get(id) {
+            runner.update(cx, |runner, _| runner.set_title(&meta.title, meta.title_source));
+        }
+        let name = meta.title.clone();
+        self.workspace.save_thread(repo, meta);
+        cx.notify();
+        Ok(name)
+    }
+
     pub(super) fn apply_thread(&mut self, action: &ThreadAction) {
         match data::database().apply(&Actor::App, action) {
             Ok(applied) => self.threads_seq = self.threads_seq.max(applied.changes.seq),
@@ -2116,6 +2154,7 @@ mod tests {
             id: "t1".into(),
             agent,
             title: "Port the parser".into(),
+            title_source: TitleSource::FirstLine,
             created: 0,
             updated: 0,
             finished_at: None,

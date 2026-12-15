@@ -6,6 +6,12 @@ under crates/ar-claude/tests/fixtures/<version>/. It never reaches a model.
     fake-claude.py --version        the recorded version
     fake-claude.py auth status      signed in
     fake-claude.py -p ...           a stream-json session
+    fake-claude.py -p ... -- PROMPT   with no stream-json: the one-shot request that
+                                      names a chat, which answers the message's first
+                                      line, or with `autoname` in it "Chat about <its
+                                      first three words>"; with `failtitle` it fails. It has to
+                                      be asked as the app does: Haiku, no tools, no MCP
+                                      servers, nothing saved.
 
 In a session, control requests (initialize, get_settings, get_usage,
 get_context_usage) get the recorded answers under their request ids.
@@ -844,9 +850,34 @@ def text_of(message):
     return str(content)
 
 
+def name_chat(args):
+    """The one-shot request that titles a chat, asked as the app does."""
+    prompt = args[-1]
+    flags = " ".join(args[:-1])
+    for required in ("--model haiku", "--tools  ", "--strict-mcp-config", "--no-session-persistence"):
+        if required not in flags:
+            sys.exit(f"fake-claude.py: the title request lacks {required.strip()}: {args[:-1]}")
+    first = re.search(r"<first_message>\n(.*?)\n</first_message>", prompt, re.S)
+    message = first.group(1) if first else ""
+    # What was asked, for the checks: one line a request in $XDG_STATE_HOME/fake-title-requests.
+    state = os.environ.get("XDG_STATE_HOME")
+    if state:
+        with open(os.path.join(state, "fake-title-requests"), "a") as asked:
+            asked.write("asked: " + (message.strip().splitlines() or [""])[0] + "\n")
+    if "failtitle" in message:
+        sys.exit("fake-claude.py: no title today")
+    if "autoname" in message:
+        print("Chat about " + " ".join(message.split()[:3]))
+    else:
+        # A title that is the first line, as a model might give a short message.
+        print(message.strip().splitlines()[0] if message.strip() else "")
+
+
 def main():
     args = sys.argv[1:]
-    if "--version" in args or "-v" in args:
+    if "-p" in args and "--input-format" not in args and "<first_message>" in args[-1]:
+        name_chat(args)
+    elif "--version" in args or "-v" in args:
         print(f"{VERSION} (Claude Code)")
     elif args[:2] == ["auth", "status"]:
         print(json.dumps({"loggedIn": True, "authMethod": "claude.ai"}))

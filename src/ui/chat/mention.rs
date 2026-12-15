@@ -851,6 +851,7 @@ mod tests {
             id: id.into(),
             agent: AgentKind::Claude,
             title: title.into(),
+            title_source: ar_store::threads::TitleSource::FirstLine,
             created: 0,
             updated: 0,
             finished_at: None,

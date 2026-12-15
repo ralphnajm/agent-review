@@ -1,0 +1,15 @@
+# An agent renames its own chat with thread_rename, as the user's Rename does: the new name
+# shows in Conversations as the agent's, and the automatic name never replaces it.
+click 835 444
+type hello renamer
+key Return
+item OK: hello renamer
+within 20 entity thread "title=hello renamer" state=idle
+sh python3 scripts/mcp-call.py "hello renamer" thread_rename '{"thread": "@hello renamer", "title": "  Named by\nits agent "}' "Renamed thread"
+within 10 entity thread "title=Named by its agent" title_source=agent
+text Named by its agent
+notext hello renamer
+# An empty name is refused, and the name stays.
+sh ! python3 scripts/mcp-call.py "Named by its agent" thread_rename '{"thread": "@Named by its agent", "title": "   "}'
+entity thread "title=Named by its agent" title_source=agent
+shot renamed

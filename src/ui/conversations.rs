@@ -12,11 +12,12 @@ use std::{
 
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px, size,
+    KeyDownEvent, MouseButton, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Confirm, DialogFooter};
+use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::notification::Notification;
 use gpui_component::{
@@ -34,7 +35,7 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_orbs::{OrbSize, OrbState};
 use ar_repo::worktree::Removal;
 use ar_store::bots::Bot;
-use ar_store::threads::{Participant, Participants, Pause, ThreadMeta, ThreadState, relative_time};
+use ar_store::threads::{Participant, Participants, Pause, ThreadMeta, ThreadState, TitleSource, relative_time};
 use ar_store::ui_state::SidebarGroup;
 use ar_tasks::{Assignee, TaskId, Tasks, ThreadRef};
 
@@ -208,6 +209,25 @@ fn copy_id_item(id: String) -> PopupMenuItem {
     })
 }
 
+/// A chat's name being edited in place in its row.
+pub(super) struct ChatRenaming {
+    id: String,
+    repo: PathBuf,
+    /// The name it had, to tell a change.
+    was: String,
+    input: Entity<InputState>,
+    _events: Subscription,
+}
+
+fn rename_chat_item(workspace: Entity<WorkspaceView>, repo: PathBuf, id: String, title: String) -> PopupMenuItem {
+    PopupMenuItem::new("Rename").icon(icon(IconName::Pencil, IconSize::Sm)).on_click(move |_, window, cx| {
+        let (workspace, repo, id, title) = (workspace.clone(), repo.clone(), id.clone(), title.clone());
+        window.defer(cx, move |window, cx| {
+            workspace.update(cx, |this, cx| this.start_chat_rename(repo, id, title, window, cx));
+        });
+    })
+}
+
 fn with_delete_chat(
     menu: PopupMenu,
     workspace: Entity<WorkspaceView>,
@@ -267,6 +287,49 @@ fn add_worktree_action(
 }
 
 impl WorkspaceView {
+    /// Starts editing the name `title` of chat `id` in its row.
+    fn start_chat_rename(
+        &mut self,
+        repo: PathBuf,
+        id: String,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx);
+            input.set_value(title.clone(), window, cx);
+            input
+        });
+        let events = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.commit_chat_rename(cx);
+            }
+        });
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.renaming_chat = Some(ChatRenaming { id, repo, was: title, input, _events: events });
+        cx.notify();
+    }
+
+    /// Saves the name typed, as a person's. An empty one, or none changed, leaves the name it was.
+    fn commit_chat_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(renaming) = self.renaming_chat.take() else { return };
+        let name = renaming.input.read(cx).value().trim().to_owned();
+        if !name.is_empty()
+            && name != renaming.was
+            && let Err(err) = self.rename_thread(&renaming.repo, &renaming.id, &name, TitleSource::Person, cx)
+        {
+            tracing::error!("Could not rename the chat: {err}");
+        }
+        cx.notify();
+    }
+
+    fn cancel_chat_rename(&mut self, cx: &mut Context<Self>) {
+        if self.renaming_chat.take().is_some() {
+            cx.notify();
+        }
+    }
+
     pub(super) fn confirm_chat_delete(&self, thread: ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_delete_chat(&thread) {
             return;
@@ -790,6 +853,7 @@ impl WorkspaceView {
                 .into_any_element()
         };
         let title = SharedString::from(thread.title.clone());
+        let renaming = self.renaming_chat.as_ref().filter(|renaming| renaming.id == id).map(|r| r.input.clone());
         let checkout = self.thread_checkout(&repo, thread, cx);
         let worktree =
             (state == ThreadState::Done && repo != self.workspace.no_repo()).then(|| checkout.folder.clone()).flatten();
@@ -799,6 +863,7 @@ impl WorkspaceView {
         let is_bot_home = self.bot_of_thread(&id).is_some();
         let thread_ref = ThreadRef { repo: repo.clone(), id: id.clone() };
         let can_delete = self.can_delete_chat(&thread_ref);
+        let current = thread.title.clone();
         h_flex()
             .id(SharedString::from(format!("thread-{id}")))
             .role(gpui::Role::ListItem)
@@ -818,7 +883,22 @@ impl WorkspaceView {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().when(selected, |row| row.font_weight(FontWeight::SEMIBOLD)).child(title))
+                    .child(match renaming {
+                        Some(input) => div()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                                if event.keystroke.key == "escape" {
+                                    this.cancel_chat_rename(cx);
+                                }
+                            }))
+                            .child(Input::new(&input).small())
+                            .into_any_element(),
+                        None => div()
+                            .truncate()
+                            .when(selected, |row| row.font_weight(FontWeight::SEMIBOLD))
+                            .child(title)
+                            .into_any_element(),
+                    })
                     .child(
                         h_flex().min_w_0().gap_1().text(Text::Xs, cx).text_color(theme.muted_foreground).children(
                             repo_label.map(|repo| div().min_w_0().truncate().child(SharedString::from(repo))),
@@ -836,7 +916,8 @@ impl WorkspaceView {
             .context_menu(move |menu, window, cx| {
                 let mut menu = menu
                     .item(open_thread_item(workspace.clone(), repo.clone(), id.clone()))
-                    .item(copy_id_item(id.clone()));
+                    .item(copy_id_item(id.clone()))
+                    .item(rename_chat_item(workspace.clone(), repo.clone(), id.clone(), current.clone()));
                 // Not a bot's chat or a ticket's thread: those are can_delete's exclusions too.
                 if can_delete {
                     let (view, chat) = (workspace.clone(), thread_ref.clone());

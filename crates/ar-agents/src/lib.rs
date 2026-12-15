@@ -13,6 +13,7 @@ pub mod handoff;
 pub mod mcp;
 pub mod policy;
 pub mod supervisor;
+pub mod title;
 pub mod transcript;
 pub mod usage;
 
@@ -25,6 +26,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
+use title::TitleRequest;
 
 /// A coding agent the app knows about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -119,6 +121,15 @@ pub trait Adapter: Send + Sync {
     /// default ([`StartOptions::ticket`] says what else a ticket gets).
     fn ticket_model(&self, _strongest: bool) -> Option<&'static str> {
         None
+    }
+
+    /// A short title for a chat, from its first message and the start of the
+    /// reply, through one request to the agent's CLI on a small model: no
+    /// session, no tools, no MCP servers. It runs the CLI, so call it off
+    /// the UI thread. `Ok(None)` for an agent with no such request, or an
+    /// answer that isn't a title.
+    fn name_chat(&self, _agent: &DetectedAgent, _request: &TitleRequest) -> Result<Option<String>> {
+        Ok(None)
     }
 
     /// The changes to files a call of the tool `name` with `input` (JSON)

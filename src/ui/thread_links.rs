@@ -15,7 +15,7 @@ use ar_agents::transcript::Item;
 use ar_store::bots::Bot;
 use ar_store::links::{self, Thread, Watch, WatchEvent};
 use ar_store::thread_data;
-use ar_store::threads::{Participant, ThreadMeta, ThreadState};
+use ar_store::threads::{Participant, ThreadMeta, ThreadState, TitleSource};
 use ar_tasks::ThreadRef;
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::conversation;
@@ -76,6 +76,7 @@ impl WorkspaceView {
             }
             Call::Send { thread, message, reply } => self.send_to_thread(caller, &thread, &message, reply, cx),
             Call::Stop { thread, reason } => self.stop_thread(caller, &thread, reason.as_deref(), cx),
+            Call::Rename { thread, title } => self.rename_thread_for(caller, &thread, &title, cx),
             Call::Decide { thread, request, decision, note } => {
                 self.decide_request(caller, &thread, &request, &decision, note.as_deref(), cx)
             }
@@ -293,6 +294,21 @@ impl WorkspaceView {
              conversation stay, and what was sent to it waits. A message (thread_send) has it go on; to keep its \
              ticket's work from going on until it's resumed, use task_pause instead."
         ))
+    }
+
+    /// Renames thread `id`, which `caller` reaches or is, as an agent's rename:
+    /// it stands, and the app doesn't name the chat again.
+    fn rename_thread_for(
+        &mut self,
+        caller: &ThreadRef,
+        id: &str,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let target = if id.trim() == caller.id { caller.clone() } else { self.reachable_thread(caller, id)? };
+        let name = self.rename_thread(&target.repo, &target.id, title, TitleSource::Agent, cx)?;
+        tracing::info!(thread = %target.id, by = %caller.id, "Renamed by an agent");
+        Ok(format!("Renamed thread {} to \"{name}\".", target.id))
     }
 
     /// Who the agent of `caller` is, by name, for the lines of a thread it

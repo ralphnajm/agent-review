@@ -1,0 +1,44 @@
+# Rename in a chat's right-click menu in Conversations edits the name in place: Enter saves it
+# as a person's name, which no later turn or automatic name replaces; an empty name is refused.
+click 835 444
+type autoname old name
+key Return
+item OK: autoname old name
+within 20 entity thread "title=Chat about autoname old name" title_source=auto state=idle
+rclick Chat about autoname old name
+click Rename
+shot editing
+key ctrl+a
+type My own name
+key Return
+within 10 entity thread "title=My own name" title_source=person
+text My own name
+notext Chat about autoname old name
+shot renamed
+
+# An empty name is refused: the name stays.
+rclick My own name
+click Rename
+key ctrl+a
+key BackSpace
+key Return
+entity thread "title=My own name" title_source=person
+text My own name
+
+# A later turn doesn't change it, and it survives a restart.
+click 835 795
+type another message
+key Return
+item OK: another message
+entity thread "title=My own name" title_source=person state=idle
+sh test "$(grep -c '^asked' "$XDG/state/fake-title-requests")" = 1
+restart
+text My own name
+entity thread "title=My own name" title_source=person
+
+# History search finds the new name.
+click 130 848
+text Conversation history
+type own name
+text My own name
+shot history

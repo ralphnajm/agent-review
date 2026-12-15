@@ -1,0 +1,18 @@
+# When the request for a name fails, the chat keeps the first line of its message as its name:
+# the failure is logged and shows nowhere, and the chat isn't asked again for a name.
+click 835 444
+type failtitle fix the index
+key Return
+item OK: failtitle fix the index
+file state/fake-title-requests asked: failtitle fix the index
+within 20 log Could not ask Claude Code for a chat's name
+entity thread "title=failtitle fix the index" state=idle
+noentity thread title_source=auto
+noitem Could not
+click 835 795
+type one more message
+key Return
+item OK: one more message
+sh test "$(grep -c '^asked' "$XDG/state/fake-title-requests")" = 1
+entity thread "title=failtitle fix the index" state=idle
+shot kept

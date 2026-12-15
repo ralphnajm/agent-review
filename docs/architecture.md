@@ -632,6 +632,26 @@ An agent's message can carry cards: a fenced `agent-hub-cards` block the chat dr
 bound to the tickets and reviews it names when it's drawn. The format, and how its actions go
 through the app's own operations, are in [Cards in messages](message-cards.md).
 
+### Chat names
+
+A thread's title comes with its source (`ThreadMeta::title_source`): `first_line` (the first line of its first
+message, cut at 60 characters, which `ThreadRunner::meta` recomputes until something names it), `auto`, `person` or
+`agent`. Every change of name is `ThreadAction::Rename { id, title, source }`, which cleans the title (one line, at
+most 80 characters; an empty one is refused) and holds the rules for every caller: a person's or an agent's name
+always wins; `auto` only names a thread whose source is still `first_line`, so it happens once and never after a
+rename. `ThreadAction::Save` from a runner that hasn't heard of a better name keeps the stored one. The conversations
+list and History search read the title from the data, so a new name shows in both at once; the runner takes a name
+given elsewhere through `WorkspaceView::rename_thread` and its follow of the threads.
+
+After a chat's first turn ends without error, `ThreadRunner::name_after_first_turn` asks for the automatic name if the
+chat is a user's own or a bot's with the user, isn't a ticket's, has exactly one message and a reply, and is still
+named by its first line. The request is `Adapter::name_chat` on the chat's agent: one supervised CLI run in an empty
+temporary folder, on a small model with no tools, no MCP servers and no session kept (Claude Code: `claude -p --model
+haiku --tools "" --strict-mcp-config --no-session-persistence`; Codex: `codex exec --ephemeral` with `mcp_servers={}`
+at low effort, since app-server generates no names), whose answer `ar_agents::title::clean` turns into a title or
+drops. It is not a thread, a turn or an item. A failure or timeout is logged and leaves the first line; the chat is
+not asked again, since a later turn or restart no longer holds exactly the first turn.
+
 ### A bot's fresh sessions
 
 A bot's thread is one conversation over many sessions. When its session's context exceeds 150,000 tokens
@@ -833,6 +853,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `review_answer` | A reviewer bot submits the round in one call with its verdict, comments and optional summary. Bots also use it to relay the user's review feedback from chat. Conversation agents can record the answer the user gave in that conversation (`approve`, `request_changes`, `close`), quoting their words in `note`. Report a verified squash merge with `merged` and the commit. |
 | `thread_list`, `thread_read` | List the other threads the caller may reach (bots and agents alike: those of every repo and every bot's own thread, which the thread tools also take as `bot:<id>` or the bot's name in any case) with their state, task and participants, and read a thread's conversation, or the caller's own when no thread is given (all of it, back past fresh sessions and compaction): numbered messages with their turn's time, the newest page, `before` to page back, `query` for the messages holding each word, and marks where a session ended or the context was summarized (`ar_tools::conversation`, bounded per message and per answer). |
 | `thread_stop` | Stops the turn another thread's agent is in, as the user's Stop does (`ThreadRunner::stop_for`): the turn ends, its running tools are killed, and the thread's line says who stopped it and why ("Stopped by Hubie: pausing all work"). What waits stays held, as after Stop, until a message from another thread or the user. Open to every thread the caller can reach. |
+| `thread_rename` | Renames a chat, the caller's own or one it reaches, to a title (`ThreadAction::Rename` with source `agent`). The name stands: the app's automatic naming never replaces it. |
 | `task_pause`, `task_resume` | Pause a ticket's work: stop its executing thread's turn and hold the thread, whatever is sent to it or however the ticket moves, until it's resumed (or the time given, `until` or `minutes`); resuming tells its agent to carry on where it left off when the pause cut off a turn, then sends what waited. The pause is the thread's `Pause`, the same one a usage limit sets, with `by` saying who paused it and why (see [Usage limits](#usage-limits)). |
 | `thread_send` | Delivers a message to another thread as from the caller's thread (`Origin::Thread`); unless `reply` is false, a one-time watch sends the caller that thread's reply when its turn ends. |
 | `thread_watch` | Tells the caller when another thread ends a turn, asks the user something, fails, pauses or is marked done, until it's done or the caller stops. |

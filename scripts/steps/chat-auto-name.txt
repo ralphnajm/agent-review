@@ -1,0 +1,33 @@
+# A chat names itself after its first reply: the first line of its message is its name until
+# the agent's CLI answers the one-shot request for a title (scripts/fake-claude.py answers
+# `autoname` messages with "Chat about <its first three words>"). That happens once: a later
+# turn asks for nothing, and the name stays across a restart. The History search finds it.
+click 835 444
+type autoname fix the index
+key Return
+item OK: autoname fix the index
+within 20 entity thread "title=Chat about autoname fix the" title_source=auto state=idle
+noentity thread "title=autoname fix the index"
+text Chat about autoname fix the
+file state/fake-title-requests asked: autoname fix the index
+shot named
+
+# A second turn asks for no name, and doesn't change it.
+click 835 795
+type another autoname message
+key Return
+item OK: another autoname message
+entity thread "title=Chat about autoname fix the" title_source=auto state=idle
+sh test "$(grep -c '^asked' "$XDG/state/fake-title-requests")" = 1
+
+# It stays across a restart.
+restart
+text Chat about autoname fix the
+entity thread "title=Chat about autoname fix the" title_source=auto
+
+# History search finds the new name, not only the message.
+click 130 848
+text Conversation history
+type about autoname fix
+text Chat about autoname fix the
+shot history

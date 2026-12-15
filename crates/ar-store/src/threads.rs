@@ -20,8 +20,11 @@ pub struct ThreadMeta {
     pub id: String,
     /// The agent the thread talks to; it doesn't change once the thread has started.
     pub agent: AgentKind,
-    /// The first message, shortened.
+    /// The chat's name: the first message, shortened, until something names it.
     pub title: String,
+    /// Where the title came from.
+    #[serde(default, skip_serializing_if = "TitleSource::is_first_line")]
+    pub title_source: TitleSource,
     /// When it started and last changed, in Unix seconds.
     pub created: i64,
     pub updated: i64,
@@ -68,6 +71,53 @@ pub struct ThreadMeta {
     /// goes on as decided.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_start: Option<FirstStart>,
+}
+
+/// Where a thread's title came from, which decides what may replace it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TitleSource {
+    /// The first line of its first message, until something names it.
+    #[default]
+    FirstLine,
+    /// The name the app asked its agent's CLI for after the first reply.
+    Auto,
+    /// Someone renamed it.
+    Person,
+    /// An agent or bot renamed it.
+    Agent,
+}
+
+impl TitleSource {
+    #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde's skip_serializing_if takes a reference")]
+    fn is_first_line(&self) -> bool {
+        *self == Self::FirstLine
+    }
+
+    /// Whether something named the thread on purpose or already: the app's
+    /// own naming leaves such a title alone.
+    pub fn is_named(self) -> bool {
+        self != Self::FirstLine
+    }
+
+    /// How much the title counts: a saved copy of the thread never lowers it.
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::FirstLine => 0,
+            Self::Auto => 1,
+            Self::Person | Self::Agent => 2,
+        }
+    }
+}
+
+/// The longest a chat's name is, in characters.
+pub const MAX_TITLE: usize = 80;
+
+/// `title` as one chat name: on one line, without extra spaces, cut at
+/// [`MAX_TITLE`] characters.
+pub fn clean_title(title: &str) -> String {
+    let one_line = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    one_line.chars().take(MAX_TITLE).collect::<String>().trim_end().to_owned()
 }
 
 /// How a thread's first session starts: in a new worktree, or not.
@@ -646,6 +696,7 @@ mod tests {
             id: id.into(),
             agent: AgentKind::Claude,
             title: id.into(),
+            title_source: TitleSource::default(),
             created: 0,
             updated,
             finished_at: None,
