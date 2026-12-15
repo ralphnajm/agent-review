@@ -1,0 +1,23 @@
+# The agent posts, lists, edits and deletes a project's updates through the tools; the latest one's
+# health is the project's, which project_get and project_list show.
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e00000029-1-0 "Update tools" "" idle "Write the update"
+# env: AR_TEST_THREAD=19e00000029-1-0
+item Write the update
+sh python3 scripts/mcp-call.py "Update tools" project_create '{"name":"Website"}' 'Made P-1 [backlog] Website'
+sh python3 scripts/mcp-call.py "Update tools" project_get '{"project":"P-1"}' 'Health: none'
+sh python3 scripts/mcp-call.py "Update tools" project_update_post '{"project":"website","body":"Design is done","health":"on_track"}' 'Posted PU-1 on P-1 [on_track, operator,'
+entity project_update id=pu1 project=p1 health=on_track "body=Design is done"
+sh python3 scripts/mcp-call.py "Update tools" project_update_post '{"project":"P-1","body":"Copy is late","health":"at_risk"}' 'Posted PU-2'
+sh python3 scripts/mcp-call.py "Update tools" project_get '{"project":"P-1"}' 'Health: at_risk (PU-2, operator,'
+sh python3 scripts/mcp-call.py "Update tools" project_list '{}' 'P-1 [backlog, at_risk] Website'
+sh python3 scripts/mcp-call.py "Update tools" project_update_list '{"project":"P-1"}' 'PU-2 on P-1 [at_risk, operator,'
+# Editing the older one leaves the health, editing the latest moves it.
+sh python3 scripts/mcp-call.py "Update tools" project_update_edit '{"update":"PU-1","body":"Design and copy drafted"}' 'Edited PU-1'
+sql SELECT json_extract(body, '$.edited') IS NOT NULL FROM entities WHERE kind = 'project_update' AND id = 'pu1' => 1
+sh python3 scripts/mcp-call.py "Update tools" project_update_edit '{"update":"pu2","health":"off_track"}' 'Edited PU-2'
+entity project_update id=pu2 health=off_track
+sh python3 scripts/mcp-call.py "Update tools" project_get '{"project":"P-1"}' 'Health: off_track'
+# Deleting the latest goes back to the one before.
+sh python3 scripts/mcp-call.py "Update tools" project_update_delete '{"update":"PU-2"}' 'Deleted PU-2'
+sql SELECT count(*) FROM entities WHERE kind = 'project_update' AND json_extract(body, '$.deleted') IS NULL => 1
+sh python3 scripts/mcp-call.py "Update tools" project_get '{"project":"P-1"}' 'Health: on_track (PU-1'

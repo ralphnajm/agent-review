@@ -311,6 +311,7 @@ action also queues the effect, so the two commit together.
 | `linear` | `issue.create` | Creating in Linear, or moving a local ticket there |
 | `linear` | `comment.create`, `comment.update` | `Op::Comment` |
 | `linear` | `project.create`, `project.update` (one field each), `document.create`, `document.update` | Project and document ops |
+| `linear` | `project_update.post`, `project_update.edit`, `project_update.delete` (`projectUpdateCreate`, `projectUpdateUpdate`, `projectUpdateDelete`) | `ProjectUpdateAction`, on a hosted project's update (AH-247; local for now) |
 | `github` | `pr.comment` | A comment in the Overview box (`ReviewChange::Comment`) |
 | `github` | `pr.review` | A submitted round: the verdict, the summary, the threads it starts and its replies |
 | `github` | `pr.thread.reply`, `pr.thread.resolve`, `pr.thread.unresolve` | `Op::ReviewComment` |
@@ -419,6 +420,7 @@ whichever is current. We don't merge text.
 | Relations: blocks / blocked by | `blocked_by` | "Related" and "duplicate" aren't mapped |
 | Comment | A history entry, `Change::Comment`, with its `RemoteId` | Threaded replies in Linear arrive flat, in time order, quoting nothing |
 | Project | `Project` (section 4), and the ticket's `project` | |
+| ProjectUpdate | `ProjectUpdate` (section 4) | `body` ↔ `body` (Markdown), `health` (`onTrack`/`atRisk`/`offTrack`) ↔ `health` (`on_track`/`at_risk`/`off_track`), `user` ↔ `author`, `createdAt` ↔ `created`, `editedAt` ↔ `edited`; gets a `remote`. Synced in AH-247 |
 | Document | `Document` | Below |
 | Team | `remote.scope`, and a `team` entity (id, key, name, states) kept as reference data | Not a thing in our UI beyond the filter and the create choice |
 | User | `Person` | Section 5 |
@@ -457,7 +459,7 @@ new `DocVersion` by the person who made it; saving here makes a version and queu
 | Reactions, comment threads' nesting, comment resolution | Dropped; replies arrive as plain comments |
 | Attachments and embedded images | Links in the text keep working (they point at Linear); nothing is copied in |
 | Issue templates, recurring issues, views, favourites | Not stored |
-| Project updates, project milestones, roadmap | Not stored |
+| Project milestones, roadmap | Not stored |
 | "Related" and "duplicate" relations | Not stored |
 | Our side: `agent`, `delegate`, `strongest`, `ran`, plans, attached threads, files, Blocked | Local only; never sent |
 
@@ -542,12 +544,21 @@ fields and its tickets (the board's query with a project filter). Changes go thr
 Local or hosted is only the `remote`. Linear's status, lead, dates and description map one to one.
 A Linear project spans teams; ours has no team, so nothing is lost.
 
+A project has updates ([`ar_tasks::project_updates`](../crates/ar-tasks/src/project_updates.rs)), as
+Linear's `ProjectUpdate`: a Markdown `body`, a `health` (on track, at risk, off track), an `author`
+(operator or a bot), `created` and `edited` (unset until it's first changed). Anyone may edit or delete
+any update. The project's health is its latest update's; a project with none has none. They are local
+for now, shaped for the sync (AH-247) to queue `projectUpdateCreate`, `projectUpdateUpdate` and
+`projectUpdateDelete` per op through the outbox, with a `remote` to come. A deleted update is kept with when it was deleted (`deleted`), the tombstone a
+`projectUpdateDelete` is sent from.
+
 A ticket's `project` is synced when the ticket and the project are on the same host. Putting a
 local ticket into a Linear project, or a Linear ticket into a local one, is kept locally and not
 sent (question 4).
 
 Tools: `project_list`, `project_get`, `project_create` (`name`, `lead`, `status`, `target`,
-`host`), `project_update`; `project` on `task_create`, `task_update` and `task_list`.
+`host`), `project_update`; `project_update_post`, `project_update_edit`, `project_update_list`,
+`project_update_delete` for a project's updates; `project` on `task_create`, `task_update` and `task_list`.
 
 ## 5. People
 

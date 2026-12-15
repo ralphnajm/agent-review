@@ -1,0 +1,57 @@
+# A project's page: no health until an update is posted; posting one with a health shows it on the
+# page and in the sidebar's row; editing, a newer update and deleting move it, each told in a toast.
+click Projects
+click New project
+type Website
+key Return
+entity project id=p1 name=Website
+within 9 text Post update
+notext Project health: At risk
+shot none
+click Post update
+type Design is done
+click Update health: On track
+click At risk
+click Post
+entity project_update id=pu1 project=p1 health=at_risk
+within 9 text At risk update PU-1
+text Project health: At risk
+shot posted
+# The update's own menu edits it in place; it then says it was edited.
+click Options for PU-1
+click Edit
+key ctrl+a
+type Design and copy are done
+click Save
+within 9 sql SELECT json_extract(body, '$.edited') IS NOT NULL FROM entities WHERE kind = 'project_update' AND id = 'pu1' => 1
+entity project_update id=pu1 "body=Design and copy are done"
+# A newer update's health is the project's, and deleting it goes back to the one before.
+click Post update
+type Shipped
+click Update health: At risk
+click On track
+click Post
+within 9 text On track update PU-2
+text Project health: On track
+entity project_update id=pu2 health=on_track
+shot second
+click Options for PU-2
+click Delete
+within 9 notext On track update PU-2
+text Project health: At risk
+sql SELECT count(*) FROM entities WHERE kind = 'project_update' AND json_extract(body, '$.deleted') IS NULL => 1
+sql SELECT json_extract(body, '$.deleted') IS NOT NULL FROM entities WHERE kind = 'project_update' AND id = 'pu2' => 1
+shot reverted
+# Undo in the toast brings it back, and its health with it; deleting it again leaves it deleted.
+click Undo
+within 9 text On track update PU-2
+text Project health: On track
+sql SELECT json_extract(body, '$.deleted') IS NULL FROM entities WHERE kind = 'project_update' AND id = 'pu2' => 1
+click Options for PU-2
+click Delete
+within 9 notext On track update PU-2
+# Cancel and Escape close the box with nothing posted.
+click Post update
+type Never sent
+key Escape
+sql SELECT count(*) FROM entities WHERE kind = 'project_update' => 2

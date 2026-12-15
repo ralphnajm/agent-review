@@ -97,6 +97,7 @@ pub const KINDS: &[&str] = &[
     DocVersion::KIND,
     crate::people::Person::KIND,
     crate::projects::Project::KIND,
+    crate::project_updates::ProjectUpdate::KIND,
 ];
 
 /// Every task (the deleted ones too, for restoring) and every review, and

@@ -15,6 +15,8 @@
 //! - [`people`]: the people tasks are for and watched by.
 //! - [`plan`]: a ticket's Plan, a document kept in versions and approved by its assignee.
 //! - [`files`]: the files kept with tasks, and how their text embeds them.
+//! - [`projects`]: groups of tickets with a lead, a status and dates.
+//! - [`project_updates`]: a written update on a project with a health, the latest giving the project's.
 //! - [`data`]: the tasks in the data layer, changed by [`TaskAction`]s.
 //! - [`review_threads`]: a review's comment threads through its updates.
 //! - [`reviews`]: reviewed marks and review drafts in the data layer.
@@ -42,6 +44,7 @@ pub mod participants;
 pub mod people;
 pub mod permissions;
 pub mod plan;
+pub mod project_updates;
 pub mod projects;
 pub mod query;
 pub mod remote;
@@ -76,6 +79,7 @@ pub use model::{
     Actor, AgentSpec, Assignee, OPERATOR, Party, Priority, Ran, Status, Task, TaskFile, TaskId, ThreadRef,
 };
 pub use permissions::Role;
+pub use project_updates::{Health, ProjectUpdate, ProjectUpdateAction, ProjectUpdateId};
 pub use projects::{NewProject, Project, ProjectAction, ProjectEdit, ProjectId, ProjectStatus};
 pub use query::{ReviewInbox, review_activity};
 pub use remote::{Account, Host, Remote, RemoteId};

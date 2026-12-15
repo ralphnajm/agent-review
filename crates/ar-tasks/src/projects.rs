@@ -357,7 +357,7 @@ fn check_dates(start: Option<Date>, target: Option<Date>) -> Result<(), Refused>
     }
 }
 
-fn require(read: &Reader<'_>, id: ProjectId) -> Result<Project, Refused> {
+pub(crate) fn require(read: &Reader<'_>, id: ProjectId) -> Result<Project, Refused> {
     read.get(&id.key()).map_err(invalid)?.ok_or_else(|| Refused::NotFound(format!("No project {id}")))
 }
 

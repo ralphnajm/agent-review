@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use ar_data::Hub;
+use ar_tasks::project_updates::{self, Health, ProjectUpdate, ProjectUpdateAction, ProjectUpdateId};
 use ar_tasks::projects::{self, NewProject, Op, Project, ProjectAction, ProjectEdit, ProjectId, ProjectStatus};
 use ar_tasks::{Party, Role, Status, Task};
 use jiff::civil::Date;
@@ -45,6 +46,23 @@ pub enum Call {
         target: Option<Option<String>>,
         archived: Option<bool>,
     },
+    ProjectUpdatePost {
+        project: String,
+        body: String,
+        health: String,
+    },
+    ProjectUpdateEdit {
+        update: String,
+        body: Option<String>,
+        health: Option<String>,
+    },
+    ProjectUpdateList {
+        project: String,
+        limit: Option<usize>,
+    },
+    ProjectUpdateDelete {
+        update: String,
+    },
 }
 
 /// A field that is there (`Some`), `null` included (`Some(None)`), apart from one left out.
@@ -53,7 +71,16 @@ fn present<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Option<String>>
     Ok(Some(Option::<String>::deserialize(input)?))
 }
 
-pub const NAMES: &[&str] = &["project_list", "project_get", "project_create", "project_update"];
+pub const NAMES: &[&str] = &[
+    "project_list",
+    "project_get",
+    "project_create",
+    "project_update",
+    "project_update_post",
+    "project_update_edit",
+    "project_update_list",
+    "project_update_delete",
+];
 
 pub fn parse(tool: &str, arguments: &Value) -> serde_json::Result<Call> {
     serde_json::from_value(json!({"tool": tool, "arguments": arguments}))
@@ -67,6 +94,27 @@ pub fn named(hub: &Hub, text: &str) -> Result<ProjectId, String> {
 /// What a project tool answers for `call` by `role`.
 pub fn answer(hub: &Hub, role: &Role, call: Call) -> Result<String, String> {
     let (op, made) = match call {
+        Call::ProjectUpdatePost { project, body, health } => {
+            let project = named(hub, &project)?;
+            let health = health_named(&health)?;
+            let id = apply_update(hub, role, project_updates::Op::Post { project, body, health })?;
+            return Ok(format!("Posted {}", update_line(hub, id)?));
+        }
+        Call::ProjectUpdateEdit { update, body, health } => {
+            let id = hub.read(|read| Ok(project_updates::resolve(read, &update))).map_err(|err| err.to_string())??;
+            let health = health.as_deref().map(health_named).transpose()?;
+            if body.is_none() && health.is_none() {
+                return Err("Nothing to change: give a body or a health".into());
+            }
+            apply_update(hub, role, project_updates::Op::Edit { id, body, health })?;
+            return Ok(format!("Edited {}", update_line(hub, id)?));
+        }
+        Call::ProjectUpdateList { project, limit } => return list_updates(hub, named(hub, &project)?, limit),
+        Call::ProjectUpdateDelete { update } => {
+            let id = hub.read(|read| Ok(project_updates::resolve(read, &update))).map_err(|err| err.to_string())??;
+            apply_update(hub, role, project_updates::Op::Delete(id))?;
+            return Ok(format!("Deleted {id}"));
+        }
         Call::ProjectList { include_archived, search } => return list(hub, include_archived, &search),
         Call::ProjectGet { project } => return get(hub, named(hub, &project)?),
         Call::ProjectCreate { name, description, lead, status, start, target } => {
@@ -114,6 +162,19 @@ fn apply(hub: &Hub, role: &Role, op: Op) -> Result<ProjectId, String> {
     action.take().ok_or_else(|| "The project change wasn't made".to_owned())
 }
 
+fn apply_update(hub: &Hub, role: &Role, op: project_updates::Op) -> Result<ProjectUpdateId, String> {
+    let action = ProjectUpdateAction::new(role.clone(), op);
+    hub.apply(&ar_tasks::data::actor(role), &action).map_err(|err| err.to_string())?;
+    action.take().ok_or_else(|| "The update change wasn't made".to_owned())
+}
+
+fn health_named(text: &str) -> Result<Health, String> {
+    Health::parse(text).ok_or_else(|| {
+        let all: Vec<_> = Health::ALL.iter().map(|health| health.name()).collect();
+        format!("health is {}, not {text:?}", all.join(", "))
+    })
+}
+
 fn party(text: &str) -> Result<Party, String> {
     let text = text.trim();
     let named = |prefix: &str| text.strip_prefix(prefix).filter(|id| !id.is_empty()).map(str::to_owned);
@@ -148,8 +209,11 @@ fn lead_name(lead: &Party) -> String {
 }
 
 /// A project in a line: id, what it's at, name.
-fn line(project: &Project) -> String {
+fn line(project: &Project, health: Option<Health>) -> String {
     let mut facts = vec![project.status.name().to_owned()];
+    if let Some(health) = health {
+        facts.push(health.name().to_owned());
+    }
     if let Some(lead) = &project.lead {
         facts.push(format!("lead {}", lead_name(lead)));
     }
@@ -163,20 +227,62 @@ fn line(project: &Project) -> String {
 }
 
 fn summary(hub: &Hub, id: ProjectId) -> Result<String, String> {
-    let project = hub.read(|read| projects::project(read, id)).map_err(|err| err.to_string())?;
-    project.map(|project| line(&project)).ok_or_else(|| format!("There's no project {id}"))
+    let (project, health) = hub
+        .read(|read| Ok((projects::project(read, id)?, project_updates::health(read, id)?)))
+        .map_err(|err| err.to_string())?;
+    project.map(|project| line(&project, health)).ok_or_else(|| format!("There's no project {id}"))
+}
+
+fn written(time: i64) -> String {
+    jiff::Timestamp::from_second(time).map_or_else(|_| time.to_string(), |time| time.to_string())
+}
+
+fn author_name(author: &Party) -> String {
+    lead_name(author)
+}
+
+/// An update in a line: id, health, who wrote it and when.
+fn update_line(hub: &Hub, id: ProjectUpdateId) -> Result<String, String> {
+    let update = hub.read(|read| project_updates::update(read, id)).map_err(|err| err.to_string())?;
+    update.map(|update| header(&update)).ok_or_else(|| format!("There's no project update {id}"))
+}
+
+fn header(update: &ProjectUpdate) -> String {
+    let edited = update.edited.map_or_else(String::new, |time| format!(", edited {}", written(time)));
+    format!(
+        "{} on {} [{}, {}, {}{edited}]",
+        update.id,
+        update.project,
+        update.health.name(),
+        author_name(&update.author),
+        written(update.created)
+    )
+}
+
+fn list_updates(hub: &Hub, project: ProjectId, limit: Option<usize>) -> Result<String, String> {
+    let updates = hub.read(|read| project_updates::updates(read, project)).map_err(|err| err.to_string())?;
+    if updates.is_empty() {
+        return Ok(format!("No updates on {project}."));
+    }
+    let blocks: Vec<String> = updates
+        .iter()
+        .take(limit.unwrap_or(usize::MAX))
+        .map(|update| format!("{}\n{}", header(update), update.body))
+        .collect();
+    Ok(blocks.join("\n\n"))
 }
 
 fn list(hub: &Hub, include_archived: bool, search: &str) -> Result<String, String> {
     let search = search.trim().to_lowercase();
-    let (found, tasks) = hub
+    let (found, tasks, updates) = hub
         .read(|read| {
             let found = projects::list(read, include_archived)?;
+            let updates = project_updates::all(read)?;
             let tasks = read.filter::<Task>(
                 "json_extract(body, '$.project') IS NOT NULL AND json_extract(body, '$.deleted') IS NOT 1",
                 &[],
             )?;
-            Ok((found, tasks))
+            Ok((found, tasks, updates))
         })
         .map_err(|err| err.to_string())?;
     let mut counts: BTreeMap<ProjectId, (usize, usize)> = BTreeMap::new();
@@ -192,24 +298,44 @@ fn list(hub: &Hub, include_archived: bool, search: &str) -> Result<String, Strin
         .filter(|project| search.is_empty() || project.name.to_lowercase().contains(&search))
         .map(|project| {
             let (all, done) = counts.get(&project.id).copied().unwrap_or_default();
-            format!("{} ({all} tickets, {done} done)", line(project))
+            // The updates are newest first, so the first of a project is its latest.
+            let health = updates.iter().find(|update| update.project == project.id).map(|update| update.health);
+            format!("{} ({all} tickets, {done} done)", line(project, health))
         })
         .collect();
     Ok(if lines.is_empty() { "No projects.".to_owned() } else { lines.join("\n") })
 }
 
 fn get(hub: &Hub, id: ProjectId) -> Result<String, String> {
-    let (project, tasks) = hub
-        .read(|read| Ok((projects::project(read, id)?, projects::tickets(read, id)?)))
+    let (project, tasks, latest) = hub
+        .read(|read| {
+            Ok((projects::project(read, id)?, projects::tickets(read, id)?, project_updates::latest(read, id)?))
+        })
         .map_err(|err| err.to_string())?;
     let project = project.ok_or_else(|| format!("There's no project {id}"))?;
-    let mut text = line(&project);
+    let mut text = line(&project, latest.as_ref().map(|update| update.health));
     let _ = write!(text, "\nStatus: {}", project.status.label());
     let _ = write!(text, "\nLead: {}", project.lead.as_ref().map_or_else(|| "none".to_owned(), lead_name));
     let day = |date: Option<Date>| date.map_or_else(|| "none".to_owned(), |date| date.to_string());
     let _ = write!(text, "\nStart: {}\nTarget: {}", day(project.start), day(project.target));
+    match &latest {
+        Some(update) => {
+            let _ = write!(
+                text,
+                "\nHealth: {} ({}, {}, {})",
+                update.health.name(),
+                update.id,
+                author_name(&update.author),
+                written(update.created)
+            );
+        }
+        None => text.push_str("\nHealth: none"),
+    }
     if !project.description.trim().is_empty() {
         let _ = write!(text, "\n\n{}", project.description.trim());
+    }
+    if let Some(update) = &latest {
+        let _ = write!(text, "\n\nLatest update {}:\n{}", update.id, update.body);
     }
     if tasks.is_empty() {
         text.push_str("\n\nNo tickets.");
@@ -230,6 +356,9 @@ pub fn definitions() -> Vec<Value> {
     let statuses: Vec<_> = ProjectStatus::ALL.iter().map(|status| status.name()).collect();
     let status =
         json!({"type": "string", "enum": statuses, "description": "Where the project stands; backlog by default."});
+    let healths: Vec<_> = Health::ALL.iter().map(|health| health.name()).collect();
+    let health = json!({"type": "string", "enum": healths, "description": "How the project is doing."});
+    let update = text("The update's id, such as PU-3 (project_update_list shows them).");
     let date = |what: &str| format!("{what} as 2027-01-15.");
     [
         (
@@ -244,7 +373,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "project_get",
-            "Reads a project in full: status, lead, dates, description and its tickets.",
+            "Reads a project in full: status, health and latest update, lead, dates, description and its tickets.",
             json!({"project": project}),
             &["project"],
             true,
@@ -277,6 +406,45 @@ pub fn definitions() -> Vec<Value> {
                 "archived": {"type": "boolean", "description": "Archive it (true), hiding it from the lists, or restore it (false). Its tickets keep it."},
             }),
             &["project"],
+            false,
+        ),
+        (
+            "project_update_post",
+            "Posts a written update on a project, as in Linear's project updates: what happened and where it stands, with its health. The project's health is its latest update's. Returns the update's id.",
+            json!({
+                "project": project,
+                "body": text("The update (markdown)."),
+                "health": health.clone(),
+            }),
+            &["project", "body", "health"],
+            false,
+        ),
+        (
+            "project_update_edit",
+            "Changes a project update's text or health; anyone may edit any update. Give only what changes.",
+            json!({
+                "update": update,
+                "body": text("A new text (markdown)."),
+                "health": health,
+            }),
+            &["update"],
+            false,
+        ),
+        (
+            "project_update_list",
+            "Lists a project's updates, newest first: id, health, who wrote it, when, and the text.",
+            json!({
+                "project": project,
+                "limit": {"type": "integer", "minimum": 1, "description": "Only this many of the newest."},
+            }),
+            &["project"],
+            true,
+        ),
+        (
+            "project_update_delete",
+            "Deletes a project update; anyone may delete any update. The project's health goes back to the update before.",
+            json!({"update": update}),
+            &["update"],
             false,
         ),
     ]

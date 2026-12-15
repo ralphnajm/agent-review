@@ -3132,6 +3132,66 @@ mod tests {
     }
 
     #[test]
+    fn the_project_update_tools_post_edit_list_and_delete_updates() {
+        let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
+        let mut base = HubTasks::new(hub).unwrap();
+        let home = ThreadRef { repo: "/bots/hubie".into(), id: "hubie".into() };
+        let bot = Role::Bot { id: "hubie".into() };
+        let mut run_as = |role: &Role, tool: &str, args: Value| {
+            carry_out(&mut base, role, &home, &home.repo, parse(tool, &args).unwrap()).unwrap()
+        };
+        run_as(&Role::Operator, "project_create", json!({"name": "Website"})).unwrap();
+        assert_eq!(run_as(&bot, "project_update_list", json!({"project": "website"})).unwrap(), "No updates on P-1.");
+        assert!(run_as(&bot, "project_get", json!({"project": "P-1"})).unwrap().contains("\nHealth: none"));
+
+        let posted = run_as(
+            &Role::Operator,
+            "project_update_post",
+            json!({"project": "Website", "body": "Design is done", "health": "on_track"}),
+        )
+        .unwrap();
+        assert!(posted.starts_with("Posted PU-1 on P-1 [on_track, operator, "), "{posted}");
+        let err = run_as(&bot, "project_update_post", json!({"project": "P-1", "body": "x", "health": "fine"}));
+        assert_eq!(err.unwrap_err(), "health is on_track, at_risk, off_track, not \"fine\"");
+        assert!(
+            run_as(&bot, "project_update_post", json!({"project": "P-1", "body": " ", "health": "at_risk"}))
+                .unwrap_err()
+                .contains("needs something written")
+        );
+        run_as(&bot, "project_update_post", json!({"project": "P-1", "body": "Slipping", "health": "At risk"}))
+            .unwrap();
+
+        let got = run_as(&bot, "project_get", json!({"project": "P-1"})).unwrap();
+        assert!(got.contains("Health: at_risk (PU-2, bot:hubie, "), "{got}");
+        assert!(got.contains("Latest update PU-2:\nSlipping"), "{got}");
+        assert!(run_as(&bot, "project_list", json!({})).unwrap().starts_with("P-1 [backlog, at_risk] Website"));
+        let listed = run_as(&bot, "project_update_list", json!({"project": "P-1"})).unwrap();
+        assert!(listed.starts_with("PU-2 on P-1 [at_risk, bot:hubie, "), "{listed}");
+        assert!(listed.contains("Slipping\n\nPU-1 on P-1 [on_track, operator, "), "{listed}");
+        let one = run_as(&bot, "project_update_list", json!({"project": "P-1", "limit": 1})).unwrap();
+        assert!(!one.contains("PU-1"), "{one}");
+
+        // A bot edits the operator's update, and the latest update's health is the project's.
+        let edited = run_as(&bot, "project_update_edit", json!({"update": "pu-1", "body": "Design and copy done"}));
+        assert!(edited.unwrap().contains("PU-1 on P-1 [on_track, operator, "), "edited");
+        run_as(&bot, "project_update_edit", json!({"update": "PU-2", "health": "off_track"})).unwrap();
+        assert!(run_as(&bot, "project_get", json!({"project": "P-1"})).unwrap().contains("Health: off_track"));
+        assert!(
+            run_as(&bot, "project_update_edit", json!({"update": "PU-2"})).unwrap_err().contains("Nothing to change")
+        );
+        assert!(
+            run_as(&bot, "project_update_edit", json!({"update": "PU-9", "body": "x"}))
+                .unwrap_err()
+                .contains("No project update PU-9")
+        );
+
+        assert_eq!(run_as(&bot, "project_update_delete", json!({"update": "PU-2"})).unwrap(), "Deleted PU-2");
+        assert!(run_as(&bot, "project_get", json!({"project": "P-1"})).unwrap().contains("Health: on_track (PU-1"));
+        run_as(&Role::Operator, "project_update_delete", json!({"update": "PU-1"})).unwrap();
+        assert!(run_as(&bot, "project_get", json!({"project": "P-1"})).unwrap().contains("\nHealth: none"));
+    }
+
+    #[test]
     fn the_task_tools_use_the_default_agent_when_the_assignment_is_omitted_or_cleared() {
         let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
         let mut base = HubTasks::new(hub).unwrap();

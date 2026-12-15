@@ -15,6 +15,7 @@ notes of its GitHub release.
 - Create a ticket in Linear: New ticket has a host chip beside the repo (Local or a Linear team), and `task_create` takes `host: "linear"` and `team`. The ticket shows at once and gets its Linear key when Linear answers; if Linear refuses it, the toast offers Keep as local.
 - Move to Linear… on a local ticket's page or board menu creates it in Linear with its comments; its AH key keeps opening it.
 - A bot on a Linear ticket works for you as its delegate: Linear keeps you as the assignee and is never told about the bot. The assignee picker groups teammates and bots on Linear tickets.
+- Project updates, as in Linear: a project's page has an Updates section where you post a written update with a health (On track, At risk, Off track), then edit or delete it from its menu (the toast after a delete has Undo). The latest update's health shows on the project's page and in the Projects list. Agents and bots get `project_update_post`, `project_update_edit`, `project_update_list` and `project_update_delete`, and `project_get` includes the latest update and the health.
 
 ### Changed
 

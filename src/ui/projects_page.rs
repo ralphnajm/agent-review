@@ -14,7 +14,9 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::notification::Notification;
-use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_component::text::TextView;
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use jiff::civil::Date;
 
 use super::board::{Rail, status_icon};
@@ -24,6 +26,7 @@ use super::workspace::WorkspaceView;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::ui_state::SidebarGroup;
+use ar_tasks::project_updates::{self, Health, ProjectUpdate, ProjectUpdateId};
 use ar_tasks::projects::{NewProject, Op, Project, ProjectEdit, ProjectId, ProjectStatus};
 use ar_tasks::{Party, Status, TaskId};
 
@@ -53,6 +56,15 @@ struct Description {
     _events: Subscription,
 }
 
+/// An update being written or edited, in a box in the Updates section.
+struct Composer {
+    /// The update being edited, none for a new one.
+    editing: Option<ProjectUpdateId>,
+    health: Health,
+    input: Entity<TextareaState>,
+    _events: Subscription,
+}
+
 /// The Projects screen's live state: what's being typed.
 pub struct ProjectsPage {
     /// The name of a project being made, in the sidebar.
@@ -62,12 +74,14 @@ pub struct ProjectsPage {
     /// A date being typed.
     date: Option<(DateField, Entity<InputState>, Subscription)>,
     description: Option<Description>,
+    /// The update being written or edited on the open project.
+    composer: Option<Composer>,
     scroll: ScrollHandle,
 }
 
 impl ProjectsPage {
     pub fn new() -> Self {
-        Self { new: None, name: None, date: None, description: None, scroll: ScrollHandle::new() }
+        Self { new: None, name: None, date: None, description: None, composer: None, scroll: ScrollHandle::new() }
     }
 }
 
@@ -88,6 +102,34 @@ fn project_icon(status: ProjectStatus, cx: &gpui::App) -> (IconName, Hsla) {
         ProjectStatus::Completed => (IconName::CircleCheck, theme.success),
         ProjectStatus::Cancelled => (IconName::CircleSlash, theme.muted_foreground),
     }
+}
+
+/// A health's mark and its color.
+fn health_icon(health: Health, cx: &gpui::App) -> (IconName, Hsla) {
+    let theme = cx.theme();
+    match health {
+        Health::OnTrack => (IconName::CircleCheck, theme.success),
+        Health::AtRisk => (IconName::TriangleAlert, theme.warning),
+        Health::OffTrack => (IconName::CircleAlert, theme.danger),
+    }
+}
+
+/// When an update was written: how long ago, and that it was changed since.
+fn update_time(update: &ProjectUpdate) -> String {
+    let now = jiff::Timestamp::now().as_second();
+    let ago = match ar_store::threads::relative_time(now, update.created) {
+        just if just == "now" => just,
+        ago => format!("{ago} ago"),
+    };
+    if update.edited.is_some() { format!("{ago} · edited") } else { ago }
+}
+
+/// A moment in full, local time, for a tooltip.
+fn full_time(seconds: i64) -> String {
+    jiff::Timestamp::from_second(seconds).map_or_else(
+        |_| seconds.to_string(),
+        |at| at.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string(),
+    )
 }
 
 /// The days of the week, the month and today, in local time, for the date presets.
@@ -150,6 +192,7 @@ impl WorkspaceView {
         self.sidebar.project = Some(id.key());
         self.projects_page.name = None;
         self.projects_page.date = None;
+        self.projects_page.composer = None;
         self.show_rail(Rail::Projects, cx);
     }
 
@@ -344,6 +387,288 @@ impl WorkspaceView {
         self.edit_project(id, ProjectEdit { description: Some(text), ..ProjectEdit::default() }, cx);
     }
 
+    // ---- updates ----
+
+    /// Applies a project update change; a refusal is a toast. Whether it was made.
+    fn update_op(&mut self, op: project_updates::Op, cx: &mut Context<Self>) -> bool {
+        match self.tasks.apply_project_update(op) {
+            Ok(_) => {
+                cx.notify();
+                true
+            }
+            Err(err) => {
+                super::notifications::toast(Notification::error(err.to_string()), cx);
+                false
+            }
+        }
+    }
+
+    /// Opens the box for a new update, or for `editing`: its text and health.
+    fn open_composer(&mut self, editing: Option<ProjectUpdateId>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.open_project().map(|project| project.id) else { return };
+        if let Some(composer) = &self.projects_page.composer
+            && composer.editing == editing
+        {
+            composer.input.update(cx, |input, cx| input.focus(window, cx));
+            return;
+        }
+        let (body, health) = match editing {
+            Some(id) => match self.tasks.project_updates(project).find(|update| update.id == id) {
+                Some(update) => (update.body.clone(), update.health),
+                None => return,
+            },
+            None => (String::new(), self.tasks.project_health(project).unwrap_or(Health::OnTrack)),
+        };
+        let input = cx.new(|cx| {
+            let mut input = TextareaState::new(window, cx).auto_grow(3, 16).placeholder("Write an update…");
+            input.set_value(body, window, cx);
+            input
+        });
+        let events = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
+                this.commit_composer(cx);
+            }
+        });
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.projects_page.composer = Some(Composer { editing, health, input, _events: events });
+        cx.notify();
+    }
+
+    fn set_composer_health(&mut self, health: Health, cx: &mut Context<Self>) {
+        if let Some(composer) = &mut self.projects_page.composer {
+            composer.health = health;
+            cx.notify();
+        }
+    }
+
+    /// Posts the new update, or saves the edited one, and closes the box; a refusal leaves it open.
+    fn commit_composer(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = self.open_project().map(|project| project.id) else { return };
+        let Some(composer) = &self.projects_page.composer else { return };
+        let body = composer.input.read(cx).value().to_string();
+        let (editing, health) = (composer.editing, composer.health);
+        let (op, said) = match editing {
+            Some(id) => (project_updates::Op::Edit { id, body: Some(body), health: Some(health) }, "Saved update"),
+            None => (project_updates::Op::Post { project, body, health }, "Posted update"),
+        };
+        if self.update_op(op, cx) {
+            self.projects_page.composer = None;
+            super::notifications::toast(Notification::success(said), cx);
+        }
+    }
+
+    fn delete_update(&mut self, id: ProjectUpdateId, cx: &mut Context<Self>) {
+        if self.update_op(project_updates::Op::Delete(id), cx) {
+            if self.projects_page.composer.as_ref().is_some_and(|composer| composer.editing == Some(id)) {
+                self.projects_page.composer = None;
+            }
+            let view = cx.weak_entity();
+            let note = Notification::success("Deleted update").action(move |_, _, _| {
+                let view = view.clone();
+                Button::new("project-update-undo").label("Undo").small().ghost().on_click(move |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| this.restore_update(id, cx));
+                    window.clear_notifications(cx);
+                })
+            });
+            super::notifications::toast(note, cx);
+        }
+    }
+
+    fn restore_update(&mut self, id: ProjectUpdateId, cx: &mut Context<Self>) {
+        if self.update_op(project_updates::Op::Restore(id), cx) {
+            super::notifications::toast(Notification::success("Restored update"), cx);
+        }
+    }
+
+    /// The box an update is written or edited in.
+    fn render_composer(composer: &Composer, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let view = cx.weak_entity();
+        let current = composer.health;
+        let (glyph, color) = health_icon(current, cx);
+        let healths: Vec<(Health, IconName, Hsla)> = Health::ALL
+            .into_iter()
+            .map(|health| {
+                let (glyph, color) = health_icon(health, cx);
+                (health, glyph, color)
+            })
+            .collect();
+        let editing = composer.editing.is_some();
+        v_flex()
+            .id("project-update-composer")
+            .w_full()
+            .gap_2()
+            .p_2()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.projects_page.composer = None;
+                    cx.notify();
+                }
+            }))
+            .child(Textarea::new(&composer.input).appearance(false))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("project-update-health")
+                            .ghost()
+                            .small()
+                            .accessibility_label(format!("Update health: {}", current.label()))
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .child(icon(glyph, IconSize::Sm).text_color(color))
+                                    .child(current.label()),
+                            )
+                            .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |mut menu, _, _| {
+                                for (health, glyph, color) in &healths {
+                                    let (view, health) = (view.clone(), *health);
+                                    menu = menu.item(
+                                        PopupMenuItem::new(health.label())
+                                            .icon(icon(*glyph, IconSize::Sm).text_color(*color))
+                                            .checked(health == current)
+                                            .on_click(move |_, _, cx| {
+                                                let _ =
+                                                    view.update(cx, |this, cx| this.set_composer_health(health, cx));
+                                            }),
+                                    );
+                                }
+                                menu
+                            }),
+                    )
+                    .child(div().flex_1())
+                    .child(Button::new("project-update-cancel").label("Cancel").ghost().small().on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.projects_page.composer = None;
+                            cx.notify();
+                        },
+                    )))
+                    .child(
+                        Button::new("project-update-post")
+                            .label(if editing { "Save" } else { "Post" })
+                            .primary()
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| this.commit_composer(cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// One update: its health, who wrote it and when, a menu, and the text.
+    fn render_update(&self, update: &ProjectUpdate, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let id = update.id;
+        let (glyph, color) = health_icon(update.health, cx);
+        let view = cx.weak_entity();
+        let when = full_time(update.edited.unwrap_or(update.created));
+        v_flex()
+            .id(SharedString::from(format!("project-update-{}", id.key())))
+            .role(gpui::Role::ListItem)
+            .aria_label(SharedString::from(format!("{} update {}", update.health.label(), id)))
+            .w_full()
+            .gap_1()
+            .p_2()
+            .rounded_lg()
+            .bg(theme.secondary)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(icon(glyph, IconSize::Sm).text_color(color))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(update.health.label()))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("project-update-time-{}", id.key())))
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.muted_foreground)
+                            .tooltip(move |window, cx| Tooltip::new(when.clone()).build(window, cx))
+                            .child(SharedString::from(format!(
+                                "{} · {}",
+                                self.party_name(&update.author),
+                                update_time(update)
+                            ))),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new(SharedString::from(format!("project-update-menu-{}", id.key())))
+                            .icon(icon(IconName::Ellipsis, IconSize::Sm))
+                            .ghost()
+                            .small()
+                            .accessibility_label(SharedString::from(format!("Options for {id}")))
+                            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
+                                let (edit, delete) = (view.clone(), view.clone());
+                                menu.item(
+                                    PopupMenuItem::new("Edit").icon(icon(IconName::Pencil, IconSize::Sm)).on_click(
+                                        move |_, window, cx| {
+                                            let _ =
+                                                edit.update(cx, |this, cx| this.open_composer(Some(id), window, cx));
+                                        },
+                                    ),
+                                )
+                                .item(
+                                    PopupMenuItem::new("Delete").icon(icon(IconName::Trash, IconSize::Sm)).on_click(
+                                        move |_, _, cx| {
+                                            let _ = delete.update(cx, |this, cx| this.delete_update(id, cx));
+                                        },
+                                    ),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div().w_full().line_height(gpui::relative(1.4)).child(
+                    TextView::markdown(
+                        SharedString::from(format!("project-update-body-{}", id.key())),
+                        SharedString::from(update.body.clone()),
+                    )
+                    .selectable(true),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// The Updates section: the heading with Post update, the box when open, the updates.
+    fn render_updates(&self, project: ProjectId, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let updates: Vec<&ProjectUpdate> = self.tasks.project_updates(project).collect();
+        let heading = SharedString::from(format!("Updates · {}", updates.len()));
+        let composer = self.projects_page.composer.as_ref();
+        let cards: Vec<AnyElement> = updates
+            .into_iter()
+            .map(|update| match composer {
+                Some(composer) if composer.editing == Some(update.id) => Self::render_composer(composer, cx),
+                _ => self.render_update(update, cx),
+            })
+            .collect();
+        v_flex()
+            .id("project-updates")
+            .gap_2()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child(heading))
+                    .child(
+                        Button::new("project-post-update")
+                            .icon(icon(IconName::Plus, IconSize::Sm))
+                            .label("Post update")
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(|this, _, window, cx| this.open_composer(None, window, cx))),
+                    ),
+            )
+            .children(
+                composer
+                    .filter(|composer| composer.editing.is_none())
+                    .map(|composer| Self::render_composer(composer, cx)),
+            )
+            .children(cards)
+            .into_any_element()
+    }
+
     // ---- the sidebar ----
 
     fn archived_projects_open(&self) -> bool {
@@ -356,6 +681,15 @@ impl WorkspaceView {
         let selected = self.open_project().is_some_and(|open| open.id == id);
         let (glyph, color) = project_icon(project.status, cx);
         let (all, done) = self.project_counts(id);
+        let health = self.tasks.project_health(id).map(|health| {
+            let (glyph, color) = health_icon(health, cx);
+            div()
+                .id(SharedString::from(format!("project-health-{}", id.key())))
+                .flex_none()
+                .role(gpui::Role::Image)
+                .aria_label(SharedString::from(format!("Project health: {}", health.label())))
+                .child(icon(glyph, IconSize::Sm).text_color(color))
+        });
         h_flex()
             .id(SharedString::from(format!("project-row-{}", id.key())))
             .role(gpui::Role::ListItem)
@@ -371,6 +705,7 @@ impl WorkspaceView {
             .on_click(cx.listener(move |this, _, _, cx| this.select_project(id, cx)))
             .child(icon(glyph, IconSize::Sm).text_color(color))
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(project.name.clone())))
+            .children(health)
             .when(all > 0, |row| {
                 row.child(
                     div()
@@ -535,6 +870,7 @@ impl WorkspaceView {
             .flex_wrap()
             .gap_2()
             .child(Self::status_chip(&project, cx))
+            .children(self.tasks.project_health(id).map(|health| Self::health_chip(health, cx)))
             .child(self.lead_chip(&project, cx))
             .child(self.date_chip(DateField::Start, project.start, cx))
             .child(self.date_chip(DateField::Target, project.target, cx));
@@ -606,6 +942,7 @@ impl WorkspaceView {
                     .child(title)
                     .child(chips)
                     .children(description)
+                    .child(self.render_updates(id, cx))
                     .child(ticket_section),
             )
             .into_any_element()
@@ -627,6 +964,22 @@ impl WorkspaceView {
                 .child(mark)
                 .child(div().when(muted, |text| text.text_color(theme.muted_foreground)).child(label)),
         )
+    }
+
+    /// The project's health, as its latest update gave it: a mark and a label, nothing to open.
+    fn health_chip(health: Health, cx: &mut Context<Self>) -> AnyElement {
+        let (glyph, color) = health_icon(health, cx);
+        h_flex()
+            .id("project-health")
+            .role(gpui::Role::Image)
+            .aria_label(SharedString::from(format!("Project health: {}", health.label())))
+            .h_6()
+            .items_center()
+            .px_2()
+            .gap_1p5()
+            .child(icon(glyph, IconSize::Sm).text_color(color))
+            .child(health.label())
+            .into_any_element()
     }
 
     fn status_chip(project: &Project, cx: &mut Context<Self>) -> AnyElement {
