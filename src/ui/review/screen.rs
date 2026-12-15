@@ -83,9 +83,10 @@ const GUTTER: f32 = 32.;
 
 /// The header's answer button, wide enough for "Request changes · 99".
 const ANSWER_WIDTH: f32 = 188.;
-/// The widths of Merge and Close, so the bar doesn't shift while they say Merging… and Closing….
-const MERGE_WIDTH: f32 = 104.;
-const CLOSE_WIDTH: f32 = 96.;
+/// The widths of Merge and Close, so the bar doesn't shift while they say Merging… and Closing…,
+/// or Retry merge and Retry close after GitHub refused.
+const MERGE_WIDTH: f32 = 124.;
+const CLOSE_WIDTH: f32 = 116.;
 
 /// What the review screen asks of the workspace.
 #[derive(Debug, Clone)]
@@ -1503,7 +1504,12 @@ impl ReviewScreen {
         let task = reviews.get(self.id).cloned();
         let github = task.as_ref().is_some_and(CodeReview::on_github);
         let outgoing = reviews.outgoing(self.id);
-        let (merging, closing) = (outgoing.merging().is_some(), outgoing.closing().is_some());
+        // A refused merge or close offers Retry in its place, instead of looking busy until retried elsewhere.
+        let refused =
+            |kind: &str| outgoing.rows.iter().find(|row| row.kind == kind && row.failed).map(|row| row.id.clone());
+        let (retry_merge, retry_close) = (refused(github_edits::MERGE), refused(github_edits::CLOSE));
+        let merging = outgoing.merging().is_some() && retry_merge.is_none();
+        let closing = outgoing.closing().is_some() && retry_close.is_none();
         let id = self.id;
         let theme = cx.theme().clone();
         h_flex()
@@ -1538,24 +1544,44 @@ impl ReviewScreen {
                 this.child(
                     Button::new("review-close")
                         .icon(icon(IconName::CircleX, IconSize::Sm))
-                        .label(if closing { "Closing…" } else { "Close" })
+                        .label(match (&retry_close, closing) {
+                            (Some(_), _) => "Retry close",
+                            (None, true) => "Closing…",
+                            (None, false) => "Close",
+                        })
                         .ghost()
                         .small()
                         .min_w(px(CLOSE_WIDTH))
-                        .disabled(busy || merging || closing)
+                        .disabled(busy || merging || closing || retry_merge.is_some())
                         .tooltip("Close the pull request without merging")
-                        .on_click(move |_, _, cx| crate::ui::github_sync::land(id, false, cx)),
+                        .on_click({
+                            let retry = retry_close.clone();
+                            move |_, _, cx| match &retry {
+                                Some(effect) => crate::ui::github_sync::retry(effect.clone(), cx),
+                                None => crate::ui::github_sync::land(id, false, cx),
+                            }
+                        }),
                 )
                 .child(
                     Button::new("review-merge")
                         .icon(icon(IconName::GitMerge, IconSize::Sm))
-                        .label(if merging { "Merging…" } else { "Merge" })
+                        .label(match (&retry_merge, merging) {
+                            (Some(_), _) => "Retry merge",
+                            (None, true) => "Merging…",
+                            (None, false) => "Merge",
+                        })
                         .outline()
                         .small()
                         .min_w(px(MERGE_WIDTH))
-                        .disabled(busy || merging || closing)
+                        .disabled(busy || merging || closing || retry_close.is_some())
                         .tooltip("Squash and merge on GitHub, where the repo allows it")
-                        .on_click(move |_, _, cx| crate::ui::github_sync::land(id, true, cx)),
+                        .on_click({
+                            let retry = retry_merge.clone();
+                            move |_, _, cx| match &retry {
+                                Some(effect) => crate::ui::github_sync::retry(effect.clone(), cx),
+                                None => crate::ui::github_sync::land(id, true, cx),
+                            }
+                        }),
                 )
             })
             .when(open, |this| {

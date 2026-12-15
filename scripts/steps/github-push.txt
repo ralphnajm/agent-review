@@ -36,8 +36,10 @@ sql SELECT count(*) FROM entities WHERE kind = 'review' AND body LIKE '%agent-hu
 # Merge is refused by GitHub: a toast with its reason, the review stays open.
 sh touch "$XDG/state/github-merge-refuse"
 click Merge
-# The toast names the refusal and offers Retry.
+# The toast names the refusal and offers Retry; the Merge button offers Retry merge.
 text Retry
+text Retry merge
+notext Merging…
 sql SELECT state || ' ' || error FROM outbox WHERE connector = 'github' AND kind = 'pr.merge' => failed Base branch policy prohibits the merge.
 entity review remote.key=demo#17 status=open
 # Allowed again, Retry in the toast merges: the review is merged.

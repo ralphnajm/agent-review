@@ -51,12 +51,13 @@ pub(super) fn land(review: ReviewId, merge: bool, cx: &mut App) {
     apply(if merge { GithubEditAction::Merge { review } } else { GithubEditAction::Close { review } }, cx);
 }
 
+/// Sends a refused change again.
+pub(super) fn retry(effect: String, cx: &mut App) {
+    apply(GithubEditAction::Retry { id: effect }, cx);
+}
+
 pub(super) fn retry_button(id: impl Into<gpui::ElementId>, effect: String) -> Button {
-    Button::new(id)
-        .label("Retry")
-        .small()
-        .ghost()
-        .on_click(move |_, _, cx| apply(GithubEditAction::Retry { id: effect.clone() }, cx))
+    Button::new(id).label("Retry").small().ghost().on_click(move |_, _, cx| retry(effect.clone(), cx))
 }
 
 /// What a change in the data was about.
