@@ -1,7 +1,7 @@
 # A bot's ticket in Planning: the planner's version blocks the ticket on the bot, not the operator.
 # The bot hears it in its batch, and approves with task_plan (decision), which moves the ticket to
 # To do. A send-back from the bot reaches the planner; the operator is never asked.
-# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"claude","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"claude","access":"all","thread":"19d0000000b-1-0","created":0,"side_threads":false}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
 click Conversations
 text Start a chat
 click Hubie

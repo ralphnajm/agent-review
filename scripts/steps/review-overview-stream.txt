@@ -4,7 +4,7 @@
 # Resolve), the agent asking again with what it said as a comment of its
 # own, a thread on a line as a compact card that opens in place, and the
 # approval.
-# setup: for bot in watcher:Watcher:19d0000000a-1-0; do id=${bot%%:*}; rest=${bot#*:}; name=${rest%%:*}; thread=${rest#*:}; mkdir -p "$XDG/data/agent-hub/bots/$id/memory" && printf '{"version":3,"id":"%s","name":"%s","agent":"claude","access":"all","thread":"%s","created":0}' "$id" "$name" "$thread" > "$XDG/data/agent-hub/bots/$id/bot.json" && printf 'Review.' > "$XDG/data/agent-hub/bots/$id/instructions.md"; done
+# setup: for bot in watcher:Watcher:19d0000000a-1-0; do id=${bot%%:*}; rest=${bot#*:}; name=${rest%%:*}; thread=${rest#*:}; mkdir -p "$XDG/data/agent-hub/bots/$id/memory" && printf '{"version":3,"id":"%s","name":"%s","agent":"claude","access":"all","thread":"%s","created":0,"side_threads":false}' "$id" "$name" "$thread" > "$XDG/data/agent-hub/bots/$id/bot.json" && printf 'Review.' > "$XDG/data/agent-hub/bots/$id/instructions.md"; done
 # setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more about the demo"
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/watcher" 19d0000000a-1-0 "Watcher chat"
 click 835 444

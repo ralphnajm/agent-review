@@ -44,7 +44,10 @@ pub struct BotSettings {
     bot: String,
     name: Entity<InputState>,
     memory: Option<MemoryEditor>,
+    /// The model of the bot's side threads; empty for its agent's default for a ticket.
+    side_model: Entity<InputState>,
     _name_events: Subscription,
+    _side_model_events: Subscription,
 }
 
 /// A memory file open in the editor, with the text it had when opened.
@@ -78,7 +81,24 @@ impl WorkspaceView {
                 this.rename_bot(cx);
             }
         });
-        self.bot_settings = Some(BotSettings { bot: bot.id.clone(), name, memory: None, _name_events: events });
+        let side_model = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("Default model");
+            input.set_value(bot.side_model.clone().unwrap_or_default(), window, cx);
+            input
+        });
+        let side_events = cx.subscribe_in(&side_model, window, |this, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.save_side_model(cx);
+            }
+        });
+        self.bot_settings = Some(BotSettings {
+            bot: bot.id.clone(),
+            name,
+            memory: None,
+            side_model,
+            _name_events: events,
+            _side_model_events: side_events,
+        });
         self.open_memory_file(MEMORY_INDEX, window, cx);
         self.repo_settings = None;
         self.show_rail(Rail::Conversations, cx);
@@ -101,6 +121,26 @@ impl WorkspaceView {
         bot.name = name;
         if let Err(err) = self.bot_store.save(&bot) {
             tracing::error!("Could not rename {}: {err}", bot.id);
+        }
+        self.bots = self.bot_store.list();
+        cx.notify();
+    }
+
+    /// Saves the model typed for the side threads; none for its agent's default.
+    fn save_side_model(&mut self, cx: &mut Context<Self>) {
+        let Some(settings) = &self.bot_settings else { return };
+        let model = Some(settings.side_model.read(cx).value().trim().to_owned()).filter(|model| !model.is_empty());
+        let Some(mut bot) = self.bots.iter().find(|bot| bot.id == settings.bot).cloned() else { return };
+        if model == bot.side_model {
+            return;
+        }
+        bot.side_model = model;
+        self.save_bot_setting(&bot, cx);
+    }
+
+    fn save_bot_setting(&mut self, bot: &Bot, cx: &mut Context<Self>) {
+        if let Err(err) = self.bot_store.save(bot) {
+            tracing::error!("Could not save the settings of {}: {err}", bot.id);
         }
         self.bots = self.bot_store.list();
         cx.notify();
@@ -476,6 +516,8 @@ impl WorkspaceView {
                     )
                     .child(section("Automations"))
                     .child(self.render_bot_automations(&bot, cx))
+                    .child(section("Side threads"))
+                    .child(Self::render_side_settings(&bot, settings, cx))
                     .child(section("Memory"))
                     .child(self.render_bot_memory(&bot, settings, cx))
                     .child(
@@ -491,6 +533,33 @@ impl WorkspaceView {
                                 })),
                         ),
                     ),
+            )
+            .into_any_element()
+    }
+
+    /// Whether the bot handles each ticket's exchanges in a side thread, and its model.
+    fn render_side_settings(bot: &Bot, settings: &BotSettings, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let id = bot.id.clone();
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().text_color(theme.foreground).child("One thread per ticket"))
+                    .child(Switch::new("side-threads-on").checked(bot.side_threads).on_click(cx.listener(
+                        move |this, on: &bool, _, cx| {
+                            let Some(mut bot) = this.bots.iter().find(|bot| bot.id == id).cloned() else { return };
+                            bot.side_threads = *on;
+                            this.save_bot_setting(&bot, cx);
+                        },
+                    ))),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_none().text_color(theme.muted_foreground).child("Model"))
+                    .child(div().flex_1().min_w_0().child(Input::new(&settings.side_model))),
             )
             .into_any_element()
     }

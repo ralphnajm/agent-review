@@ -4,6 +4,7 @@
 //! agents' plan usage.
 
 pub mod automations;
+pub mod bot_side;
 pub mod bots;
 pub mod durable;
 pub mod git_content;
@@ -14,6 +15,7 @@ pub mod links;
 pub mod mcp;
 pub mod policy;
 pub mod processes;
+pub mod repo_lock;
 pub mod reviewed;
 pub mod settings;
 pub mod shim;

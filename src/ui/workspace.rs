@@ -164,6 +164,7 @@ pub struct WorkspaceView {
     threads_seq: i64,
     _threads: Entity<Live<ThreadsSnapshot>>,
     _bots: Entity<Live<Vec<Bot>>>,
+    _side_threads: Entity<Live<Vec<ar_store::bot_side::SideThread>>>,
     /// The worktrees' removals: what keeps a done ticket's is said on it.
     _worktree_removals: Entity<Live<Vec<git_data::WorktreeRemoval>>>,
     pub(super) automations: Entity<Live<Vec<ar_store::automations::StoredAutomation>>>,
@@ -249,6 +250,8 @@ pub struct WorkspaceView {
     pub(super) bot_store: BotStore,
     /// Every bot, by name.
     pub(super) bots: Vec<Bot>,
+    /// The bots' side threads, one per ticket, as the data layer has them.
+    pub(super) side_threads: Vec<ar_store::bot_side::SideThread>,
     /// Threads whose agent was sent the operator's comment on its task in
     /// review: the turn it starts answers it, and leaves the task in review.
     pub(super) answering_comments: HashSet<String>,
@@ -364,6 +367,13 @@ impl WorkspaceView {
             crate::bot_keys::sync(&this.bots);
             this.deleted_bots = ar_store::bots::in_trash(all);
             this.bots_changed(cx);
+        })
+        .detach();
+        let side_threads =
+            Live::new(&[<ar_store::bot_side::SideThread as ar_data::Entity>::KIND], ar_store::bot_side::all, cx);
+        cx.observe(&side_threads, |this: &mut Self, sides, cx| {
+            this.side_threads.clone_from(sides.read(cx).get());
+            cx.notify();
         })
         .detach();
         let automations = Live::new(ar_store::automations::KINDS, ar_store::automations::all, cx);
@@ -490,6 +500,7 @@ impl WorkspaceView {
             threads_seq,
             _threads: threads,
             _bots: bots,
+            _side_threads: side_threads,
             _worktree_removals: worktree_removals,
             automations,
             automation_runs,
@@ -538,6 +549,7 @@ impl WorkspaceView {
             _github_notices: super::github_sync::watch(cx),
             bot_store: BotStore::new(data::hub(cx), settings::bots_dir(), settings::bots_trash_dir()),
             bots: BotStore::new(data::hub(cx), settings::bots_dir(), settings::bots_trash_dir()).list(),
+            side_threads: ar_store::bot_side::list(data::database()),
             answering_comments: HashSet::new(),
             deleted_bots: Vec::new(),
             bot_focus: cx.focus_handle(),
@@ -1167,7 +1179,9 @@ impl WorkspaceView {
         // a message that waited for it may start its session right away.
         if init.bot.is_none() {
             let bot = self.bots.iter().find(|bot| bot.thread == init.id);
-            init.bot = bot.map(|bot| BotLink { store: self.bot_store.clone(), id: bot.id.clone() });
+            init.bot = bot
+                .map(|bot| BotLink { store: self.bot_store.clone(), id: bot.id.clone(), side: None })
+                .or_else(|| self.side_link(&init.id));
         }
         // A chat with no repo works in a folder of its own, made as its first session starts.
         let own_folder = settings::is_no_repo(repo).then(|| settings::no_repo_folder(&init.id));

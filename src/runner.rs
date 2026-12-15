@@ -37,7 +37,7 @@ use ar_agents::{
 };
 use ar_data::Entity as _;
 use ar_repo::worktree::{Kept, Landed, Removal};
-use ar_store::bots::{BotStore, HANDOFF_REQUEST, bot_prompt, handoff_prompt, needs_rollover};
+use ar_store::bots::{BotStore, HANDOFF_REQUEST, bot_prompt, handoff_prompt, needs_rollover, side_prompt};
 use ar_store::git_data::{self, GitAction, How, RemovalStatus, WorktreeRemoval};
 use ar_store::policy::PolicyStore;
 use ar_store::thread_data::{self, ThreadAction, TranscriptAction};
@@ -412,6 +412,18 @@ struct Handoff {
 pub struct BotLink {
     pub store: BotStore,
     pub id: String,
+    /// Set for one of the bot's side threads: what it's for.
+    pub side: Option<SideOf>,
+}
+
+/// What a bot's side thread is for: one ticket's exchanges, reported to the main thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SideOf {
+    /// The ticket's key (`t42`) and how it's shown (`AH-42`).
+    pub ticket: String,
+    pub label: String,
+    /// The bot's main thread.
+    pub main: String,
 }
 
 impl BotLink {
@@ -420,19 +432,27 @@ impl BotLink {
     fn prompt(&self, handed_over: bool) -> Option<String> {
         let bot = self.store.get(&self.id)?;
         let (memory, cut) = self.store.memory_index(&self.id);
-        let checkpoint = self.store.checkpoint(&self.id).filter(|_| !handed_over);
-        Some(bot_prompt(
+        // A side thread is short-lived: no handoff, its own preamble.
+        let checkpoint = self.store.checkpoint(&self.id).filter(|_| !handed_over && self.side.is_none());
+        let mut text = bot_prompt(
             &bot,
             &self.store.instructions(&self.id),
             &memory,
             cut,
             checkpoint.as_deref(),
             &self.store.home(&self.id),
-        ))
+        );
+        if let Some(side) = &self.side {
+            text.push_str(&side_prompt(&side.label, &side.main));
+        }
+        Some(text)
     }
 
     /// Notes when the bot's session started, or that it has none.
     fn set_session_started(&self, started: Option<i64>) {
+        if self.side.is_some() {
+            return;
+        }
         if let Some(mut bot) = self.store.get(&self.id) {
             bot.session_started = started;
             if let Err(err) = self.store.save(&bot) {
@@ -442,11 +462,17 @@ impl BotLink {
     }
 
     fn session_started(&self) -> Option<i64> {
+        if self.side.is_some() {
+            return None;
+        }
         self.store.get(&self.id).and_then(|bot| bot.session_started)
     }
 
     /// The bot goes on with another agent: its record follows its thread.
     fn set_agent(&self, agent: AgentKind, model: Option<String>, effort: Option<String>) {
+        if self.side.is_some() {
+            return;
+        }
         if let Some(mut bot) = self.store.get(&self.id) {
             (bot.agent, bot.model, bot.effort, bot.session_started) = (agent, model, effort, None);
             if let Err(err) = self.store.save(&bot) {
@@ -2438,7 +2464,7 @@ impl ThreadRunner {
             self.rollover_check = None;
         }
         if finished
-            && self.bot.is_some()
+            && self.bot.as_ref().is_some_and(|bot| bot.side.is_none())
             && self.session.is_some()
             && !self.handoff_put_off
             && self.background_work == 0
@@ -2597,6 +2623,9 @@ impl ThreadRunner {
         let (Some(bot), Some(session)) = (&self.bot, &self.session) else {
             return;
         };
+        if bot.side.is_some() {
+            return;
+        }
         let quiet = self.handoff.is_none()
             && !self.handoff_put_off
             && !self.transcript.busy
@@ -3977,7 +4006,7 @@ mod handoff_tests {
                     reviews: cx.new(Reviews::new),
                 };
                 let folder = cx.new(|cx| Folder::new(&home, cx));
-                let link = BotLink { store: bots.clone(), id: bot.id.clone() };
+                let link = BotLink { store: bots.clone(), id: bot.id.clone(), side: None };
                 let mut init = ThreadInit { bot: Some(link), ..ThreadInit::new(bot.thread.clone()) };
                 if let Some(text) = waiting {
                     let message = Queued {

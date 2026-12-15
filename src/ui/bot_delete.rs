@@ -148,6 +148,7 @@ impl WorkspaceView {
         self.paused_bots.remove(&bot.id);
         self.held_runs.retain(|(of, _)| *of != bot.id);
         let mut stopping = vec![bot.thread.clone()];
+        stopping.extend(self.side_threads.iter().filter(|side| side.bot == bot.id).map(|side| side.thread.clone()));
         if !let_workers_finish {
             stopping.extend(workers.into_iter().map(|thread| thread.id));
         }

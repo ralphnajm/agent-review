@@ -29,6 +29,10 @@ pub const TOOLS: [&str; 9] = [
     "thread_continue_with",
 ];
 
+/// The bot's tools for its side threads: handing a result back to its main thread, and the
+/// lock on a repo's main branch for landing work. Bots only.
+pub const SIDE_TOOLS: [&str; 3] = ["report_to_main", "repo_lock", "repo_unlock"];
+
 /// How the message forwarding a worker's request to its bot begins.
 pub const FORWARDED: &str = "A thread working for you waits on you.";
 
@@ -56,6 +60,12 @@ pub enum Call {
     /// Decides `request`, which `thread`'s agent waits on, with a word for
     /// its agent (`note`: why, or what to change), if any.
     Decide { thread: String, request: String, decision: Decision, note: Option<String> },
+    /// A side thread hands a result back to its bot's main thread; `needs_user` flags that the
+    /// user has to decide something.
+    ReportToMain { message: String, needs_user: bool },
+    /// Takes (`take`) or lets go of the lock on the repo at `repo` (the caller's own repo when
+    /// left out) for landing work on its main branch.
+    RepoLock { repo: Option<String>, take: bool },
     /// Carries `thread` on with another agent or model, in the same thread
     /// and folder; `reason` says why, for the thread and its task's history.
     ContinueWith {
@@ -103,6 +113,13 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             message: text("message").context("message is missing")?.to_owned(),
             reply: arguments.get("reply").and_then(Value::as_bool).unwrap_or(true),
         },
+        "report_to_main" => Call::ReportToMain {
+            message: text("message").context("message is missing: say the result, short and on its own")?.to_owned(),
+            needs_user: arguments.get("needs_user").and_then(Value::as_bool).unwrap_or(false),
+        },
+        "repo_lock" | "repo_unlock" => {
+            Call::RepoLock { repo: text("repo").map(str::to_owned), take: tool == "repo_lock" }
+        }
         "thread_stop" => Call::Stop { thread: thread()?, reason: text("reason").map(str::to_owned) },
         "thread_rename" => Call::Rename {
             thread: thread()?,
@@ -213,6 +230,36 @@ const DECIDING: &str = "Decide what you can yourself, from the task and what you
                         decisions (theirs to make, or ones you can't make well): ask them in your own conversation, \
                         with your own question tool and the context they need, then pass on their answer with this \
                         tool.";
+
+/// The definitions of the bot-only side thread tools, for `tools/list`.
+pub fn side_definitions() -> Vec<Value> {
+    let text = |what: &str| json!({ "type": "string", "description": what });
+    let repo = text("The repo's folder; your ticket's repo when left out.");
+    vec![
+        json!({
+            "name": "report_to_main",
+            "description": "From a side thread: hands a short result back to your main thread, which gets it as a message from this ticket's side thread. Use it when the ticket reaches a result (landed, failed, waiting on a decision) or when something needs the user: a side thread never asks the user itself. Say it so it stands alone, since the main thread doesn't read this one; it can answer you with thread_send. Only side threads have it; your main thread is the one the user talks to.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "message": text("The result, in a few lines: what happened, what's left, what you need."),
+                    "needs_user": { "type": "boolean", "description": "Whether the user has to decide something: the main thread then puts it to them." },
+                },
+                "required": ["message"],
+            },
+        }),
+        json!({
+            "name": "repo_lock",
+            "description": "Takes the lock on a repo's main branch, so that only one of your side threads lands work there at a time. Use it before you merge into the repo's main branch. If another thread holds it, the answer says so: wait a little and try again. Asking again while you hold it renews it; a lock nobody renews is let go of after 30 minutes. Release it with repo_unlock once the work has landed. Nothing in git enforces it: it works because every side thread follows it.",
+            "inputSchema": { "type": "object", "properties": { "repo": repo } },
+        }),
+        json!({
+            "name": "repo_unlock",
+            "description": "Lets go of the lock you took on a repo's main branch with repo_lock. Use it as soon as the work has landed (or the landing is given up), so the next side thread can go ahead.",
+            "inputSchema": { "type": "object", "properties": { "repo": repo } },
+        }),
+    ]
+}
 
 /// The definitions of the thread tools, for `tools/list`.
 pub fn definitions() -> Vec<Value> {
@@ -362,6 +409,25 @@ pub fn definitions() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn side_thread_tools_are_read_and_only_a_bot_has_them() {
+        assert_eq!(
+            parse("report_to_main", &json!({"message": " AH-1 landed ", "needs_user": true})).unwrap(),
+            Call::ReportToMain { message: "AH-1 landed".into(), needs_user: true }
+        );
+        assert!(parse("report_to_main", &json!({})).is_err());
+        assert_eq!(
+            parse("repo_lock", &json!({"repo": "/work/app"})).unwrap(),
+            Call::RepoLock { repo: Some("/work/app".into()), take: true }
+        );
+        assert_eq!(parse("repo_unlock", &json!({})).unwrap(), Call::RepoLock { repo: None, take: false });
+        for tool in SIDE_TOOLS {
+            assert!(crate::tasks::ToolRole::Bot.tools().contains(&tool));
+            assert!(!crate::tasks::ToolRole::Agent.tools().contains(&tool));
+            assert!(!crate::tasks::ToolRole::Worker.tools().contains(&tool));
+        }
+    }
 
     #[test]
     fn reads_calls() {

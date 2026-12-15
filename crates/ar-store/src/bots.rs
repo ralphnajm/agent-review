@@ -123,6 +123,13 @@ pub struct Bot {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    /// Whether it handles each ticket's exchanges in a side thread of its own, leaving its main
+    /// thread to the user; off, everything comes to the main thread.
+    #[serde(default = "side_threads_on")]
+    pub side_threads: bool,
+    /// The model of its side threads; unset, its agent's default for a ticket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_model: Option<String>,
     /// Its thread's id.
     pub thread: String,
     pub created: i64,
@@ -132,6 +139,10 @@ pub struct Bot {
     /// When it was deleted (Unix seconds), while it waits in the trash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted: Option<i64>,
+}
+
+fn side_threads_on() -> bool {
+    true
 }
 
 impl Bot {
@@ -227,6 +238,7 @@ impl Action for BotAction {
                 get(tx, id)?.filter(|bot| bot.deleted.is_some()).ok_or_else(|| not_found(id))?;
                 tx.delete::<Bot>(id);
                 crate::automations::forget(tx, id)?;
+                crate::bot_side::forget(tx, id)?;
             }
         }
         Ok(())
@@ -361,6 +373,8 @@ impl BotStore {
             agent,
             model: None,
             effort: None,
+            side_threads: true,
+            side_model: None,
             thread,
             created: now,
             session_started: None,
@@ -726,12 +740,53 @@ pub fn bot_prompt(
     text
 }
 
+/// What a side thread of a bot starts knowing on top of the bot's own prompt: it handles one
+/// ticket's exchanges (`ticket`, as it's shown) and reports to the main thread `main`.
+pub fn side_prompt(ticket: &str, main: &str) -> String {
+    format!(
+        "\n\n# This is a side thread\n\nThis thread is one of your side threads, for ticket {ticket}. Your main thread \
+         ({main}) is your conversation with the user; this one handles the back-and-forth of {ticket} \
+         (a worker's questions and permissions, a plan that's ready, reviews, status changes) so the main thread isn't \
+         interrupted. You are the same bot, with the same instructions, memory and tools. In this thread:\n\
+         - Never ask the user anything here: they don't read this thread. When something needs them, or when \
+         the ticket reaches a result (landed, blocked on a decision, failed), call report_to_main with a short \
+         message that stands on its own (set needs_user when it needs their decision). The main thread passes \
+         their answer back to you with thread_send.\n\
+         - Read the main thread for recent context with thread_read (thread {main}).\n\
+         - Before you merge work into a repo's main branch, take that repo's lock with repo_lock and release it with \
+         repo_unlock when done; if it's held, wait and retry: another side thread is landing.\n\
+         - Append what you learn to your log in memory/; only the main thread rewrites PRIORITIES-style state \
+         (priorities, plans across tickets).\n\
+         - You're short-lived: you end with the ticket. Don't write handoffs."
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn new(name: &str) -> NewBot {
         NewBot { name: name.into(), instructions: "Check the README weekly.".into(), agent: None }
+    }
+
+    #[test]
+    fn a_bot_saved_before_side_threads_has_them_on_with_its_agents_default_model() {
+        let old = r#"{"version":3,"id":"hubie","name":"Hubie","agent":"claude","thread":"t","created":0}"#;
+        let bot: Bot = serde_json::from_str(old).unwrap();
+        assert!(bot.side_threads);
+        assert_eq!(bot.side_model, None);
+        // Off is kept, and the model with it.
+        let off = Bot { side_threads: false, side_model: Some("haiku".into()), ..bot };
+        let again: Bot = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert_eq!(again, off);
+    }
+
+    #[test]
+    fn the_side_thread_prompt_names_the_ticket_the_main_thread_and_the_hand_back() {
+        let prompt = side_prompt("AH-7", "main-thread");
+        for word in ["AH-7", "main-thread", "report_to_main", "repo_lock", "Never ask the user"] {
+            assert!(prompt.contains(word), "{word}");
+        }
     }
 
     #[test]

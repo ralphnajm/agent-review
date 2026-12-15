@@ -1,7 +1,7 @@
 # A ticket blocks on a question to someone a comment mentions and waits on them. Their answer
 # leaves it blocked, showing who answered, and goes to its owner (its worker, or its assignee),
 # who moves it on: through the tools, then by hand with the @ picker.
-# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"claude","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"claude","access":"all","thread":"19d0000000b-1-0","created":0,"side_threads":false}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
 click 25 65
 text Start a chat
 click Hubie

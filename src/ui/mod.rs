@@ -6,6 +6,7 @@ mod automations;
 pub(crate) mod avatar;
 mod board;
 mod bot_delete;
+mod bot_routing;
 mod bot_settings;
 mod bots;
 mod chat;

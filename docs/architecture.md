@@ -681,6 +681,51 @@ over to a fresh one (`ThreadRunner::hand_over_if_due`), out of sight:
 A runner follows one session at a time by a count (`listening`): the events of a session it
 ended, its exit included, are never heard, even those already waiting when it ended.
 
+### A bot's side threads
+
+A bot's main thread is its conversation with the user. The exchanges about a ticket (a worker's
+question or permission, a plan that's ready, a review waiting on the bot, a status change, a
+blocked ticket's answer, the ticket's outcome) go to a **side thread** of the bot instead, one per
+ticket, so the user isn't interrupted and the main thread's context doesn't grow with each of them.
+
+- **Record.** `ar_store::bot_side::SideThread`, the `bot_side_thread` entity keyed `<bot>:<ticket key>`,
+  changed by `SideAction` (`Open` is idempotent and takes an ended thread up again, `End` marks it
+  ended, `Forget` goes with the bot). No table of its own: it is a small keyed entity like `bot`, so
+  no data migration is needed; `Bot` gained `side_threads` (default on) and `side_model` (default none,
+  meaning the agent's ticket default, Sonnet for Claude Code) with serde defaults.
+- **Routing.** Every notice for a bot comes through `WorkspaceView::route_bot_notice(bot, ticket,
+  notice)`, which asks the pure `bot_routing::route`: a notice about a ticket goes to that ticket's
+  side thread (made on first need, reused for the ticket's life); what isn't about a ticket
+  (the user's messages, automations, scripts and `agent-hub notify`, handoffs) goes to the main thread,
+  as does the first "you were assigned" notice (the bot first hears of new work in main), the news of a
+  ticket that is closed without a side thread, and everything when the bot's setting is off. Callers
+  that know the ticket pass it: task statuses, comments and messages, reviews (through the review's
+  ticket), worker requests (`requests.rs`), watched-thread notices, pause notices, batched review
+  feedback. A worker's `thread_send` to its bot reaches its ticket's side thread
+  (`to_side_thread`).
+- **Same identity.** A side thread is a thread in the bot's home, run as the bot (`BotLink` with
+  `side: Some(SideOf)`): the same instructions, memory and tools, plus `side_prompt` (never ask the
+  user; hand back with `report_to_main`; read the main thread with `thread_read`; take the repo lock to land;
+  append to the log, only main rewrites PRIORITIES-style state: a convention, not enforced). Its model is
+  `Bot::side_model` or the agent's ticket default. It has no rollover or handoffs (`BotLink` skips them
+  for a side thread) and is started by the bot, so it has no operator participant: it never shows as
+  needing the user, and its own requests go to the main thread. Decisions on workers
+  (`thread_answer`, `thread_permit`) work from a side thread: it acts as the bot (`bot_of_any_thread`).
+- **Ending.** When a ticket's `BotStatus` notice says done or cancelled, the side thread hears it and
+  its record ends; it stays readable, and a reopened ticket gets the same thread back.
+- **Hand-back and the way down.** `report_to_main { message, needs_user }` (bot role, refused from the main
+  thread) queues the message on the bot's main thread as a notice from the ticket's side thread (group
+  `side:<ticket>`, so reports batch). The main thread reaches a side thread with `thread_send` by its id
+  (`thread_list` shows each with its ticket); it can read it with `thread_read`.
+- **Landing.** Two side threads must not merge into the same repo's main at once, so landing is
+  serialised by a per-repo lock (`ar_store::repo_lock`, tools `repo_lock` / `repo_unlock`, bot role):
+  an exclusively created file under the data folder's `locks/` naming the holding thread and the time.
+  Asking again while holding renews it; a lock older than 30 minutes is taken as abandoned. A refused
+  call says who holds it and the bot waits and retries. Git doesn't enforce it.
+- **Sidebar.** Side threads show under the bot with its task threads, folded (the bot's toggle), a row
+  each (`Row::Side`), the ticket as its label, no needs-you mark; those of ended tickets dim and only
+  the last few show.
+
 ### Continuing a thread with another agent
 
 A thread can go on with another agent, or with another model of the same one, in place
@@ -858,6 +903,8 @@ reads and writes one JSON-RPC message per line over stdio.
 | `task_pause`, `task_resume` | Pause a ticket's work: stop its executing thread's turn and hold the thread, whatever is sent to it or however the ticket moves, until it's resumed (or the time given, `until` or `minutes`); resuming tells its agent to carry on where it left off when the pause cut off a turn, then sends what waited. The pause is the thread's `Pause`, the same one a usage limit sets, with `by` saying who paused it and why (see [Usage limits](#usage-limits)). |
 | `thread_send` | Delivers a message to another thread as from the caller's thread (`Origin::Thread`); unless `reply` is false, a one-time watch sends the caller that thread's reply when its turn ends. |
 | `thread_watch` | Tells the caller when another thread ends a turn, asks the user something, fails, pauses or is marked done, until it's done or the caller stops. |
+| `report_to_main` | Bots' side threads only: hands a short result back to the bot's main thread as a notice from the ticket's side thread; `needs_user` has main put it to the user. |
+| `repo_lock`, `repo_unlock` | Bots only: take and release the per-repo landing lock, so two side threads never merge into one repo's main at once. |
 | `thread_answer`, `thread_permit` | Decide what another thread's agent waits on, by its request id: answer its questions (the labels picked for each, or an answer in its own words), or allow or deny a tool (with a reason it gets as a message). Only the thread's bot, or the agent that started its task, may; a request answered or gone is refused (see [Requests a thread waits on](#requests-a-thread-waits-on)). |
 | `thread_continue_with` | Carries another thread on with another agent, or another model of its agent, in place: same thread and folder, a new session started with the app's handoff, and the thread's ticket moves to that agent (see [Continuing a thread with another agent](#continuing-a-thread-with-another-agent)). Only for a thread that works for the caller: its participant bot, or whoever started its ticket. |
 | `process_start` | Starts a command that keeps running after the turn (a dev server, a watcher, a stack) as a process the app owns, in the caller's folder or one it names, with an optional name and environment; answers with its id. See [Processes](#processes). |

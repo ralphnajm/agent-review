@@ -16,8 +16,8 @@ use ar_store::bots::Bot;
 use ar_store::links::{self, Thread, Watch, WatchEvent};
 use ar_store::thread_data;
 use ar_store::threads::{Participant, ThreadMeta, ThreadState, TitleSource};
-use ar_tasks::ThreadRef;
 use ar_tasks::sync::ThreadEvent;
+use ar_tasks::{TaskId, ThreadRef};
 use ar_tools::conversation;
 use ar_tools::threads::{self as thread_tools, Call};
 
@@ -75,6 +75,8 @@ impl WorkspaceView {
                 Ok(self.thread_messages(&target, &read, false, cx))
             }
             Call::Send { thread, message, reply } => self.send_to_thread(caller, &thread, &message, reply, cx),
+            Call::ReportToMain { message, needs_user } => self.report_to_main(caller, &message, needs_user, cx),
+            Call::RepoLock { repo, take } => self.repo_lock(caller, repo.as_deref(), take),
             Call::Stop { thread, reason } => self.stop_thread(caller, &thread, reason.as_deref(), cx),
             Call::Rename { thread, title } => self.rename_thread_for(caller, &thread, &title, cx),
             Call::Decide { thread, request, decision, note } => {
@@ -154,6 +156,19 @@ impl WorkspaceView {
                 }
                 if let Some(bot) = self.bot_of_thread(&meta.id) {
                     let _ = write!(line, ", the bot {}'s own thread (bot:{})", bot.name, bot.id);
+                }
+                if let Some(side) = self.side_of_thread(&meta.id) {
+                    let bot = self
+                        .bots
+                        .iter()
+                        .find(|bot| bot.id == side.bot)
+                        .map_or(side.bot.as_str(), |bot| bot.name.as_str());
+                    let ticket = TaskId::named(&side.ticket).map_or_else(|| side.ticket.clone(), |id| id.to_string());
+                    let _ = write!(
+                        line,
+                        ", the bot {bot}'s side thread for {ticket}{}",
+                        if side.ended.is_some() { " (ended)" } else { "" }
+                    );
                 }
                 let with = self.participant_names(&thread, meta, cx);
                 if !with.is_empty() {
@@ -235,6 +250,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         let target = self.reachable_thread(caller, id)?;
+        let target = self.side_thread_for_worker(caller, target, cx);
         if self.workspace.thread(&target.repo, &target.id).is_some_and(|meta| meta.state == ThreadState::Done) {
             return Err(format!("Thread {id} is done; ask the user to reopen it, or message another"));
         }
@@ -266,6 +282,90 @@ impl WorkspaceView {
             Some(pause) => format!("{sent} {pause}"),
             None => sent,
         })
+    }
+
+    /// A worker messaging its bot's main thread reaches the side thread of its ticket instead,
+    /// when the bot has them on.
+    fn side_thread_for_worker(&mut self, from: &ThreadRef, to: ThreadRef, cx: &mut Context<Self>) -> ThreadRef {
+        let Some(bot) = self.bot_of_thread(&to.id).cloned() else { return to };
+        if self.bot_of_any_thread(&from.id).is_some() {
+            return to;
+        }
+        let Some(ticket) = self.worker_ticket(from).map(|task| task.id) else { return to };
+        let runner = self.bot_notice_runner(&bot, Some(ticket), false, cx);
+        let runner = runner.read(cx);
+        ThreadRef { repo: runner.cwd().to_path_buf(), id: runner.id().to_owned() }
+    }
+
+    /// A side thread hands `message` back to its bot's main thread.
+    fn report_to_main(
+        &mut self,
+        caller: &ThreadRef,
+        message: &str,
+        needs_user: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let side = self
+            .side_of_thread(&caller.id)
+            .cloned()
+            .ok_or("This is your main thread, the one the user talks to: report_to_main is for side threads")?;
+        let bot = self.bots.iter().find(|bot| bot.id == side.bot).cloned().ok_or("The bot is gone")?;
+        let label = TaskId::named(&side.ticket).map_or_else(|| side.ticket.clone(), |id| id.to_string());
+        let text = if needs_user {
+            format!(
+                "Side thread for {label} needs the user. Put it to them, then pass their answer back with thread_send to thread {}:\n\n{message}",
+                caller.id
+            )
+        } else {
+            format!("Side thread for {label} reports (thread {}):\n\n{message}", caller.id)
+        };
+        let card = self.thread_card(caller, message.to_owned());
+        let notice = BotNotice {
+            group: format!("side:{}", side.ticket),
+            origin: Origin::Thread,
+            card,
+            kind: NoticeKind::Message(text),
+        };
+        // Straight to the main thread, whatever the ticket.
+        let runner = self.bot_runner(&bot, cx);
+        runner.update(cx, |runner, cx| runner.queue_bot_notice(notice, cx));
+        tracing::info!(thread = %caller.id, bot = %bot.id, ticket = %label, "A side thread reported to the main thread");
+        Ok(format!("Reported to {}'s main thread.", bot.name))
+    }
+
+    /// Takes or lets go of the lock on a repo's main branch for the side thread `caller`.
+    fn repo_lock(&self, caller: &ThreadRef, repo: Option<&str>, take: bool) -> Result<String, String> {
+        if self.bot_of_any_thread(&caller.id).is_none() {
+            return Err("Only a bot has the repo lock".into());
+        }
+        // By default the repo of the side thread's ticket.
+        let repo = match repo {
+            Some(repo) => PathBuf::from(repo),
+            None => self
+                .side_of_thread(&caller.id)
+                .and_then(|side| TaskId::named(&side.ticket))
+                .and_then(|ticket| self.tasks.tasks().get(ticket))
+                .and_then(|task| task.repo.clone())
+                .ok_or("Say which repo: its folder (the ticket has none)")?,
+        };
+        let dir = ar_store::settings::data_dir().join("locks");
+        if take {
+            match ar_store::repo_lock::acquire(&dir, &repo, &caller.id, now()).map_err(|err| err.to_string())? {
+                ar_store::repo_lock::Taken::Yes => Ok(format!(
+                    "You hold the lock on {}: land your work, then release it with repo_unlock.",
+                    repo.display()
+                )),
+                ar_store::repo_lock::Taken::HeldBy { holder, since } => Err(format!(
+                    "Thread {holder} holds the lock on {} (since {}): wait a little and try again.",
+                    repo.display(),
+                    ar_store::threads::relative_time(now(), since)
+                )),
+            }
+        } else if ar_store::repo_lock::release(&dir, &repo, &caller.id).map_err(|err| err.to_string())? {
+            Ok(format!("Released the lock on {}.", repo.display()))
+        } else {
+            Ok(format!("You didn't hold the lock on {}.", repo.display()))
+        }
     }
 
     /// Stops the turn thread `id` is in for the agent of `caller`, as the
@@ -314,7 +414,7 @@ impl WorkspaceView {
     /// Who the agent of `caller` is, by name, for the lines of a thread it
     /// stops or pauses: its bot's name, or its thread's title.
     pub(super) fn caller_name(&self, caller: &ThreadRef) -> String {
-        if let Some(bot) = self.bot_of_thread(&caller.id) {
+        if let Some(bot) = self.bot_of_any_thread(&caller.id) {
             return bot.name.clone();
         }
         match self.workspace.thread(&caller.repo, &caller.id) {
@@ -333,7 +433,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> crate::runner::GoOn {
         let group = self.notice_group(from);
-        let bot = self.bot_of_thread(&to.id).is_some();
+        let bot = self.bot_of_any_thread(&to.id).is_some();
         runner.update(cx, |runner, cx| {
             let go_on = runner.go_on_if_free(cx);
             if bot {
@@ -459,7 +559,7 @@ impl WorkspaceView {
         let shortened_body = said.map(shortened);
         let mut replied_to = Vec::new();
         for watch in fire {
-            let bot = self.bot_of_thread(&watch.watcher.id);
+            let bot = self.bot_of_any_thread(&watch.watcher.id);
             if event == WatchEvent::TurnEnd
                 && !watch.reply
                 && bot.is_some_and(|bot| !self.tells_bot_about_turn(thread, &bot.id, cx))
@@ -504,7 +604,9 @@ impl WorkspaceView {
                         } else {
                             NoticeKind::Message(text)
                         };
-                        self.queue_bot_notice(&bot.id, BotNotice { group, origin: Origin::Thread, card, kind }, cx);
+                        let ticket = self.worker_ticket(thread).map(|task| task.id);
+                        let notice = BotNotice { group, origin: Origin::Thread, card, kind };
+                        self.route_bot_notice(&bot.id, ticket, notice, cx);
                     } else {
                         runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::Thread, vec![card], cx));
                     }
@@ -528,6 +630,9 @@ impl WorkspaceView {
             self.tasks.tasks().executed_by(thread).or_else(|| self.tasks.tasks().planned_by(thread))
         {
             format!("{} · {}", task.id, task.title)
+        } else if let Some(side) = self.side_of_thread(&thread.id) {
+            let label = TaskId::named(&side.ticket).map_or_else(|| side.ticket.clone(), |id| id.to_string());
+            format!("{label} · side thread")
         } else if let Some(bot) = self.bot_of_thread(&thread.id) {
             bot.name.clone()
         } else {
@@ -668,6 +773,8 @@ mod tests {
             agent: ar_agents::AgentKind::Claude,
             model: None,
             effort: None,
+            side_threads: true,
+            side_model: None,
             thread: format!("home-{id}"),
             created: 0,
             session_started: None,

@@ -121,6 +121,9 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         }
         "thread_read" => shown("Looked back in the conversation", None),
         "thread_send" => shown("Messaged another thread", None),
+        "report_to_main" => shown("Reported to the main thread", None),
+        "repo_lock" => shown("Took a repo's landing lock", None),
+        "repo_unlock" => shown("Released a repo's landing lock", None),
         "thread_stop" => shown("Stopped another thread", None),
         "thread_rename" => shown("Renamed a chat", None),
         "thread_watch" => shown("Watched another thread", None),

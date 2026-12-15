@@ -14,17 +14,19 @@ use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 
 use super::board::Rail;
+use super::bot_routing::{Facts, SideState, Target, route};
 use super::workspace::WorkspaceView;
 use crate::clock::{now, now_millis};
-use crate::runner::{BotLink, ContinueWith, ThreadInit, ThreadRunner};
+use crate::runner::{BotLink, ContinueWith, SideOf, ThreadInit, ThreadRunner};
 use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_store::bot_side::{SideAction, SideThread};
 use ar_store::bots::{Bot, NewBot, became_bot_prompt};
 use ar_store::thread_data::ThreadAction;
 use ar_store::threads::{Participant, new_thread_id};
 use ar_store::ui_state::SidebarGroup;
-use ar_tasks::{Assignee, Role, Status, Task, ThreadRef};
+use ar_tasks::{Assignee, Role, Status, Task, TaskId, ThreadRef};
 
 /// A bot being made.
 pub struct BotForm {
@@ -71,6 +73,109 @@ impl WorkspaceView {
         match self.workspace.thread(repo, thread)?.participants.starter()? {
             Participant::Bot(id) => Some(id),
             Participant::Operator => None,
+        }
+    }
+
+    /// The bot whose main thread or side thread `thread` is.
+    pub(crate) fn bot_of_any_thread(&self, thread: &str) -> Option<&Bot> {
+        self.bot_of_thread(thread).or_else(|| {
+            let side = self.side_threads.iter().find(|side| side.thread == thread)?;
+            self.bots.iter().find(|bot| bot.id == side.bot)
+        })
+    }
+
+    /// The side thread record of thread `thread`, if it's one.
+    pub(crate) fn side_of_thread(&self, thread: &str) -> Option<&SideThread> {
+        self.side_threads.iter().find(|side| side.thread == thread)
+    }
+
+    /// What a bot's side thread `thread` starts knowing it's for, from its record.
+    pub(super) fn side_link(&self, thread: &str) -> Option<BotLink> {
+        let side = self.side_of_thread(thread)?;
+        let bot = self.bots.iter().find(|bot| bot.id == side.bot)?;
+        let label = TaskId::named(&side.ticket).map_or_else(|| side.ticket.clone(), |id| id.to_string());
+        Some(BotLink {
+            store: self.bot_store.clone(),
+            id: bot.id.clone(),
+            side: Some(SideOf { ticket: side.ticket.clone(), label, main: bot.thread.clone() }),
+        })
+    }
+
+    /// Writes `action` on side threads and reads them again.
+    fn apply_side(&mut self, action: &SideAction) {
+        let hub = crate::data::database();
+        if let Err(err) = hub.apply(&ar_data::Actor::App, action) {
+            tracing::error!("Could not change a bot's side thread: {err}");
+        }
+        self.side_threads = ar_store::bot_side::list(hub);
+    }
+
+    /// Where a notice for `bot` about `ticket` goes, as its runner: the ticket's side thread,
+    /// or its main thread (see `bot_routing`).
+    pub(super) fn bot_notice_runner(
+        &mut self,
+        bot: &Bot,
+        ticket: Option<TaskId>,
+        first_assignment: bool,
+        cx: &mut Context<Self>,
+    ) -> Entity<ThreadRunner> {
+        if let Some(ticket) = ticket {
+            let key = ticket.key();
+            let side = match self.side_threads.iter().find(|side| side.bot == bot.id && side.ticket == key) {
+                None => SideState::None,
+                Some(side) if side.ended.is_some() => SideState::Ended,
+                Some(_) => SideState::Live,
+            };
+            let facts = Facts {
+                enabled: bot.side_threads,
+                ticket: true,
+                side,
+                ticket_done: self.tasks.tasks().get(ticket).is_some_and(|task| !task.is_open()),
+                first_assignment,
+            };
+            if route(facts) == Target::Side {
+                return self.side_runner(bot, ticket, cx);
+            }
+        }
+        self.bot_runner(bot, cx)
+    }
+
+    /// The bot's side thread for `ticket`: made when it isn't yet, taken up again when
+    /// the ticket was reopened; loaded when it isn't.
+    pub(super) fn side_runner(&mut self, bot: &Bot, ticket: TaskId, cx: &mut Context<Self>) -> Entity<ThreadRunner> {
+        let key = ticket.key();
+        let home = self.bot_store.home(&bot.id);
+        let known = self.side_threads.iter().find(|side| side.bot == bot.id && side.ticket == key).cloned();
+        let thread = known.as_ref().map_or_else(|| new_thread_id(now_millis()), |side| side.thread.clone());
+        if known.as_ref().is_none_or(|side| side.ended.is_some()) {
+            self.apply_side(&SideAction::Open { bot: bot.id.clone(), ticket: key, thread: thread.clone() });
+        }
+        if let Some(runner) = self.runners.get(&thread) {
+            return runner.clone();
+        }
+        if let Some(runner) = self.load_runner(&home, &thread, cx) {
+            return runner;
+        }
+        let model = bot.side_model.clone().or_else(|| {
+            crate::agents::ticket_model(&ar_tasks::AgentSpec { kind: bot.agent, model: None, effort: None }, false)
+        });
+        let runner = self.add_runner(&home, ThreadInit::new(thread), cx);
+        let (agent, effort, id) = (bot.agent, bot.effort.clone(), bot.id.clone());
+        let title = format!("{ticket} side thread");
+        runner.update(cx, |runner, cx| {
+            runner.choose(agent, model, effort);
+            runner.set_title(&title, ar_store::threads::TitleSource::Agent);
+            runner.join(Participant::Bot(id), cx);
+        });
+        runner
+    }
+
+    /// The ticket `task` is done or cancelled: the bot's side thread for it ends (it stays readable,
+    /// and a reopened ticket gets it back).
+    pub(super) fn end_side_threads(&mut self, bot: &str, task: TaskId) {
+        let key = task.key();
+        if self.side_threads.iter().any(|side| side.bot == bot && side.ticket == key && side.ended.is_none()) {
+            self.apply_side(&SideAction::End { bot: bot.to_owned(), ticket: key, at: now() });
         }
     }
 
@@ -133,7 +238,7 @@ impl WorkspaceView {
             });
             runner
         });
-        let link = BotLink { store: self.bot_store.clone(), id: bot.id.clone() };
+        let link = BotLink { store: self.bot_store.clone(), id: bot.id.clone(), side: None };
         // The runner is the bot's from the start (`add_runner`), unless the bot is newer than
         // the list of them. The operator talks to the bot in its thread; the bot's own agent
         // is the other end.
@@ -207,7 +312,7 @@ impl WorkspaceView {
         self.workspace.remove_thread(&chat.repo, &chat.id);
         self.workspace.save_thread(&home, meta);
         let Some(runner) = self.load_runner(&home, &chat.id, cx) else { return };
-        let link = BotLink { store: self.bot_store.clone(), id: bot.id.clone() };
+        let link = BotLink { store: self.bot_store.clone(), id: bot.id.clone(), side: None };
         runner.update(cx, |runner, cx| {
             runner.bot = Some(link);
             runner.join(Participant::Operator, cx);

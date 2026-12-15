@@ -178,6 +178,9 @@ const BOT_TOOLS: &[&str] = &[
     "process_list",
     "process_logs",
     "process_stop",
+    "report_to_main",
+    "repo_lock",
+    "repo_unlock",
 ];
 
 /// A task tool's call, read; `None` ids mean the caller's own task.
@@ -2355,6 +2358,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         },
     }));
     if role == ToolRole::Bot {
+        tools.extend(crate::threads::side_definitions());
         tools.extend(automation_definitions());
     }
     tools

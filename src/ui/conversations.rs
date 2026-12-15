@@ -58,6 +58,9 @@ impl<'a> UserChats<'a> {
     }
 }
 
+/// How many ended side threads show under a bot, the last ended.
+const ENDED_SIDES_SHOWN: usize = 3;
+
 /// A row of the list. Only rows in the scroll viewport build widgets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Row {
@@ -70,6 +73,13 @@ enum Row {
         bot: String,
         thread: ThreadRef,
         task: TaskId,
+    },
+    /// One of a bot's side threads, for a ticket, under the bot.
+    Side {
+        bot: String,
+        thread: ThreadRef,
+        task: TaskId,
+        ended: bool,
     },
     /// The new chat being written, not sent yet.
     Draft,
@@ -115,7 +125,7 @@ impl Row {
             Self::Chat(_) => Text::Sm.px(cx) * 1.5 + Text::Xs.px(cx) * 1.5 + px(12.),
             Self::Heading(_) => px(30.),
             Self::Bot(_) | Self::Draft => px(36.),
-            Self::Worker { .. } => px(32.),
+            Self::Worker { .. } | Self::Side { .. } => px(32.),
         }
     }
 }
@@ -134,6 +144,8 @@ struct ChatKey {
 struct BotKey {
     id: String,
     workers: Vec<(ThreadRef, TaskId)>,
+    /// Its side threads: the thread, its ticket, and whether the ticket ended.
+    sides: Vec<(ThreadRef, TaskId, bool)>,
 }
 
 /// What shapes the list besides its items.
@@ -164,6 +176,12 @@ fn list_rows(bots: Vec<BotKey>, chats: Vec<ChatKey>, listing: &Listing<'_>) -> V
                 bot: bot.id.clone(),
                 thread,
                 task,
+            }));
+            rows.extend(bot.sides.into_iter().map(|(thread, task, ended)| Row::Side {
+                bot: bot.id.clone(),
+                thread,
+                task,
+                ended,
             }));
         }
     }
@@ -474,10 +492,22 @@ impl WorkspaceView {
     }
 
     /// What bot `bot` and its task threads are at, for its row's mark.
-    fn bot_activity(&self, bot: &Bot, workers: &[(ThreadRef, TaskId, String)], cx: &App) -> BotActivity {
+    fn bot_activity(
+        &self,
+        bot: &Bot,
+        workers: &[(ThreadRef, TaskId, String)],
+        sides: &[(ThreadRef, TaskId, bool)],
+        cx: &App,
+    ) -> BotActivity {
         let home = self.bot_store.home(&bot.id);
         let threads = std::iter::once((home.as_path(), bot.thread.as_str()))
-            .chain(workers.iter().map(|(thread, _, _)| (thread.repo.as_path(), thread.id.as_str())));
+            .chain(workers.iter().map(|(thread, _, _)| (thread.repo.as_path(), thread.id.as_str())))
+            .chain(
+                sides
+                    .iter()
+                    .filter(|(_, _, ended)| !ended)
+                    .map(|(thread, _, _)| (thread.repo.as_path(), thread.id.as_str())),
+            );
         let mut activity = BotActivity { asks: self.bot_asks(bot, cx), ..BotActivity::default() };
         let mut resumes = None::<i64>;
         for (index, (repo, id)) in threads.enumerate() {
@@ -527,12 +557,35 @@ impl WorkspaceView {
             .collect()
     }
 
+    /// The bot's side threads, those of tickets under way first (the latest first), then the few
+    /// last ended ones, which stay readable.
+    fn bot_sides(&self, bot: &Bot) -> Vec<(ThreadRef, TaskId, bool)> {
+        let home = self.bot_store.home(&bot.id);
+        let sides = ar_store::bot_side::of_bot(&self.side_threads, &bot.id);
+        let of = |ended: bool| {
+            sides
+                .iter()
+                .filter(move |side| side.ended.is_some() == ended)
+                .filter_map(|side| {
+                    Some((
+                        ThreadRef { repo: home.clone(), id: side.thread.clone() },
+                        TaskId::named(&side.ticket)?,
+                        ended,
+                    ))
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut rows = of(false);
+        rows.extend(of(true).into_iter().take(ENDED_SIDES_SHOWN));
+        rows
+    }
+
     fn bot_keys(&self) -> Vec<BotKey> {
         self.bots
             .iter()
             .map(|bot| {
                 let workers = self.bot_workers(bot).into_iter().map(|(thread, task, _)| (thread, task)).collect();
-                BotKey { id: bot.id.clone(), workers }
+                BotKey { id: bot.id.clone(), workers, sides: self.bot_sides(bot) }
             })
             .collect()
     }
@@ -620,6 +673,7 @@ impl WorkspaceView {
                 .find(|bot| bot.id == *id)
                 .map_or_else(|| div().into_any_element(), |bot| self.render_bot_row(bot, cx)),
             Row::Worker { bot, thread, task } => self.render_worker_row(bot, thread, *task, cx),
+            Row::Side { bot, thread, task, ended } => self.render_side_row(bot, thread, *task, *ended, cx),
             Row::Draft => self.render_draft_row(cx),
             Row::Chat(at) => {
                 let Some(thread) = self.workspace.threads(&at.repo).get(at.index) else {
@@ -661,7 +715,8 @@ impl WorkspaceView {
     fn render_bot_row(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let workers = self.bot_workers(bot);
-        let activity = self.bot_activity(bot, &workers, cx);
+        let sides = self.bot_sides(bot);
+        let activity = self.bot_activity(bot, &workers, &sides, cx);
         let status = self.bot_status(bot, activity.asks.clone(), cx);
         let mark = BotMark::of(activity).render(&bot.id, cx);
         let group = SidebarGroup::Bot(bot.id.clone());
@@ -673,7 +728,7 @@ impl WorkspaceView {
             && (self.open_worker.is_none() || settings_open);
         let (bot_id, menu_id, view) = (bot.id.clone(), bot.id.clone(), cx.weak_entity());
         let home = bot.thread.clone();
-        let toggle = (!workers.is_empty()).then(|| {
+        let toggle = (!workers.is_empty() || !sides.is_empty()).then(|| {
             Button::new("bot-threads-toggle")
                 .icon(icon(chevron(open), IconSize::Sm))
                 .ghost()
@@ -791,6 +846,54 @@ impl WorkspaceView {
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(name)))
             .when(asks.is_some(), |row| row.child(needs_you_pill("worker-needs-you", cx)))
             .when(unread, |row| row.child(super::notifications::unread_dot(cx)))
+            .into_any_element()
+    }
+
+    /// A side thread under its bot: the ticket it handles, folded with the bot's task threads. It
+    /// never asks for the user, so it has no mark of that.
+    fn render_side_row(
+        &self,
+        bot: &str,
+        thread: &ThreadRef,
+        task: TaskId,
+        ended: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let title = self.tasks.tasks().get(task).map_or_default(|task| task.title.clone());
+        let name = SharedString::from(format!("{task} · {title}"));
+        let aria = format!("Side thread of {task}: {title}");
+        let selected = !self.sidebar.history_open
+            && self.bot_side()
+            && self.bot_settings.is_none()
+            && self.open_worker.as_ref() == Some(thread);
+        let working = self.runners.get(&thread.id).is_some_and(|runner| runner.read(cx).is_busy());
+        let (id, open) = (bot.to_owned(), thread.clone());
+        let label = SharedString::from(format!("Side thread of {task}"));
+        h_flex()
+            .id(SharedString::from(format!("side-{}", thread.id)))
+            .role(gpui::Role::ListItem)
+            .aria_label(aria)
+            .mx_1()
+            .h_full()
+            .pl_10()
+            .pr_2()
+            .gap_2()
+            .rounded_md()
+            .tab_index(0)
+            .cursor_pointer()
+            .when(selected, |row| row.bg(theme.sidebar_accent))
+            .when(ended, |row| row.opacity(0.6))
+            .hover(|style| style.bg(theme.sidebar_accent))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_bot_worker(&id, open.clone(), window, cx);
+            }))
+            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+            .child(
+                icon(if working { IconName::Loader } else { IconName::MessagesSquare }, IconSize::Sm)
+                    .text_color(theme.muted_foreground),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(name))
             .into_any_element()
     }
 
@@ -1186,7 +1289,7 @@ mod tests {
             .enumerate()
             .map(|(n, id)| (ThreadRef { repo: PathBuf::from("/work/app"), id: (*id).into() }, TaskId(n as u64 + 1)))
             .collect();
-        BotKey { id: id.into(), workers }
+        BotKey { id: id.into(), workers, sides: Vec::new() }
     }
 
     /// The rows as short names: `h:Bots`, `bot:scout`, `worker:t9`, `chat:id`, `done:2`…
@@ -1196,6 +1299,7 @@ mod tests {
                 Row::Heading(heading) => format!("h:{}", heading.name()),
                 Row::Bot(id) => format!("bot:{id}"),
                 Row::Worker { thread, .. } => format!("worker:{}", thread.id),
+                Row::Side { thread, ended, .. } => format!("side:{}{}", thread.id, if *ended { ":ended" } else { "" }),
                 Row::Draft => "draft".into(),
                 Row::Chat(at) => {
                     let chat = chats.iter().find(|chat| chat.at == *at).unwrap();
@@ -1239,6 +1343,22 @@ mod tests {
         let listing = Listing { draft: false, expanded: &expanded };
         let rows = list_rows(bots, chats.clone(), &listing);
         assert_eq!(names(&rows, &chats), ["h:Bots", "bot:scout", "worker:t9", "bot:keeper", "h:Chats", "chat:mine"]);
+    }
+
+    #[test]
+    fn a_bots_side_threads_fold_under_it_after_its_task_threads() {
+        let chats = Vec::new();
+        let mut scout = bot("scout", &["t9"]);
+        let side = |id: &str, n: u64, ended| {
+            (ThreadRef { repo: PathBuf::from("/bots/scout"), id: id.into() }, TaskId(n), ended)
+        };
+        scout.sides = vec![side("s1", 1, false), side("s2", 2, true)];
+        let mut expanded = BTreeSet::new();
+        let rows = list_rows(vec![scout.clone()], chats.clone(), &Listing { draft: false, expanded: &expanded });
+        assert_eq!(names(&rows, &chats), ["h:Bots", "bot:scout", "h:Chats"]);
+        expanded.insert(SidebarGroup::Bot("scout".into()));
+        let rows = list_rows(vec![scout], chats.clone(), &Listing { draft: false, expanded: &expanded });
+        assert_eq!(names(&rows, &chats), ["h:Bots", "bot:scout", "worker:t9", "side:s1", "side:s2:ended", "h:Chats"]);
     }
 
     #[test]

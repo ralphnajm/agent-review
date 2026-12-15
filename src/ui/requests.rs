@@ -64,8 +64,17 @@ impl WorkspaceView {
                 index: transcript.offset + index,
                 id: request.id.clone(),
             });
-        self.queue_bot_notice(
+        // A side thread's own request goes to the main thread, never back to itself.
+        let ticket = self
+            .tasks
+            .tasks()
+            .executed_by(thread)
+            .or_else(|| self.tasks.tasks().planned_by(thread))
+            .map(|task| task.id)
+            .filter(|_| self.side_of_thread(&thread.id).is_none());
+        self.route_bot_notice(
             &bot.id,
+            ticket,
             BotNotice { group, origin: Origin::Worker, card, kind: NoticeKind::Request { text, pending } },
             cx,
         );
@@ -81,7 +90,7 @@ impl WorkspaceView {
 
     /// The role the agent of `caller` acts in: its bot's, for a bot's thread.
     pub(super) fn caller_role(&self, caller: &ThreadRef) -> Role {
-        match self.bot_of_thread(&caller.id) {
+        match self.bot_of_any_thread(&caller.id) {
             Some(bot) => Role::Bot { id: bot.id.clone() },
             None => Role::Agent { thread: caller.clone() },
         }

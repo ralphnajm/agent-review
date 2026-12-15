@@ -1,0 +1,30 @@
+# A worker's question for its bot lands in the side thread of its ticket, not in the
+# bot's main thread: the main thread hears nothing, a side row shows folded under the
+# bot, and opening it shows the notice. The bot row doesn't ask for the user.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click 25 65
+text Start a chat
+click Watcher
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
+text Message Claude Code
+click 835 444
+type hello watcher
+key Return
+item OK: hello watcher
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Pick a colour\", \"purpose\": \"Ask a question.\", \"repo\": \"$REPO\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
+log Asked the bot what its thread asks
+# One side thread, for that ticket, named after it, with the question queued; the main thread has nothing.
+sql SELECT count(*) FROM entities WHERE kind = 'bot_side_thread' AND id = 'watcher:t1' AND json_extract(body, '$.ended') IS NULL => 1
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' AND json_extract(body, '$.notices') IS NOT NULL => 0
+within 28 sql SELECT count(*) FROM sequences WHERE owner = (SELECT json_extract(body, '$.thread') FROM entities WHERE kind = 'bot_side_thread' AND id = 'watcher:t1') AND json_extract(body, '$.origin') = 'worker' => 1
+sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'worker' => 0
+sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'AH-1 side thread' => [{"bot":"watcher"}]
+nolog Desktop notification
+# It shows folded under the bot with the task threads, and opens from there.
+click Show task threads
+click Side thread of AH-1: Pick a colour
+within 28 item A thread working for you waits on you.
+shot side
+# The bot's row doesn't ask for the user for it.
+sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'AH-1 side thread' AND json_extract(body, '$.state') = 'asking' => 0

@@ -346,7 +346,7 @@ impl WorkspaceView {
             let card = self.task_card(id, text.clone());
             let notice =
                 BotNotice { group: id.to_string(), origin: Origin::Task, card, kind: NoticeKind::Assigned(text) };
-            self.queue_bot_notice(&bot, notice, cx);
+            self.route_bot_notice(&bot, Some(id), notice, cx);
         }
     }
 
