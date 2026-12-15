@@ -12,7 +12,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::data::acts_as;
 use crate::model::{Party, number, strip_key};
-use crate::{Role, Task};
+use crate::remote::{Host, Remote};
+use crate::{NewHost, Role, Task};
 
 /// A project's id: `P-3` as people and agents write it, stored as [`Self::key`], `p3`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -158,6 +159,16 @@ pub struct Project {
     /// Hidden from the lists and pickers; its tickets keep it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
+    /// Where it lives when it isn't only here (Linear's project); none for a local one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<Remote>,
+}
+
+impl Project {
+    /// Whether it's on `host` through connection `connection`.
+    pub fn is_on(&self, host: Host, connection: &str) -> bool {
+        self.remote.as_ref().is_some_and(|remote| remote.host == host && remote.connection == connection)
+    }
 }
 
 impl Entity for Project {
@@ -196,6 +207,8 @@ pub struct NewProject {
     pub status: ProjectStatus,
     pub start: Option<Date>,
     pub target: Option<Date>,
+    /// The host it's created on, instead of here (the data layer resolves it).
+    pub host: Option<Box<NewHost>>,
 }
 
 /// Changes to a project's fields; `None` leaves a field as it is.
@@ -212,9 +225,17 @@ pub struct ProjectEdit {
 #[derive(Debug)]
 pub enum Op {
     Create(NewProject),
-    Update { id: ProjectId, edit: ProjectEdit },
+    Update {
+        id: ProjectId,
+        edit: ProjectEdit,
+    },
     Archive(ProjectId),
     Restore(ProjectId),
+    /// Moves a local project to Linear, to `team` (an id, key or name).
+    MoveToLinear {
+        id: ProjectId,
+        team: String,
+    },
 }
 
 /// A change to the projects, for `role`, which the action's actor must be.
@@ -243,6 +264,7 @@ impl Action for ProjectAction {
             Op::Update { .. } => "project.update",
             Op::Archive(_) => "project.archive",
             Op::Restore(_) => "project.restore",
+            Op::MoveToLinear { .. } => "project.move",
         }
     }
 
@@ -257,22 +279,41 @@ impl Action for ProjectAction {
 }
 
 fn run(tx: &mut Tx<'_>, op: &Op) -> Result<ProjectId, Refused> {
+    let id = match op {
+        Op::Create(new) => return create(tx, new),
+        Op::Update { id, .. } | Op::Archive(id) | Op::Restore(id) | Op::MoveToLinear { id, .. } => *id,
+    };
+    let before = require(&tx.read(), id)?;
     match op {
-        Op::Create(new) => create(tx, new),
-        Op::Update { id, edit } => update(tx, *id, edit),
-        Op::Archive(id) => set_archived(tx, *id, true),
-        Op::Restore(id) => set_archived(tx, *id, false),
-    }
+        Op::Update { edit, .. } => update(tx, id, edit)?,
+        Op::Archive(_) => set_archived(tx, id, true)?,
+        Op::Restore(_) => set_archived(tx, id, false)?,
+        Op::MoveToLinear { team, .. } => return linear::move_to_linear(tx, id, team).map(|()| id),
+        Op::Create(_) => unreachable!(),
+    };
+    // What changed goes to its host, in the same transaction.
+    let after = require(&tx.read(), id)?;
+    linear::queue_project(tx, &before, &after)?;
+    Ok(id)
 }
 
-fn create(tx: &mut Tx<'_>, new: &NewProject) -> Result<ProjectId, Refused> {
-    let name = checked_name(&tx.read(), &new.name, None)?;
-    check_dates(new.start, new.target)?;
+/// The next project's number.
+pub(crate) fn next_id(tx: &mut Tx<'_>) -> Result<ProjectId, Refused> {
     let mut counter: Counter = tx.read().get("next").map_err(invalid)?.unwrap_or_default();
     let id = ProjectId(counter.next);
     counter.next = counter.next.checked_add(1).ok_or_else(|| Refused::Invalid("Number limit reached".into()))?;
+    tx.put(&counter);
+    Ok(id)
+}
+
+fn create(tx: &mut Tx<'_>, new: &NewProject) -> Result<ProjectId, Refused> {
+    let mut new = new.clone();
+    let remote = linear::resolve_new_host(&tx.read(), &mut new)?;
+    let name = checked_name(&tx.read(), &new.name, None, remote.as_ref())?;
+    check_dates(new.start, new.target)?;
+    let id = next_id(tx)?;
     let now = tx.now();
-    tx.put(&Project {
+    let project = Project {
         id,
         name,
         description: new.description.clone(),
@@ -283,8 +324,10 @@ fn create(tx: &mut Tx<'_>, new: &NewProject) -> Result<ProjectId, Refused> {
         created: now,
         updated: now,
         archived: false,
-    });
-    tx.put(&counter);
+        remote,
+    };
+    tx.put(&project);
+    linear::queue_create(tx, &project)?;
     Ok(id)
 }
 
@@ -292,7 +335,7 @@ fn update(tx: &mut Tx<'_>, id: ProjectId, edit: &ProjectEdit) -> Result<ProjectI
     let mut project = require(&tx.read(), id)?;
     let before = project.clone();
     if let Some(name) = &edit.name {
-        project.name = checked_name(&tx.read(), name, Some(id))?;
+        project.name = checked_name(&tx.read(), name, Some(id), project.remote.as_ref())?;
     }
     if let Some(description) = &edit.description {
         project.description.clone_from(description);
@@ -322,7 +365,7 @@ fn set_archived(tx: &mut Tx<'_>, id: ProjectId, archived: bool) -> Result<Projec
     if project.archived != archived {
         if !archived {
             // Back in the lists, its name must be free again.
-            checked_name(&tx.read(), &project.name, Some(id))?;
+            checked_name(&tx.read(), &project.name, Some(id), project.remote.as_ref())?;
         }
         project.archived = archived;
         project.updated = tx.now();
@@ -331,17 +374,23 @@ fn set_archived(tx: &mut Tx<'_>, id: ProjectId, archived: bool) -> Result<Projec
     Ok(id)
 }
 
-/// `name` trimmed, if it's given and no other project in the lists has it (any case).
-fn checked_name(read: &Reader<'_>, name: &str, own: Option<ProjectId>) -> Result<String, Refused> {
+/// `name` trimmed, if it's given and no other project of the same host and connection in the
+/// lists has it (any case): a local project and a Linear one may share a name.
+fn checked_name(
+    read: &Reader<'_>,
+    name: &str,
+    own: Option<ProjectId>,
+    remote: Option<&Remote>,
+) -> Result<String, Refused> {
     let name = name.trim();
     if name.is_empty() {
         return Err(Refused::Invalid("A project needs a name".into()));
     }
-    let taken = read
-        .all::<Project>()
-        .map_err(invalid)?
-        .into_iter()
-        .any(|other| !other.archived && Some(other.id) != own && other.name.to_lowercase() == name.to_lowercase());
+    let taken = read.all::<Project>().map_err(invalid)?.into_iter().any(|other| {
+        let same_host =
+            other.remote.as_ref().map(|r| (r.host, &r.connection)) == remote.map(|r| (r.host, &r.connection));
+        same_host && !other.archived && Some(other.id) != own && other.name.to_lowercase() == name.to_lowercase()
+    });
     if taken {
         return Err(Refused::Invalid(format!("There's already a project named {name}")));
     }
@@ -404,12 +453,24 @@ pub fn resolve(read: &Reader<'_>, text: &str) -> Result<ProjectId, String> {
         return Ok(id);
     }
     let lower = text.to_lowercase();
-    let by_name = |archived: bool| {
-        projects.iter().find(|project| project.archived == archived && project.name.to_lowercase() == lower)
+    let by_name = |archived: bool| -> Vec<ProjectId> {
+        projects
+            .iter()
+            .filter(|project| project.archived == archived && project.name.to_lowercase() == lower)
+            .map(|project| project.id)
+            .collect()
     };
-    by_name(false).or_else(|| by_name(true)).map(|project| project.id).ok_or_else(|| {
-        format!("No project {text:?}: use a project's name or id, such as P-3 (project_list shows them)")
-    })
+    for found in [by_name(false), by_name(true)] {
+        match found.as_slice() {
+            [] => {}
+            [only] => return Ok(*only),
+            several => {
+                let ids: Vec<String> = several.iter().map(ToString::to_string).collect();
+                return Err(format!("Several projects are named {text:?}: use an id, {}", ids.join(", ")));
+            }
+        }
+    }
+    Err(format!("No project {text:?}: use a project's name or id, such as P-3 (project_list shows them)"))
 }
 
 /// The tickets in project `id`, deleted ones left out.
@@ -422,6 +483,8 @@ pub fn tickets(read: &Reader<'_>, id: ProjectId) -> Result<Vec<Task>, Error> {
     crate::query::sort(&mut refs);
     Ok(refs.into_iter().cloned().collect())
 }
+
+use crate::hosted::linear_projects as linear;
 
 #[cfg(test)]
 mod tests;

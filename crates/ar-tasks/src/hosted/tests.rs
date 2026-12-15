@@ -54,6 +54,7 @@ fn ticket(id: &str, key: &str, state_id: &str) -> PulledTicket {
         parent: None,
         blocked_by: Vec::new(),
         previous_keys: Vec::new(),
+        project: None,
         created: 1_000,
         updated: 2_000,
         archived: false,
@@ -878,3 +879,5 @@ fn hosted_edits_refuse_disconnected_teams_and_what_linear_isnt_sent() {
 }
 
 mod create;
+
+mod projects;

@@ -77,3 +77,54 @@ elif operation == "IssueUnarchive":
 elif operation == "FindComment":
     marker = state / f"linear-comment-{uuid.UUID(variables['id'])}"
     reply({"data": {"comment": json.loads(marker.read_text())}})
+elif operation == "ProjectCreate":
+    fields = variables["input"]
+    project = fields["id"]
+    assert uuid.UUID(project).version == 4
+    assert fields["teamIds"], "Linear requires a team"
+    marker = state / f"linear-project-{project}"
+    node = json.loads((fixtures / "project_create.json").read_text())["data"]["projectCreate"]["project"]
+    node["id"] = project
+    node["name"] = fields["name"]
+    node["content"] = fields.get("content", "")
+    node["url"] = f"https://linear.app/example/project/{project}"
+    if marker.exists():
+        fixture("project_create_duplicate.json", 400)
+    else:
+        marker.write_text(json.dumps(node))
+        if mode == "lose-ack":
+            print("curl: (28) The fixture lost the acknowledgement", file=sys.stderr)
+            sys.exit(28)
+        reply({"data": {"projectCreate": {"success": True, "project": node}}})
+elif operation == "FindProject":
+    marker = state / f"linear-project-{uuid.UUID(variables['id'])}"
+    reply({"data": {"project": json.loads(marker.read_text())}})
+elif operation == "ProjectEdit":
+    fixture("project_edit.json")
+elif operation == "ProjectDelete":
+    fixture("project_delete.json")
+elif operation == "ProjectUnarchive":
+    fixture("project_unarchive.json")
+elif operation == "ProjectUpdatePost":
+    fields = variables["input"]
+    update = fields["id"]
+    assert uuid.UUID(update).version == 4
+    marker = state / f"linear-project-update-{update}"
+    node = {"id": update, "url": f"https://linear.app/example/project/{fields['projectId']}/updates#{update}"}
+    if marker.exists():
+        fixture("project_create_duplicate.json", 400)
+    else:
+        marker.write_text(json.dumps({**node, "project": {"id": fields["projectId"]}}))
+        if mode == "lose-ack":
+            print("curl: (28) The fixture lost the acknowledgement", file=sys.stderr)
+            sys.exit(28)
+        reply({"data": {"projectUpdateCreate": {"success": True, "projectUpdate": node}}})
+elif operation == "FindProjectUpdate":
+    marker = state / f"linear-project-update-{uuid.UUID(variables['id'])}"
+    reply({"data": {"projectUpdate": json.loads(marker.read_text())}})
+elif operation == "ProjectUpdateEdit":
+    fixture("project_update_edit.json")
+elif operation == "ProjectUpdateArchive":
+    fixture("project_update_archive.json")
+elif operation == "ProjectUpdateUnarchive":
+    fixture("project_update_unarchive.json")

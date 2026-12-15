@@ -1,0 +1,43 @@
+# Linear's projects arrive with the team's issues: its three projects (one archived there), the
+# updates written on them (by a teammate and by the key's owner), and the project WW-1 is in. The
+# status is the workspace's project status mapped by type, a project without content shows
+# its short summary. Recorded responses only (scripts/fake-curl.sh): nothing reaches Linear.
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+window
+settled
+click Enable Linear
+type lin_api_good
+key Return
+within 15 entity connection id=linear viewer.login=ada on=true
+text Done
+sql SELECT count(*) FROM entities WHERE kind = 'project' => 0
+click Sync Workgenius
+# The issues come first, then the projects (their numbers are the app's own, P-n), then their updates.
+within 60 entity project remote.id=proj-3 archived=true status=cancelled
+entity project remote.id=proj-1 name="Website relaunch" status=started lead.id=grace-hopper start=2026-12-01 target=2027-02-28 remote.host=linear
+entity project remote.id=proj-2 name="Mobile app" status=planned "description=A first version for phones"
+entity project remote.id=proj-1 "description=Relaunch the **marketing** site."
+sql SELECT count(*) FROM entities WHERE kind = 'project' AND id LIKE 'p%' => 3
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'project_update' => 2
+entity project_update remote.id=pu-1 health=on_track author.id=grace-hopper
+entity project_update remote.id=pu-2 health=at_risk "body=Launch date is at risk: copy is late."
+sql SELECT json_extract(body, '$.edited') IS NOT NULL FROM entities WHERE kind = 'project_update' AND json_extract(body, '$.remote.id') = 'pu-2' => 1
+# The workspace's project statuses are kept, and the ticket WW-1 is in its project.
+sql SELECT json_array_length(body, '$.project_statuses') FROM entities WHERE kind = 'connection' AND id = 'linear' => 6
+sql SELECT json_extract(p.body, '$.remote.id') FROM entities t JOIN entities p ON p.kind = 'project' AND p.id = json_extract(t.body, '$.project') WHERE t.kind = 'task' AND json_extract(t.body, '$.remote.key') = 'WW-1' => proj-1
+sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.remote.host') = 'linear' AND json_extract(body, '$.project') IS NOT NULL => 1
+# On the Projects screen they carry Linear's mark, and the open one has its host chip and its updates.
+click Done
+click Projects
+text Website relaunch
+shot projects
+click Website relaunch
+within 9 text Linear
+text At risk update PU-2
+shot project
+# Nothing was written to Linear.
+sh ! grep -q -i -e mutation "$XDG/state/fake-curl.ops"
+sh ! grep -aq lin_api_good "$HUB"*

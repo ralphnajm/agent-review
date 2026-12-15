@@ -65,7 +65,7 @@ impl Edit {
     }
 }
 
-fn send_http(http: &Http, pacer: &Pacer, request: &Request, key: &str) -> Result<Response, SyncError> {
+pub(crate) fn send_http(http: &Http, pacer: &Pacer, request: &Request, key: &str) -> Result<Response, SyncError> {
     // Paced: it waits out the gap to the last request, on the sync worker (never the UI), and
     // sends nothing while Linear has asked to be left alone.
     pacer.send(http, request).map_err(|stopped| match stopped {
@@ -75,7 +75,7 @@ fn send_http(http: &Http, pacer: &Pacer, request: &Request, key: &str) -> Result
     })
 }
 
-fn failure(response: &Response, key: &str) -> Result<Outcome, SyncError> {
+pub(crate) fn failure(response: &Response, key: &str) -> Result<Outcome, SyncError> {
     if response.status == 429 || crate::error_code(response).as_deref() == Some("RATELIMITED") {
         return Ok(Outcome::RetryAfter {
             delay: Duration::from_secs(response.retry_after.unwrap_or(60)),
@@ -104,6 +104,7 @@ fn input(field: IssueField) -> &'static str {
         IssueField::Priority => "priority",
         IssueField::Assignee => "assigneeId",
         IssueField::Parent => "parentId",
+        IssueField::Project => "projectId",
         // Archiving is its own mutation, not a field of the update.
         IssueField::Archived => "archived",
     }
@@ -129,6 +130,9 @@ pub(super) fn send(
     effect: &Effect,
     ctx: &Context<'_>,
 ) -> Result<Outcome, SyncError> {
+    if let Some(outcome) = crate::push_projects::send(http, pacer, key, effect, ctx)? {
+        return Ok(outcome);
+    }
     let Some(edit) = Edit::decode(effect) else {
         return Ok(Outcome::Rejected { message: "Unrecognized Linear edit".into() });
     };
@@ -204,7 +208,12 @@ fn create_input(create: &IssueCreate) -> Value {
         "id": create.id, "teamId": create.team, "title": create.title,
         "description": create.description, "priority": create.priority,
     });
-    for (name, value) in [("stateId", &create.state), ("assigneeId", &create.assignee), ("parentId", &create.parent)] {
+    for (name, value) in [
+        ("stateId", &create.state),
+        ("assigneeId", &create.assignee),
+        ("parentId", &create.parent),
+        ("projectId", &create.project),
+    ] {
         if let Some(value) = value {
             input[name] = json!(value);
         }

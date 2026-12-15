@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use ar_data::Hub;
 use ar_tasks::project_updates::{self, Health, ProjectUpdate, ProjectUpdateAction, ProjectUpdateId};
 use ar_tasks::projects::{self, NewProject, Op, Project, ProjectAction, ProjectEdit, ProjectId, ProjectStatus};
-use ar_tasks::{Party, Role, Status, Task};
+use ar_tasks::{Host, NewHost, Party, Role, Status, Task};
 use jiff::civil::Date;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
@@ -32,6 +32,10 @@ pub enum Call {
         status: Option<String>,
         start: Option<String>,
         target: Option<String>,
+        /// `local` (the default) or `linear`.
+        host: Option<String>,
+        /// The Linear team (its key, name or id) for a project made there.
+        team: Option<String>,
     },
     ProjectUpdate {
         project: String,
@@ -117,8 +121,19 @@ pub fn answer(hub: &Hub, role: &Role, call: Call) -> Result<String, String> {
         }
         Call::ProjectList { include_archived, search } => return list(hub, include_archived, &search),
         Call::ProjectGet { project } => return get(hub, named(hub, &project)?),
-        Call::ProjectCreate { name, description, lead, status, start, target } => {
+        Call::ProjectCreate { name, description, lead, status, start, target, host, team } => {
+            let host = match host.as_deref() {
+                None | Some("local") if team.is_none() => None,
+                None | Some("local") => return Err("team goes with host linear: a local project has no team".into()),
+                Some("linear") => Some(Box::new(NewHost {
+                    host: Some(Host::Linear),
+                    team: team.unwrap_or_default(),
+                    ..NewHost::default()
+                })),
+                Some(other) => return Err(format!("host is local or linear, not {other}")),
+            };
             let new = NewProject {
+                host,
                 name,
                 description,
                 lead: lead.as_deref().map(party).transpose()?,
@@ -219,6 +234,9 @@ fn line(project: &Project, health: Option<Health>) -> String {
     }
     if let Some(target) = project.target {
         facts.push(format!("target {target}"));
+    }
+    if let Some(remote) = &project.remote {
+        facts.push(format!("host {}", remote.host.key()));
     }
     if project.archived {
         facts.push("archived".into());
@@ -388,6 +406,8 @@ pub fn definitions() -> Vec<Value> {
                 "status": status,
                 "start": text(&date("When it starts,")),
                 "target": text(&date("When it should be done,")),
+                "host": {"type": "string", "enum": ["local", "linear"], "description": "Where it's made: local (the default), or linear, which needs Linear connected and a team."},
+                "team": text("The Linear team's key, name or id, for host linear."),
             }),
             &["name"],
             false,

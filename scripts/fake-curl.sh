@@ -78,7 +78,9 @@ linear() {
         return
     fi
     case "$op" in
-        IssueUpdate | CommentCreate | CommentUpdate | FindComment | IssueCreate | FindIssue | IssueArchive | IssueUnarchive)
+        IssueUpdate | CommentCreate | CommentUpdate | FindComment | IssueCreate | FindIssue | IssueArchive | IssueUnarchive \
+            | ProjectCreate | FindProject | ProjectEdit | ProjectDelete | ProjectUnarchive | ProjectUpdatePost | FindProjectUpdate \
+            | ProjectUpdateEdit | ProjectUpdateArchive | ProjectUpdateUnarchive)
             local mode
             mode=$(cat "$XDG_STATE_HOME/linear-send-mode" 2>/dev/null || true)
             python3 "$root/scripts/fake-linear-mutation.py" "$op" "$mode" "$XDG_STATE_HOME"                 "$root/crates/ar-linear/tests/fixtures" <<< "$config"
@@ -86,6 +88,14 @@ linear() {
         Workspace) answer ar-linear viewer_and_teams.json 200 ;;
         Reference) answer ar-linear reference.json 200 ;;
         States) answer ar-linear states.json 200 ;;
+        ProjectStatuses) answer ar-linear project_statuses.json 200 ;;
+        # The projects: the import is two pages (cursor-p1 is the second), the changes none
+        # until Linear says `updated` (Website relaunch renamed, a new update on it).
+        Projects) if grep -q cursor-p1 <<< "$config"; then answer ar-linear projects_page2.json 200; else answer ar-linear projects_page1.json 200; fi ;;
+        ChangedProjects) if [ "$stage" = updated ]; then answer ar-linear projects_updated.json 200; else answer ar-linear projects_empty.json 200; fi ;;
+        ProjectsById) answer ar-linear projects_by_id.json 200 ;;
+        ProjectUpdates) if grep -q proj-1 <<< "$config"; then answer ar-linear project_updates.json 200; else answer ar-linear project_updates_empty.json 200; fi ;;
+        ChangedProjectUpdates) if [ "$stage" = updated ]; then answer ar-linear project_updates_updated.json 200; else answer ar-linear project_updates_empty.json 200; fi ;;
         IssueComments)
             # The comments of WW-1, when it's one of the issues asked about.
             if ! grep -q 'iss-1' <<< "$config"; then answer ar-linear comments_empty.json 200

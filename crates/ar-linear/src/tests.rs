@@ -3,7 +3,7 @@ use std::path::Path;
 
 use ar_data::{Actor, Hub};
 use ar_tasks::connection::ConnectionAction;
-use ar_tasks::hosted::open_remote_ids;
+use ar_tasks::hosted::{open_project_ids, open_remote_ids, project_by_remote};
 use ar_tasks::{Assignee, Status};
 
 use super::*;
@@ -167,7 +167,18 @@ fn pull_paced(
     let linked = hub.read(|read| connection(read, Host::Linear)).unwrap().unwrap();
     let stored = |id: &str| hub.read(|read| task_by_remote(read, Host::Linear, id)).unwrap().is_some();
     let open = || hub.read(|read| open_remote_ids(read, Host::Linear)).unwrap().into_iter().map(|(_, id)| id).collect();
-    let mut env = Env { now, connection: &linked, cursor, stored: &stored, fresh, open: &open };
+    let stored_project = |id: &str| hub.read(|read| project_by_remote(read, Host::Linear, id)).unwrap().is_some();
+    let open_projects = || hub.read(|read| open_project_ids(read, Host::Linear)).unwrap();
+    let mut env = Env {
+        now,
+        connection: &linked,
+        cursor,
+        stored: &stored,
+        fresh,
+        open: &open,
+        stored_project: &stored_project,
+        open_projects: &open_projects,
+    };
     let actions = run(&Net { http, pacer, key: KEY }, &mut env)?;
     let connector = Actor::Connector { name: "linear".into() };
     for action in actions {
@@ -188,7 +199,10 @@ fn the_import_goes_page_by_page_then_follows_changes_and_archives_what_is_gone()
     // The first pull checks the key, reads the reference data (users, then states) and one page of issues.
     let http = linear(dir.path(), "");
     let cursor = pull(&hub, &http, Cursor::default(), NOW, Vec::new()).unwrap();
-    assert_eq!(asked(dir.path()), ["Workspace", "Reference", "States", "Issues", "IssuesById"]);
+    assert_eq!(
+        asked(dir.path()),
+        ["Workspace", "Reference", "States", "ProjectStatuses", "Issues", "ProjectsById", "IssuesById"]
+    );
     assert_eq!(cursor.import.as_ref().and_then(|import| import.after.as_deref()), Some("cursor-1"));
     assert!(cursor.teams.is_empty(), "the import isn't done");
     let one = task(&hub, "iss-1").unwrap();
@@ -206,15 +220,18 @@ fn the_import_goes_page_by_page_then_follows_changes_and_archives_what_is_gone()
     // The comments of that page are read next, apart from its issues; mid-import the key isn't
     // asked about again.
     let cursor = pull(&hub, &http, cursor, NOW + 1, Vec::new()).unwrap();
-    assert_eq!(&asked(dir.path())[5..], ["IssueComments"]);
+    assert_eq!(&asked(dir.path())[7..], ["IssueComments"]);
     assert!(cursor.import.as_ref().is_some_and(|import| import.comments.is_none()));
     // Then the next page of issues, and its comments finish the import.
     let cursor = pull(&hub, &http, cursor, NOW + 2, Vec::new()).unwrap();
-    assert_eq!(&asked(dir.path())[6..], ["Issues"]);
+    assert_eq!(&asked(dir.path())[8..], ["Issues"]);
     assert!(cursor.import.as_ref().is_some_and(|import| import.issues_done && import.comments.is_some()));
     let cursor = pull(&hub, &http, cursor, NOW + 3, Vec::new()).unwrap();
-    assert_eq!(&asked(dir.path())[7..], ["IssueComments"]);
+    assert_eq!(&asked(dir.path())[9..], ["IssueComments"]);
     assert!(cursor.import.is_none() && cursor.teams.contains(WW) && cursor.issues_after.is_some());
+    // WW-1's project came by id with it, so the ticket is in a project already.
+    let project = hub.read(|read| project_by_remote(read, Host::Linear, "proj-1")).unwrap().unwrap();
+    assert_eq!(task(&hub, "iss-1").unwrap().project, Some(project.id));
     let four = task(&hub, "iss-4").unwrap();
     assert!(four.deleted && four.status == Status::Done, "archived and done there");
     let people = hub.read(ar_tasks::people::all).unwrap();
@@ -226,10 +243,42 @@ fn the_import_goes_page_by_page_then_follows_changes_and_archives_what_is_gone()
         2
     );
 
+    // The projects come next, a page of them and a page of their updates at a time.
+    let mut cursor = cursor;
+    let before = asked(dir.path()).len();
+    for step in 4..8 {
+        cursor = pull(&hub, &http, cursor, NOW + step, Vec::new()).unwrap();
+    }
+    assert_eq!(&asked(dir.path())[before..], ["Projects", "ProjectUpdates", "Projects", "ProjectUpdates"]);
+    assert!(cursor.projects_import.is_none() && cursor.projects_after.is_some() && cursor.updates_after.is_some());
+    #[allow(clippy::redundant_closure_for_method_calls)]
+    let by_name = |name: &str| {
+        hub.read(|read| read.all::<ar_tasks::Project>()).unwrap().into_iter().find(|project| project.name == name)
+    };
+    let website = by_name("Website relaunch").unwrap();
+    assert_eq!(website.status, ar_tasks::ProjectStatus::Started);
+    assert_eq!(website.description, "Relaunch the **marketing** site.");
+    assert_eq!(website.lead, Some(ar_tasks::model::Party::Person { id: "grace-hopper".into() }));
+    // A project without content has its summary; an archived one is archived.
+    assert_eq!(by_name("Mobile app").unwrap().description, "A first version for phones");
+    assert!(by_name("Old experiment").unwrap().archived);
+    let updates = hub.read(|read| ar_tasks::project_updates::updates(read, website.id)).unwrap();
+    assert_eq!(updates.len(), 2);
+    assert_eq!(updates[0].health, ar_tasks::Health::AtRisk);
+    assert!(
+        updates[0].edited.is_some()
+            && updates[1].author == ar_tasks::model::Party::Person { id: "grace-hopper".into() }
+    );
+    let conn = hub.read(|read| connection(read, Host::Linear)).unwrap().unwrap();
+    assert_eq!(conn.project_status_id(ar_tasks::ProjectStatus::Paused), Some("ps-paused"));
+
     // Nothing changed: the poll asks and stores nothing new.
     let before = asked(dir.path()).len();
     let still = pull(&hub, &http, cursor.clone(), NOW + 60, Vec::new()).unwrap();
-    assert_eq!(&asked(dir.path())[before..], ["Workspace", "Issues", "Comments"]);
+    assert_eq!(
+        &asked(dir.path())[before..],
+        ["Workspace", "Issues", "Comments", "ChangedProjects", "ChangedProjectUpdates"]
+    );
     assert_eq!(still.issues_after, cursor.issues_after);
 
     // Linear changed WW-1 and a comment came in.
@@ -249,6 +298,9 @@ fn the_import_goes_page_by_page_then_follows_changes_and_archives_what_is_gone()
             .count()
     };
     assert_eq!((said(one.id), said(task(&hub, "iss-3").unwrap().id)), (3, 1));
+    // The project was renamed there and a new update was written on it.
+    assert!(by_name("Website relaunch (live)").is_some() && by_name("Website relaunch").is_none());
+    assert_eq!(hub.read(|read| ar_tasks::project_updates::updates(read, website.id)).unwrap().len(), 3);
 
     // A quarter of an hour on, the open tickets are asked for: WW-2 isn't returned any more.
     let http = linear(dir.path(), "");
@@ -256,6 +308,8 @@ fn the_import_goes_page_by_page_then_follows_changes_and_archives_what_is_gone()
     let cursor = pull(&hub, &http, cursor, NOW + 20 * 60, Vec::new()).unwrap();
     assert!(asked(dir.path())[before..].contains(&"IssuesById".to_owned()));
     assert_eq!(cursor.archive_at, NOW + 20 * 60);
+    assert!(asked(dir.path())[before..].contains(&"ProjectsById".to_owned()));
+    assert_eq!(cursor.archive_projects_at, NOW + 20 * 60);
     assert!(task(&hub, "iss-2").unwrap().deleted, "gone from Linear is archived here");
     assert!(!task(&hub, "iss-1").unwrap().deleted && !task(&hub, "iss-3").unwrap().deleted);
 }
@@ -310,6 +364,8 @@ fn a_rate_limit_and_a_refused_key_are_told_apart() {
             stored: &|_| false,
             fresh: Vec::new(),
             open: &Vec::<String>::new,
+            stored_project: &|_| false,
+            open_projects: &Vec::<String>::new,
         },
     );
     assert!(matches!(refused, Err(Failure::Rejected(_))));
@@ -320,11 +376,14 @@ fn the_cursor_round_trips_and_a_team_dropped_from_the_scope_stops_being_followed
     let mut cursor = Cursor::default();
     cursor.teams.insert("a".into());
     cursor.issues_after = Some(5);
+    cursor.projects_after = Some(5);
     let json = serde_json::to_value(&cursor).unwrap();
     assert_eq!(Cursor::of(Some(&json)), cursor);
     assert_eq!(Cursor::of(None), Cursor::default());
     let wanted: BTreeSet<String> = ["a".to_owned()].into();
     assert!(!cursor.busy(&wanted));
+    let unread = Cursor { projects_after: None, ..cursor.clone() };
+    assert!(unread.busy(&wanted), "the projects of the teams aren't read yet");
     let more: BTreeSet<String> = ["a".to_owned(), "b".to_owned()].into();
     assert!(cursor.busy(&more), "a team just chosen is imported at once");
     cursor.comments_page = Some("p".into());
@@ -334,10 +393,10 @@ fn the_cursor_round_trips_and_a_team_dropped_from_the_scope_stops_being_followed
 /// The pulls an import takes (its pages, and their comments), the cursor at the end.
 fn imported(dir: &Path, hub: &Hub, http: &Http) -> Cursor {
     let mut cursor = Cursor::default();
-    for step in 0..4 {
+    for step in 0..8 {
         cursor = pull(hub, http, cursor, NOW + step, Vec::new()).unwrap();
     }
-    assert!(cursor.import.is_none(), "imported: {:?}", asked(dir));
+    assert!(cursor.import.is_none() && cursor.projects_import.is_none(), "imported: {:?}", asked(dir));
     cursor
 }
 
@@ -467,6 +526,12 @@ fn every_query_stays_under_a_quarter_of_linears_complexity_cap() {
         queries::issue_comments(&ids, Some("c"), key),
         queries::issues_by_id(&ids, None, key),
         queries::issues_by_id(&ids, Some(&teams), key),
+        queries::project_statuses(Some("c"), key),
+        queries::import_projects(&teams, Some("c"), key),
+        queries::changed_projects(&teams, "2026-09-15T00:00:00Z", Some("c"), key),
+        queries::projects_by_id(&ids, key),
+        queries::project_updates(&ids, Some("c"), key),
+        queries::changed_project_updates(&teams, "2026-09-15T00:00:00Z", Some("c"), key),
     ];
     for request in asked {
         let body: Value = serde_json::from_str(request.body.as_deref().unwrap()).unwrap();
@@ -507,6 +572,8 @@ fn an_answer_with_errors_is_not_stored_and_does_not_move_the_cursor() {
         stored: &|_| true,
         fresh: Vec::new(),
         open: &Vec::<String>::new,
+        stored_project: &|_| true,
+        open_projects: &Vec::<String>::new,
     };
     let result = run(&Net { http: &http, pacer: &Pacer::new(Duration::ZERO), key: KEY }, &mut env);
     assert!(matches!(&result, Err(Failure::Failed(_))), "{:?}", result.map(|actions| actions.len()));
@@ -611,6 +678,7 @@ fn stored_ticket(id: &str, n: u32) -> PulledTicket {
         parent: None,
         blocked_by: Vec::new(),
         previous_keys: Vec::new(),
+        project: None,
         created: 1_000,
         updated: 2_000,
         archived: false,
@@ -634,6 +702,9 @@ fn following(at: i64) -> Cursor {
         comments_after: Some(at),
         reference_at: at,
         archive_at: at,
+        projects_after: Some(at),
+        updates_after: Some(at),
+        archive_projects_at: at,
         ..Cursor::default()
     }
 }
@@ -678,4 +749,47 @@ fn the_archive_pass_goes_on_where_it_was_though_the_tickets_it_archived_are_gone
     assert!(batch.contains("t-26") && batch.contains("t-30") && !batch.contains("t-25"), "{batch}");
     assert!(ids.iter().all(|id| task(&hub, id).unwrap().deleted), "all checked");
     assert_eq!((cursor.archive_after, cursor.archive_at), (None, later + 1));
+}
+
+#[test]
+fn projects_statuses_and_updates_are_read_from_their_answers() {
+    let statuses = wire::project_statuses(&data("project_statuses.json"));
+    let kinds: Vec<_> = statuses.found.iter().map(|status| status.kind.as_str()).collect();
+    assert_eq!(kinds, ["backlog", "planned", "started", "paused", "completed", "canceled"]);
+    assert_eq!(statuses.found[2].position, 2);
+
+    let first = wire::projects(&data("projects_page1.json"));
+    assert_eq!(first.next.as_deref(), Some("cursor-p1"));
+    let (website, mobile) = (&first.projects[0], &first.projects[1]);
+    assert_eq!((website.start.as_deref(), website.target.as_deref()), (Some("2026-12-01"), Some("2027-02-28")));
+    assert_eq!((website.team.as_deref(), website.archived), (Some(WW), false));
+    // The summary stands in for content that's empty; no lead is none.
+    assert_eq!((mobile.description.as_str(), mobile.lead.clone()), ("A first version for phones", None));
+    let last = wire::projects(&data("projects_page2.json"));
+    assert!(last.next.is_none() && last.projects[0].archived);
+    assert!(first.newest.is_some());
+
+    let updates = wire::project_updates(&data("project_updates.json"));
+    assert_eq!(updates.updates.len(), 2);
+    assert_eq!(updates.updates[1].health, ar_tasks::Health::AtRisk);
+    assert!(updates.updates[1].edited.is_some() && updates.updates[0].edited.is_none());
+    assert_eq!(updates.updates[0].project, "proj-1");
+
+    let made = wire::project(&data("project_create.json")["projectCreate"]["project"]).unwrap();
+    assert_eq!(made.name, "New project");
+    let duplicate = Response::new(400, include_str!("../tests/fixtures/project_create_duplicate.json"));
+    assert!(matches!(push::failure(&duplicate, "key"), Ok(Outcome::Rejected { .. })));
+}
+
+#[test]
+fn a_cursor_from_before_projects_loads_and_starts_their_import() {
+    let old = serde_json::json!({"teams": [WW], "issues_after": 5, "comments_after": 5, "reference_at": 5});
+    let cursor = Cursor::of(Some(&old));
+    assert_eq!((cursor.projects_after, cursor.projects_import.clone(), cursor.updates_after), (None, None, None));
+    let dir = tempfile::tempdir().unwrap();
+    let hub = connected();
+    let next =
+        pull(&hub, &linear(dir.path(), ""), Cursor { reference_at: NOW, archive_at: NOW, ..cursor }, NOW, Vec::new())
+            .unwrap();
+    assert!(next.projects_import.is_some_and(|step| step.after.as_deref() == Some("cursor-p1")));
 }

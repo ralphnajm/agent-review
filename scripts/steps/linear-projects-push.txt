@@ -1,0 +1,66 @@
+# A Linear project is edited here and the edit goes out through the outbox, a field at a time: its
+# status and name; an update is posted, edited and deleted (Linear archives it) and Undo brings it
+# back there (unarchive). Recorded responses only (scripts/fake-curl.sh).
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+window
+settled
+click Enable Linear
+type lin_api_good
+key Return
+within 15 entity connection id=linear viewer.login=ada on=true
+text Done
+click Sync Workgenius
+within 60 sql SELECT count(*) FROM entities WHERE kind = 'project_update' => 2
+click Done
+click Projects
+click Website relaunch
+within 9 text Post update
+# The status is one field: Linear is sent its id for the type (the first status of it).
+click In progress
+click Paused
+entity project remote.id=proj-1 status=paused
+within 30 sql SELECT count(*) FROM outbox WHERE kind = 'project.update' AND state = 'done' => 1
+sh grep -q '"operation": "ProjectEdit".*"statusId": "ps-paused"' "$XDG/state/linear-mutations.jsonl"
+# The name too.
+click 580 88
+key ctrl+a
+type Website relaunch 2
+key Return
+entity project remote.id=proj-1 "name=Website relaunch 2"
+within 30 sql SELECT count(*) FROM outbox WHERE kind = 'project.update' AND state = 'done' => 2
+sh grep -q '"operation": "ProjectEdit".*"name": "Website relaunch 2"' "$XDG/state/linear-mutations.jsonl"
+shot edited
+# An update is posted under the connected account, and edited.
+click Post update
+type Copy has landed
+click Update health: At risk
+click Off track
+click Post
+entity project_update "body=Copy has landed" health=off_track
+within 30 sql SELECT count(*) FROM outbox WHERE kind = 'project_update.post' AND state = 'done' => 1
+sh grep -q '"operation": "ProjectUpdatePost".*"projectId": "proj-1".*"health": "offTrack"' "$XDG/state/linear-mutations.jsonl"
+within 9 text Off track update PU-3
+click Options for PU-3
+click Edit
+key ctrl+a
+type Copy has landed and is reviewed
+click Save
+within 30 sql SELECT count(*) FROM outbox WHERE kind = 'project_update.edit' AND state = 'done' => 1
+sh grep -q '"operation": "ProjectUpdateEdit".*"body": "Copy has landed and is reviewed"' "$XDG/state/linear-mutations.jsonl"
+# Deleting archives it there; Undo brings it back.
+click Options for PU-3
+click Delete
+within 9 notext Off track update PU-3
+within 30 sql SELECT count(*) FROM outbox WHERE kind = 'project_update.delete' AND state = 'done' => 1
+sh grep -q ProjectUpdateArchive "$XDG/state/linear-mutations.jsonl"
+click Undo
+within 9 text Off track update PU-3
+within 30 sql SELECT count(*) FROM outbox WHERE kind = 'project_update.restore' AND state = 'done' => 1
+sh grep -q ProjectUpdateUnarchive "$XDG/state/linear-mutations.jsonl"
+# Only what changed was sent, never the key.
+sh test "$(grep -c '"ProjectEdit"' "$XDG/state/linear-mutations.jsonl")" = 2
+sh ! grep -aq lin_api_good "$HUB"*
+shot done

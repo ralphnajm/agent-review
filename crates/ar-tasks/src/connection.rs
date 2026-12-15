@@ -144,6 +144,34 @@ impl StateMap {
     }
 }
 
+/// A project status of the workspace, as Linear has it: a workspace entity with a type, which is
+/// what ours map to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectStatusDef {
+    pub id: String,
+    pub name: String,
+    /// Linear's type: `backlog`, `planned`, `started`, `paused`, `completed` or `canceled`.
+    pub kind: String,
+    #[serde(default)]
+    pub position: i64,
+}
+
+impl ProjectStatusDef {
+    /// The status of ours this one is.
+    pub fn status(&self) -> Option<crate::ProjectStatus> {
+        use crate::ProjectStatus as S;
+        Some(match self.kind.as_str() {
+            "backlog" => S::Backlog,
+            "planned" => S::Planned,
+            "started" => S::Started,
+            "paused" => S::Paused,
+            "completed" => S::Completed,
+            "canceled" => S::Cancelled,
+            _ => return None,
+        })
+    }
+}
+
 /// A repo of the user's with a github.com origin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostedRepo {
@@ -206,6 +234,9 @@ pub struct Connection {
     /// Linear: each team's states and how they map to statuses, by team id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub states: BTreeMap<String, StateMap>,
+    /// Linear: the workspace's project statuses, as last read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_statuses: Vec<ProjectStatusDef>,
     /// Why the host refused the token, for showing under its field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_error: Option<String>,
@@ -217,6 +248,22 @@ pub struct Connection {
     pub refresh: u64,
     /// Off after Disconnect, until a token is saved or the user connects again.
     pub on: bool,
+}
+
+impl Connection {
+    /// The project status `id` is.
+    pub fn project_status_of(&self, id: &str) -> Option<crate::ProjectStatus> {
+        self.project_statuses.iter().find(|def| def.id == id)?.status()
+    }
+
+    /// The id a project's status is sent as: the first status of its type, by position.
+    pub fn project_status_id(&self, status: crate::ProjectStatus) -> Option<&str> {
+        self.project_statuses
+            .iter()
+            .filter(|def| def.status() == Some(status))
+            .min_by_key(|def| def.position)
+            .map(|def| def.id.as_str())
+    }
 }
 
 impl Entity for Connection {
@@ -280,6 +327,7 @@ impl Connection {
             repos: Vec::new(),
             scope: Scope::default(),
             states: BTreeMap::new(),
+            project_statuses: Vec::new(),
             token_error: None,
             from_cli: false,
             on: true,

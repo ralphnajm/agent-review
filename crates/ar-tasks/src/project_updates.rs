@@ -13,6 +13,7 @@ use crate::Role;
 use crate::data::acts_as;
 use crate::model::{Party, number, strip_key};
 use crate::projects::{self, ProjectId};
+use crate::remote::RemoteId;
 
 /// An update's id: `PU-3` as people and agents write it, stored as [`Self::key`], `pu3`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -120,6 +121,10 @@ pub struct ProjectUpdate {
     /// removed from there by the sync) and every reader leaves it out; restoring clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted: Option<i64>,
+    /// Its identity on its project's host; none for an update of a local project. The host is
+    /// the project's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteId>,
 }
 
 impl Entity for ProjectUpdate {
@@ -205,12 +210,22 @@ impl Action for ProjectUpdateAction {
         if !acts_as(tx.actor(), &self.role) {
             return Err(Refused::NotAllowed("The project update action must use the caller's role".into()));
         }
+        let before = match &self.op {
+            Op::Edit { id, .. } | Op::Delete(id) | Op::Restore(id) => {
+                tx.read().get::<ProjectUpdate>(&id.key()).map_err(invalid)?
+            }
+            Op::Post { .. } => None,
+        };
         let id = match &self.op {
             Op::Post { project, body, health } => post(tx, &self.role, *project, body, *health)?,
             Op::Edit { id, body, health } => edit(tx, *id, body.as_deref(), *health)?,
             Op::Delete(id) => delete(tx, *id)?,
             Op::Restore(id) => restore(tx, *id)?,
         };
+        // What changed goes to its project's host, in the same transaction.
+        if let Some(after) = tx.read().get::<ProjectUpdate>(&id.key()).map_err(invalid)? {
+            linear::queue_update(tx, before.as_ref(), &after)?;
+        }
         *self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(id);
         Ok(())
     }
@@ -241,9 +256,7 @@ fn post(
 ) -> Result<ProjectUpdateId, Refused> {
     projects::require(&tx.read(), project)?;
     let body = checked_body(body)?;
-    let mut counter: Counter = tx.read().get("next").map_err(invalid)?.unwrap_or_default();
-    let id = ProjectUpdateId(counter.next);
-    counter.next = counter.next.checked_add(1).ok_or_else(|| Refused::Invalid("Number limit reached".into()))?;
+    let id = next_id(tx)?;
     tx.put(&ProjectUpdate {
         id,
         project,
@@ -253,7 +266,16 @@ fn post(
         created: tx.now(),
         edited: None,
         deleted: None,
+        remote: None,
     });
+    Ok(id)
+}
+
+/// The next update's number.
+pub(crate) fn next_id(tx: &mut Tx<'_>) -> Result<ProjectUpdateId, Refused> {
+    let mut counter: Counter = tx.read().get("next").map_err(invalid)?.unwrap_or_default();
+    let id = ProjectUpdateId(counter.next);
+    counter.next = counter.next.checked_add(1).ok_or_else(|| Refused::Invalid("Number limit reached".into()))?;
     tx.put(&counter);
     Ok(id)
 }
@@ -353,6 +375,8 @@ pub fn resolve(read: &Reader<'_>, text: &str) -> Result<ProjectUpdateId, String>
         Err(err) => Err(err.to_string()),
     }
 }
+
+use crate::hosted::linear_projects as linear;
 
 #[cfg(test)]
 mod tests;

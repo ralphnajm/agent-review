@@ -541,16 +541,42 @@ A ticket has `project: Option<ProjectId>`, one at most, as in Linear. A project'
 fields and its tickets (the board's query with a project filter). Changes go through
 `ProjectAction`s; a hosted project's edits queue `project.update` per field, exactly as tickets do.
 
-Local or hosted is only the `remote`. Linear's status, lead, dates and description map one to one.
-A Linear project spans teams; ours has no team, so nothing is lost.
+Local or hosted is only the `remote`. Linear's status (a workspace entity with a type, which ours
+map to: the first status of the type, by position, is what is sent), lead, dates and name map one to
+one. Our `description` is Linear's `content` (Markdown): a pull takes its short `description` summary
+when the content is empty, and a push sets only `content`, so the summary is never overwritten. A
+Linear project spans teams; ours keeps one team as its `remote.scope`, where it was made (a project
+made here needs one: `projectCreate` requires `teamIds`).
+
+Hosted projects take the next `P-n` from the same counter and are found by `remote.id` through the
+`entities_by_remote` index. A name is unique among the projects of one host and connection; a local
+project may share it with Linear's, and a tool's argument that names several is refused with their ids.
 
 A project has updates ([`ar_tasks::project_updates`](../crates/ar-tasks/src/project_updates.rs)), as
 Linear's `ProjectUpdate`: a Markdown `body`, a `health` (on track, at risk, off track), an `author`
 (operator or a bot), `created` and `edited` (unset until it's first changed). Anyone may edit or delete
-any update. The project's health is its latest update's; a project with none has none. They are local
-for now, shaped for the sync (AH-247) to queue `projectUpdateCreate`, `projectUpdateUpdate` and
-`projectUpdateDelete` per op through the outbox, with a `remote` to come. A deleted update is kept with when it was deleted (`deleted`), the tombstone a
-`projectUpdateDelete` is sent from.
+any update. The project's health is its latest update's; a project with none has none. A deleted
+update is kept with when it was deleted (`deleted`). An update of a Linear project has a `remote` (its
+id there) and syncs: `project_update.post` (`projectUpdateCreate`, with the client's id),
+`project_update.edit` (`projectUpdateUpdate`, body and health apart), `project_update.delete`
+(`projectUpdateArchive`; `projectUpdateDelete` is deprecated) and `project_update.restore`
+(`projectUpdateUnarchive`). Restoring a delete that wasn't sent yet takes it out of the outbox and
+sends nothing. An update by a bot or agent is sent under the connected account, as comments are. A
+pull stores each update by its id, with the unsent-edit rule of every other field.
+
+The pull reads projects after the team's issues (those accessible to a chosen team, a page at a time,
+each page followed by its updates, then the changes by `updatedAt`); a project an issue is in that isn't
+stored is asked for by id, and every 15 minutes those Linear no longer returns are archived. The push
+sends `project.create` (the client's id, the team, name, content, lead, status and dates), and
+`project.update` a field each (archiving is `projectDelete`, restoring `projectUnarchive`).
+Project creation is queued before anything that names it (a ticket's `projectId`, its updates).
+A bot leading a Linear project is the operator there, as a delegate is on a ticket: the connection's
+account is sent as `leadId`, the bot stays the lead here, and a pull that still says that account keeps
+the bot (any other lead replaces it); unsetting the lead here unsets it there.
+
+Move to Linear… on a local project makes it in the chosen team, with its updates and the project of
+its tickets that are in Linear already; its other local tickets stay where they are (move them to
+Linear apart, and they keep their project).
 
 A ticket's `project` is synced when the ticket and the project are on the same host. Putting a
 local ticket into a Linear project, or a Linear ticket into a local one, is kept locally and not

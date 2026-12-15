@@ -21,14 +21,17 @@ use jiff::civil::Date;
 
 use super::board::{Rail, status_icon};
 use super::empty::empty_state;
+use super::host_mark::{host_chip, host_mark};
 use super::sidebar::chevron;
+use super::task_picker::mark_slot;
 use super::workspace::WorkspaceView;
+use crate::ui::assets::host_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::ui_state::SidebarGroup;
 use ar_tasks::project_updates::{self, Health, ProjectUpdate, ProjectUpdateId};
 use ar_tasks::projects::{NewProject, Op, Project, ProjectEdit, ProjectId, ProjectStatus};
-use ar_tasks::{Party, Status, TaskId};
+use ar_tasks::{Host, NewHost, Party, Status, TaskId};
 
 /// A date of a project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +72,9 @@ struct Composer {
 pub struct ProjectsPage {
     /// The name of a project being made, in the sidebar.
     new: Option<(Entity<InputState>, Subscription)>,
+    /// The Linear team (its id) the project being made is for; none makes it local. Not
+    /// remembered: the next one is local again.
+    new_team: Option<String>,
     /// The open project's name, while it's edited.
     name: Option<(Entity<InputState>, Subscription)>,
     /// A date being typed.
@@ -81,7 +87,15 @@ pub struct ProjectsPage {
 
 impl ProjectsPage {
     pub fn new() -> Self {
-        Self { new: None, name: None, date: None, description: None, composer: None, scroll: ScrollHandle::new() }
+        Self {
+            new: None,
+            new_team: None,
+            name: None,
+            date: None,
+            description: None,
+            composer: None,
+            scroll: ScrollHandle::new(),
+        }
     }
 }
 
@@ -213,15 +227,22 @@ impl WorkspaceView {
 
     // ---- making a project ----
 
-    fn start_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Starts the name of a new project, for Linear's team `team` (an id) or local.
+    fn start_new_project(&mut self, team: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((input, _)) = &self.projects_page.new {
+            self.projects_page.new_team = team;
             input.update(cx, |input, cx| input.focus(window, cx));
+            cx.notify();
             return;
         }
+        self.projects_page.new_team = team;
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Project name"));
         let events = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| match event {
             InputEvent::PressEnter { .. } => this.commit_new_project(input, cx),
-            InputEvent::Blur => this.projects_page.new = None,
+            InputEvent::Blur => {
+                this.projects_page.new = None;
+                this.projects_page.new_team = None;
+            }
             _ => {}
         });
         input.update(cx, |input, cx| input.focus(window, cx));
@@ -234,9 +255,15 @@ impl WorkspaceView {
         if name.is_empty() {
             return;
         }
-        let new = NewProject { name: name.clone(), ..NewProject::default() };
+        let host = self
+            .projects_page
+            .new_team
+            .clone()
+            .map(|team| Box::new(NewHost { host: Some(Host::Linear), team, ..NewHost::default() }));
+        let new = NewProject { name: name.clone(), host, ..NewProject::default() };
         if let Some(id) = self.project_op(Op::Create(new), cx) {
             self.projects_page.new = None;
+            self.projects_page.new_team = None;
             self.select_project(id, cx);
             super::notifications::toast(Notification::success(format!("Made {id} {name}")), cx);
         }
@@ -681,6 +708,10 @@ impl WorkspaceView {
         let selected = self.open_project().is_some_and(|open| open.id == id);
         let (glyph, color) = project_icon(project.status, cx);
         let (all, done) = self.project_counts(id);
+        // Where Linear is in play the mark's slot is always there, so a project made or moved there
+        // doesn't shift its row.
+        let host_slot = !self.linear_teams(cx).is_empty() || self.tasks.projects().iter().any(|p| p.remote.is_some());
+        let mark = project.remote.as_ref().map(|remote| host_mark(remote.host, cx));
         let health = self.tasks.project_health(id).map(|health| {
             let (glyph, color) = health_icon(health, cx);
             div()
@@ -705,6 +736,7 @@ impl WorkspaceView {
             .on_click(cx.listener(move |this, _, _, cx| this.select_project(id, cx)))
             .child(icon(glyph, IconSize::Sm).text_color(color))
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(project.name.clone())))
+            .when(host_slot, |row| row.child(mark_slot(div().children(mark))))
             .children(health)
             .when(all > 0, |row| {
                 row.child(
@@ -761,18 +793,24 @@ impl WorkspaceView {
                     .pr_2()
                     .justify_between()
                     .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("Projects"))
-                    .child(
-                        Button::new("projects-new")
-                            .icon(icon(IconName::Plus, IconSize::Sm))
-                            .ghost()
-                            .small()
-                            .accessibility_label("New project")
-                            .tooltip("New project")
-                            .on_click(cx.listener(|this, _, window, cx| this.start_new_project(window, cx))),
-                    ),
+                    .child(self.new_project_button(cx)),
             )
             .when_some(self.projects_page.new.as_ref(), |sidebar, (input, _)| {
-                sidebar.child(div().px_2().child(Input::new(input).small()))
+                let team = self.projects_page.new_team.clone();
+                sidebar.child(
+                    h_flex()
+                        .px_2()
+                        .gap_1()
+                        .children(team.as_ref().map(|team| {
+                            div()
+                                .id("project-new-host")
+                                .flex_none()
+                                .role(gpui::Role::Image)
+                                .aria_label(SharedString::from(format!("Linear · {}", self.linear_team_key(team, cx))))
+                                .child(host_icon(Host::Linear).size(IconSize::Md.px()))
+                        }))
+                        .child(div().flex_1().min_w_0().child(Input::new(input).small())),
+                )
             })
             .child(
                 v_flex()
@@ -790,12 +828,73 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// The `+` of the sidebar: with Linear connected, a menu of where the project is made.
+    fn new_project_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let teams = self.linear_teams(cx);
+        let button = Button::new("projects-new")
+            .icon(icon(IconName::Plus, IconSize::Sm))
+            .ghost()
+            .small()
+            .accessibility_label("New project")
+            .tooltip("New project");
+        if teams.is_empty() {
+            return button
+                .on_click(cx.listener(|this, _, window, cx| this.start_new_project(None, window, cx)))
+                .into_any_element();
+        }
+        let view = cx.weak_entity();
+        button
+            .dropdown_menu_with_anchor(gpui::Anchor::BottomRight, move |menu, _, _| {
+                let local = view.clone();
+                let menu = menu.item(PopupMenuItem::new("Local").on_click(move |_, window, cx| {
+                    let _ = local.update(cx, |this, cx| this.start_new_project(None, window, cx));
+                }));
+                teams.iter().fold(menu, |menu, team| {
+                    let (view, id) = (view.clone(), team.id.clone());
+                    menu.item(PopupMenuItem::new(format!("Linear · {}", team.key)).on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| this.start_new_project(Some(id.clone()), window, cx));
+                    }))
+                })
+            })
+            .into_any_element()
+    }
+
+    /// "Move to Linear…" in a local project's top bar: a menu of the teams that are on.
+    fn move_project_button(&self, id: ProjectId, cx: &mut Context<Self>) -> AnyElement {
+        let teams = self.linear_teams(cx);
+        let view = cx.weak_entity();
+        Button::new("project-move-to-linear")
+            .icon(host_icon(Host::Linear).size(IconSize::Sm.px()))
+            .ghost()
+            .small()
+            .accessibility_label("Move to Linear…")
+            .tooltip("Move to Linear…")
+            .dropdown_menu_with_anchor(gpui::Anchor::BottomRight, move |menu, _, _| {
+                teams.iter().fold(menu, |menu, team| {
+                    let (view, team_id) = (view.clone(), team.id.clone());
+                    menu.item(PopupMenuItem::new(format!("{} · {}", team.key, team.name)).on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |this, cx| this.move_project_to_linear(id, &team_id, cx));
+                    }))
+                })
+            })
+            .into_any_element()
+    }
+
+    fn move_project_to_linear(&mut self, id: ProjectId, team: &str, cx: &mut Context<Self>) {
+        if self.project_op(Op::MoveToLinear { id, team: team.to_owned() }, cx).is_some() {
+            super::notifications::toast(Notification::success(format!("Moved {id} to Linear")), cx);
+        }
+    }
+
     // ---- the top bar and the page ----
 
     /// The top bar: the screen's name, then the open project's, with Archive or Restore.
     pub(super) fn render_projects_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let open = self.open_project().map(|project| (project.name.clone(), project.archived));
+        // A hosted project is already there; a local one can move when Linear has a team on.
+        let movable = self.open_project().filter(|project| project.remote.is_none() && !project.archived).map(|p| p.id);
+        let movable = movable.filter(|_| !self.linear_teams(cx).is_empty());
         h_flex()
             .flex_1()
             .min_w_0()
@@ -811,6 +910,7 @@ impl WorkspaceView {
                     .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
             })
             .child(div().flex_1())
+            .when_some(movable, |bar, id| bar.child(self.move_project_button(id, cx)))
             .when_some(open, |bar, (_, archived)| {
                 bar.child(
                     Button::new("project-archive")
@@ -869,6 +969,9 @@ impl WorkspaceView {
         let chips = h_flex()
             .flex_wrap()
             .gap_2()
+            .children(project.remote.as_ref().map(|remote| {
+                host_chip(SharedString::from(format!("project-host-{}", id.key())).into(), remote, remote.host.label())
+            }))
             .child(Self::status_chip(&project, cx))
             .children(self.tasks.project_health(id).map(|health| Self::health_chip(health, cx)))
             .child(self.lead_chip(&project, cx))

@@ -18,6 +18,9 @@ notes of its GitHub release.
 - A bot on a Linear ticket works for you as its delegate: Linear keeps you as the assignee and is never told about the bot. The assignee picker groups teammates and bots on Linear tickets.
 - Project updates, as in Linear: a project's page has an Updates section where you post a written update with a health (On track, At risk, Off track), then edit or delete it from its menu (the toast after a delete has Undo). The latest update's health shows on the project's page and in the Projects list. Agents and bots get `project_update_post`, `project_update_edit`, `project_update_list` and `project_update_delete`, and `project_get` includes the latest update and the health.
 
+- Linear projects sync both ways. Its projects (with their status, lead, dates and description) and the project each ticket is in arrive with the teams you chose, and what you change on one here goes out: its name, description, status, lead, dates and archiving. A project's updates sync too: its written updates and their health arrive with their authors, and updates you post, edit, delete or bring back with Undo go to Linear. A ticket you put in a Linear project is put there in Linear; one put in a local project (or a Linear ticket in a project of another host) keeps that here and isn't sent.
+- New project asks where it's made once Linear is connected: Local or a Linear team (`project_create` takes `host` and `team`), and a local project's page has Move to Linear… beside Archive. Linear projects and their rows carry Linear's mark.
+
 ### Changed
 
 - Comments by agents and bots on a Linear ticket stay in Agent Hub; only yours go to Linear, unless you asked for one to be posted for you. Moving a local ticket to Linear sends the same.

@@ -1,0 +1,55 @@
+# A local project moves to Linear from its page: Linear creates it in the chosen team, its updates
+# follow, and a ticket of Linear's put in it here goes along (its project is sent once the project
+# exists there). Recorded responses only (scripts/fake-curl.sh).
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+window
+settled
+click Enable Linear
+type lin_api_good
+key Return
+within 15 entity connection id=linear viewer.login=ada on=true
+text Done
+click Sync Workgenius
+within 60 sql SELECT count(*) FROM entities WHERE kind = 'project_update' => 2
+click Done
+click Projects
+click New project
+click Local
+type Roadmap
+key Return
+within 9 entity project name=Roadmap
+sql SELECT json_extract(body, '$.remote') IS NULL FROM entities WHERE kind = 'project' AND json_extract(body, '$.name') = 'Roadmap' => 1
+click Post update
+type Kick-off done
+click Post
+within 9 sql SELECT count(*) FROM entities WHERE kind = 'project_update' AND "body" LIKE '%Kick-off done%' => 1
+sql SELECT count(*) FROM outbox WHERE kind LIKE 'project%' => 0
+# Linear's WW-3 is put in it here.
+click Tasks
+click All tickets
+click WW-3 Read comments from Linear
+settled
+shot ticket
+click 1090 304
+click Roadmap
+within 9 sql SELECT json_extract(body, '$.project') IS NOT NULL FROM entities WHERE kind = 'task' AND json_extract(body, '$.remote.key') = 'WW-3' => 1
+sql SELECT count(*) FROM outbox WHERE kind = 'issue.update' => 0
+# Moving the project sends it, then its update, and the ticket is in it there.
+click Projects
+click Roadmap
+click Move to Linear…
+text WW · Workgenius
+shot teams
+click WW · Workgenius
+within 9 entity project name=Roadmap remote.host=linear
+within 60 sql SELECT count(*) FROM outbox WHERE kind IN ('project.create', 'project_update.post', 'issue.update') AND state = 'done' => 3
+sh grep -q '"operation": "ProjectCreate".*"name": "Roadmap"' "$XDG/state/linear-mutations.jsonl"
+sh grep -q '"operation": "ProjectUpdatePost".*"body": "Kick-off done"' "$XDG/state/linear-mutations.jsonl"
+sh grep -q '"operation": "IssueUpdate".*"projectId"' "$XDG/state/linear-mutations.jsonl"
+# The project goes first, then what is in it, and a hosted project has no Move to Linear.
+sh test "$(grep -n -o -e ProjectCreate -e ProjectUpdatePost -e IssueUpdate "$XDG/state/linear-mutations.jsonl" | cut -d: -f2 | tr '\n' ' ')" = "ProjectCreate IssueUpdate ProjectUpdatePost "
+within 9 notext Move to Linear…
+shot moved

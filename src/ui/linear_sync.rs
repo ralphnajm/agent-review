@@ -127,6 +127,9 @@ pub(super) fn ticket_key(read: &Reader<'_>, id: TaskId) -> Result<String, ar_dat
 }
 
 pub(super) fn change_label(read: &Reader<'_>, effect: &Effect) -> Result<String, ar_data::Error> {
+    if let Some(label) = ar_tasks::hosted::linear_projects::change_label(read, effect)? {
+        return Ok(label);
+    }
     let label = match effect.kind.as_str() {
         "issue.update" => {
             serde_json::from_value::<IssueEdit>(effect.payload.clone()).ok().map_or("Edit", |edit| edit.field.label())
@@ -150,6 +153,17 @@ enum Notice {
 
 fn override_message(read: &Reader<'_>, note: &OverrideNote) -> Result<String, ar_data::Error> {
     let target = &note.target;
+    // A project's or its update's field: named by the project.
+    if target.entity_kind == ar_tasks::Project::KIND {
+        let name = serde_json::from_value::<ar_tasks::ProjectId>(target.entity_id.clone().into())
+            .ok()
+            .and_then(|id| read.get::<ar_tasks::Project>(&id.key()).ok().flatten())
+            .map_or_else(|| "a project".to_owned(), |project| project.name);
+        return Ok(format!("Linear changed the {} on {name}. Your edit was overridden.", target.field));
+    }
+    if target.entity_kind == ar_tasks::ProjectUpdate::KIND {
+        return Ok(format!("Linear changed the {} of a project update. Your edit was overridden.", target.field));
+    }
     let (ticket, field) = if target.entity_kind == Task::KIND {
         (target.entity_id.as_str(), target.field.as_str())
     } else {
@@ -190,7 +204,10 @@ pub(super) fn watch(cx: &mut Context<WorkspaceView>) -> gpui::Task<()> {
                                         let label = change_label(read, &row.effect)?;
                                         let reason = row.error.as_deref().unwrap_or("The change could not be sent");
                                         notices.push(Notice::Failed {
-                                            create: row.effect.kind == "issue.create",
+                                            create: matches!(
+                                                row.effect.kind.as_str(),
+                                                "issue.create" | "project.create"
+                                            ),
                                             id: change.id,
                                             description: format!("{label} could not sync. {reason}"),
                                         });

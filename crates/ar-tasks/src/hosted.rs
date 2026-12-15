@@ -12,6 +12,9 @@
 //! [`TaskAction`]: crate::TaskAction
 
 pub mod linear_edits;
+pub mod linear_projects;
+mod projects;
+pub use projects::{open_project_ids, project_by_remote};
 pub mod reviews;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,7 +24,7 @@ use serde_json::{Value, json};
 
 use ar_data::{Action, Actor as DataActor, Entity, Error, Reader, Refused, Tx};
 
-use crate::connection::{Connection, WorkflowState, connection};
+use crate::connection::{Connection, ProjectStatusDef, WorkflowState, connection};
 use crate::data::{HistoryEntry, append_history, invalid};
 use crate::history::{Change, Entry, Field};
 use crate::keys::next_hosted_task;
@@ -75,10 +78,61 @@ pub struct PulledTicket {
     pub blocked_by: Vec<String>,
     /// The identifiers it had before it moved teams.
     pub previous_keys: Vec<String>,
+    /// The project it's in (its remote id).
+    pub project: Option<String>,
     /// Unix seconds.
     pub created: i64,
     pub updated: i64,
     /// Archived or trashed there.
+    pub archived: bool,
+}
+
+/// A project's status, as a pull saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PulledProjectStatus {
+    pub id: String,
+    /// Linear's type: `started`.
+    pub kind: String,
+}
+
+/// A project, as a pull saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PulledProject {
+    pub id: String,
+    pub name: String,
+    /// Its Markdown content, or the short summary when it has none.
+    pub description: String,
+    pub url: Option<String>,
+    pub status: Option<PulledProjectStatus>,
+    /// An account id.
+    pub lead: Option<String>,
+    /// `2027-01-15`.
+    pub start: Option<String>,
+    pub target: Option<String>,
+    /// A team it's in, for the scope it's stored with.
+    pub team: Option<String>,
+    /// Unix seconds.
+    pub created: i64,
+    pub updated: i64,
+    /// Archived or in the trash there.
+    pub archived: bool,
+}
+
+/// A project's written update, as a pull saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PulledProjectUpdate {
+    pub id: String,
+    /// The project's remote id.
+    pub project: String,
+    pub url: Option<String>,
+    /// An account id.
+    pub author: Option<String>,
+    pub body: String,
+    pub health: crate::Health,
+    pub created: i64,
+    /// When it was edited, if it has been.
+    pub edited: Option<i64>,
+    pub updated: i64,
     pub archived: bool,
 }
 
@@ -104,6 +158,12 @@ pub struct Pulled {
     pub viewer: Option<PulledPerson>,
     pub tickets: Vec<PulledTicket>,
     pub comments: Vec<PulledComment>,
+    pub projects: Vec<PulledProject>,
+    pub project_updates: Vec<PulledProjectUpdate>,
+    /// The workspace's project statuses, when the page read them.
+    pub project_statuses: Vec<ProjectStatusDef>,
+    /// Remote ids of projects the host no longer returns: archived here, never deleted.
+    pub missing_projects: Vec<String>,
     /// Remote ids of issues the host no longer returns: archived here, never deleted.
     pub missing: Vec<String>,
     /// When the read that found it started (Unix seconds): refresh requests asked before it are answered.
@@ -122,6 +182,10 @@ impl Pulled {
             viewer: None,
             tickets: Vec::new(),
             comments: Vec::new(),
+            projects: Vec::new(),
+            project_updates: Vec::new(),
+            project_statuses: Vec::new(),
+            missing_projects: Vec::new(),
             missing: Vec::new(),
             asked_at: None,
             asked: Vec::new(),
@@ -257,6 +321,9 @@ fn store(tx: &mut Tx<'_>, host: Host, pulled: &Pulled) -> Result<(), Refused> {
     };
     let before = conn.clone();
     learn_states(&mut conn, pulled);
+    if !pulled.project_statuses.is_empty() {
+        conn.project_statuses.clone_from(&pulled.project_statuses);
+    }
     if conn != before {
         tx.put(&conn);
     }
@@ -267,6 +334,8 @@ fn store(tx: &mut Tx<'_>, host: Host, pulled: &Pulled) -> Result<(), Refused> {
         .iter()
         .filter(|ticket| host != Host::Linear || conn.scope.teams.contains(&ticket.team))
         .collect();
+    // Projects first: a ticket can only be put in one that's stored.
+    let projects = projects::store(tx, host, &conn, &people, pulled)?;
     let mut ids = BTreeMap::new();
     for ticket in &tickets {
         let id = match task_by_remote(&tx.read(), host, &ticket.id).map_err(invalid)? {
@@ -276,9 +345,10 @@ fn store(tx: &mut Tx<'_>, host: Host, pulled: &Pulled) -> Result<(), Refused> {
         ids.insert(ticket.id.clone(), id);
     }
     for ticket in &tickets {
-        store_ticket(tx, host, &conn, &people, &ids, ticket)?;
+        store_ticket(tx, host, &conn, &people, &ids, &projects, ticket)?;
     }
     store_comments(tx, host, &conn, &people, &ids, pulled)?;
+    projects::store_updates(tx, host, &people, &projects, pulled)?;
     for id in &pulled.missing {
         archive(tx, host, id)?;
     }
@@ -469,6 +539,7 @@ fn store_ticket(
     conn: &Connection,
     people: &People,
     ids: &BTreeMap<String, TaskId>,
+    projects: &projects::Stored,
     ticket: &PulledTicket,
 ) -> Result<(), Refused> {
     let id = ids[&ticket.id];
@@ -525,6 +596,17 @@ fn store_ticket(
         }
     }
     let creator = person_actor(people, ticket.creator.as_ref()).unwrap_or(Actor::Host { host });
+    // The project, if it's one stored here; one that isn't synced is no project.
+    let project = match &ticket.project {
+        Some(remote) => projects::find(&tx.read(), host, projects, remote)?,
+        None => None,
+    };
+    // Linear's word on it only counts when it changed: a ticket put in a project of another host
+    // (or a local one) keeps it, as that isn't sent.
+    let project_changed = match IssueBaseline::project_of(&tx.read(), id)? {
+        Some(last) if existing.is_some() && host == Host::Linear => last != ticket.project,
+        _ => true,
+    };
 
     let mut task = existing.clone().unwrap_or_else(|| new_task(id, creator, ticket));
     let mut accepts = |field| {
@@ -554,6 +636,9 @@ fn store_ticket(
     }
     if accepts(IssueField::Parent)? {
         task.parent = parent;
+    }
+    if project_changed && accepts(IssueField::Project)? {
+        task.project = project;
     }
     if accepts(IssueField::Archived)? {
         task.deleted = ticket.archived;
@@ -650,6 +735,7 @@ fn changes(host: Host, old: &Task, new: &Task) -> Vec<Entry> {
     set(Field::Priority, json!(old.priority), json!(new.priority));
     set(Field::Assignee, json!(old.assignee), json!(new.assignee));
     set(Field::Parent, json!(old.parent), json!(new.parent));
+    set(Field::Project, json!(old.project), json!(new.project));
     set(Field::BlockedBy, json!(old.blocked_by), json!(new.blocked_by));
     if old.status != new.status {
         entries.push(host_entry(host, at, Change::Status { from: old.status, to: new.status, cause: None }));

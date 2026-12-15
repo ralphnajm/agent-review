@@ -60,6 +60,26 @@ impl Tx<'_> {
         )
     }
 
+    /// Retires an unsent effect its own domain action made moot (a delete undone before it was sent),
+    /// whoever acts. Does nothing when it's running or gone: the caller then queues the opposite.
+    pub fn cancel_unsent(&mut self, connector: &str, id: &str) -> bool {
+        match self.tx.execute(
+            "UPDATE outbox SET state = 'discarded', error = NULL
+             WHERE connector = ?1 AND id = ?2 AND state IN ('pending', 'failed')",
+            params![connector, id],
+        ) {
+            Ok(1) => {
+                outbox_change(self, id);
+                true
+            }
+            Ok(_) => false,
+            Err(error) => {
+                self.fail(error.into());
+                false
+            }
+        }
+    }
+
     fn change_unsent(&mut self, connector: &str, id: &str, sql: &str) -> Result<(), Refused> {
         if !matches!(self.actor, Actor::Operator | Actor::App) {
             return Err(Refused::NotAllowed("Only the user manages the outbox".into()));

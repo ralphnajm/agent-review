@@ -15,6 +15,10 @@ use crate::API;
 pub const ISSUES_PER_PAGE: u32 = 25;
 /// Comments to a page.
 pub const COMMENTS_PER_PAGE: u32 = 100;
+/// Projects (and their updates) to a page.
+pub const PROJECTS_PER_PAGE: u32 = 25;
+/// Project updates to a page.
+pub const PROJECT_UPDATES_PER_PAGE: u32 = 50;
 /// The ids one request names.
 pub const IDS_PER_REQUEST: usize = 25;
 /// How many pages of users or states a reference read follows.
@@ -45,7 +49,7 @@ const ISSUE_FIELDS: &str = "fragment IssueFields on Issue {
   id identifier url title description priority createdAt updatedAt archivedAt trashed
   team { id }
   state { id name type color }
-  assignee { id } creator { id } parent { id }
+  assignee { id } creator { id } parent { id } project { id }
   subscribers(first: 20) { nodes { id } }
   inverseRelations(first: 20) { nodes { type issue { id } } }
   previousIdentifiers
@@ -84,6 +88,53 @@ fn comments_query(operation: &str) -> String {
 }}"
     )
 }
+
+pub(crate) const PROJECT_FIELDS: &str = "fragment ProjectFields on Project {
+  id name content description url updatedAt createdAt archivedAt trashed startDate targetDate
+  status { id type } lead { id } teams(first: 5) { nodes { id } }
+}";
+
+fn projects_query(operation: &str) -> String {
+    format!(
+        "query {operation}($filter: ProjectFilter, $after: String) {{
+  projects(first: {PROJECTS_PER_PAGE}, after: $after, includeArchived: true, orderBy: updatedAt, filter: $filter) {{
+    nodes {{ ...ProjectFields }}
+    pageInfo {{ hasNextPage endCursor }}
+  }}
+}}
+{PROJECT_FIELDS}"
+    )
+}
+
+fn projects_by_id_query() -> String {
+    format!(
+        "query ProjectsById($filter: ProjectFilter) {{
+  projects(first: {IDS_PER_REQUEST}, includeArchived: true, filter: $filter) {{
+    nodes {{ ...ProjectFields }}
+  }}
+}}
+{PROJECT_FIELDS}"
+    )
+}
+
+fn project_updates_query(operation: &str) -> String {
+    format!(
+        "query {operation}($filter: ProjectUpdateFilter, $after: String) {{
+  projectUpdates(first: {PROJECT_UPDATES_PER_PAGE}, after: $after, filter: $filter, includeArchived: true) {{
+    nodes {{ id url body health createdAt updatedAt editedAt archivedAt user {{ id }} project {{ id }} }}
+    pageInfo {{ hasNextPage endCursor }}
+  }}
+}}"
+    )
+}
+
+/// The workspace's project statuses, a page at a time: asked for apart from the teams.
+pub const PROJECT_STATUSES: &str = "query ProjectStatuses($after: String) {
+  projectStatuses(first: 100, after: $after) {
+    nodes { id name type position }
+    pageInfo { hasNextPage endCursor }
+  }
+}";
 
 /// `operation` of `query` with `variables`, authorised with the API key as it is (no "Bearer").
 pub(super) fn request(operation: &str, query: &str, variables: &Value, key: &str) -> Request {
@@ -144,4 +195,51 @@ pub fn issues_by_id(ids: &[String], teams: Option<&[String]>, key: &str) -> Requ
         filter["team"] = json!({ "id": { "in": teams } });
     }
     request("IssuesById", &issues_by_id_query(), &json!({ "filter": filter }), key)
+}
+
+pub fn project_statuses(after: Option<&str>, key: &str) -> Request {
+    request("ProjectStatuses", PROJECT_STATUSES, &json!({ "after": after }), key)
+}
+
+/// The projects of `teams` to import, a page at a time.
+pub fn import_projects(teams: &[String], after: Option<&str>, key: &str) -> Request {
+    let filter = json!({ "accessibleTeams": { "some": { "id": { "in": teams } } } });
+    request("Projects", &projects_query("Projects"), &json!({ "filter": filter, "after": after }), key)
+}
+
+/// The projects of `teams` changed after `since` (an ISO time), a page at a time.
+pub fn changed_projects(teams: &[String], since: &str, after: Option<&str>, key: &str) -> Request {
+    let filter = json!({ "accessibleTeams": { "some": { "id": { "in": teams } } }, "updatedAt": { "gt": since } });
+    request("ChangedProjects", &projects_query("ChangedProjects"), &json!({ "filter": filter, "after": after }), key)
+}
+
+/// These projects, by id, archived ones too.
+pub fn projects_by_id(ids: &[String], key: &str) -> Request {
+    let filter = json!({ "id": { "in": ids } });
+    request("ProjectsById", &projects_by_id_query(), &json!({ "filter": filter }), key)
+}
+
+/// The updates of the projects `projects` (their ids), a page at a time.
+pub fn project_updates(projects: &[String], after: Option<&str>, key: &str) -> Request {
+    let filter = json!({ "project": { "id": { "in": projects } } });
+    request(
+        "ProjectUpdates",
+        &project_updates_query("ProjectUpdates"),
+        &json!({ "filter": filter, "after": after }),
+        key,
+    )
+}
+
+/// The updates of `teams`' projects changed after `since`, a page at a time.
+pub fn changed_project_updates(teams: &[String], since: &str, after: Option<&str>, key: &str) -> Request {
+    let filter = json!({
+        "project": { "accessibleTeams": { "some": { "id": { "in": teams } } } },
+        "updatedAt": { "gt": since },
+    });
+    request(
+        "ChangedProjectUpdates",
+        &project_updates_query("ChangedProjectUpdates"),
+        &json!({ "filter": filter, "after": after }),
+        key,
+    )
 }

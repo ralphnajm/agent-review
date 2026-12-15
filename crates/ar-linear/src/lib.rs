@@ -13,7 +13,10 @@
 //! - after that, the issues and comments changed since the cursor, every minute;
 //! - the tickets on screen, or asked for, every 15 seconds;
 //! - every 15 minutes the open hosted tickets are asked for by id, and those
-//!   Linear no longer returns are archived here.
+//!   Linear no longer returns are archived here;
+//! - the projects of those teams and their updates come first (a page of projects, then a
+//!   page of their updates, and so on), and then follow the changes like issues do; a project an
+//!   issue is in that isn't stored yet is asked for by id.
 //!
 //! Gradually: every query is small (see `queries`), and every request goes through one
 //! [`Pacer`], which keeps a gap between them, slows down when Linear's rate-limit headers
@@ -21,6 +24,7 @@
 //! stores nothing and leaves the cursor where it was, so the next one resumes from there.
 
 mod push;
+mod push_projects;
 mod queries;
 mod wire;
 
@@ -35,8 +39,10 @@ use ar_http::pace::{Paced, Pacer};
 use ar_http::{Http, Request, Response};
 use ar_tasks::connection::{Connection, Team, connection};
 use ar_tasks::hosted::{
-    HostRefreshRequest, HostedAction, Pulled, PulledComment, PulledTicket, open_remote_ids_in, requests, task_by_remote,
+    HostRefreshRequest, HostedAction, Pulled, PulledComment, PulledTicket, open_project_ids, open_remote_ids_in,
+    project_by_remote, requests, task_by_remote,
 };
+use ar_tasks::hosted::{PulledProject, PulledProjectUpdate};
 use ar_tasks::{Account, ConnectionAction, Host, Task, TaskId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -205,6 +211,49 @@ pub struct Cursor {
     pub archive_at: i64,
     #[serde(default)]
     pub archive_after: Option<String>,
+    /// The projects' import going on, a page a pull (also for a cursor from before projects).
+    #[serde(default)]
+    pub projects_import: Option<ProjectsStep>,
+    /// Projects changed after this (Unix seconds) are pulled, as issues are.
+    #[serde(default)]
+    pub projects_after: Option<i64>,
+    #[serde(default)]
+    pub projects_page: Option<String>,
+    #[serde(default)]
+    pub projects_newest: i64,
+    #[serde(default)]
+    pub updates_after: Option<i64>,
+    #[serde(default)]
+    pub updates_page: Option<String>,
+    #[serde(default)]
+    pub updates_newest: i64,
+    /// The same pass as `archive_at`, for the open projects.
+    #[serde(default)]
+    pub archive_projects_at: i64,
+    #[serde(default)]
+    pub archive_projects_after: Option<String>,
+}
+
+/// The import of the projects: a page of them, then all the pages of their updates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectsStep {
+    /// When it started (Unix seconds): what changes later is the incremental pull's.
+    pub started: i64,
+    pub after: Option<String>,
+    /// The updates of the page of projects just stored.
+    #[serde(default)]
+    pub updates: Option<UpdatesStep>,
+    /// Every page of projects is read.
+    #[serde(default)]
+    pub projects_done: bool,
+}
+
+/// Reading the updates of some projects, a page at a time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdatesStep {
+    /// The remote ids of the projects.
+    pub projects: Vec<String>,
+    pub after: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,6 +292,12 @@ impl Cursor {
             || self.issues_page.is_some()
             || self.comments_page.is_some()
             || self.archive_after.is_some()
+            || self.projects_import.is_some()
+            || self.projects_page.is_some()
+            || self.updates_page.is_some()
+            || self.archive_projects_after.is_some()
+            // The projects of the teams, not read yet (also for a cursor from before them).
+            || (!wanted.is_empty() && self.projects_after.is_none())
             || wanted.difference(&self.teams).next().is_some()
     }
 }
@@ -259,6 +314,10 @@ pub struct Env<'a> {
     pub fresh: Vec<String>,
     /// The issue ids of the open hosted tickets.
     pub open: &'a dyn Fn() -> Vec<String>,
+    /// Whether the project that is `id` is stored.
+    pub stored_project: &'a dyn Fn(&str) -> bool,
+    /// The project ids of the open hosted projects.
+    pub open_projects: &'a dyn Fn() -> Vec<String>,
 }
 
 /// The pull's stop for a request that wasn't sent or got no answer.
@@ -278,6 +337,8 @@ fn stop_unwanted(cursor: &mut Cursor, wanted: &BTreeSet<String>) {
         // A page cursor belongs to the question it came from.
         cursor.issues_page = None;
         cursor.comments_page = None;
+        cursor.projects_page = None;
+        cursor.updates_page = None;
     }
     if let Some(import) = cursor.import.as_mut() {
         let before = import.teams.len();
@@ -338,6 +399,10 @@ pub fn run(net: &Net<'_>, env: &mut Env<'_>) -> Result<Vec<Box<dyn Action>>, Fai
     if env.cursor.import.is_none() {
         let pending: Vec<String> = wanted.difference(&env.cursor.teams).cloned().collect();
         if !pending.is_empty() {
+            // A team just chosen has projects of its own to read.
+            if !env.cursor.teams.is_empty() {
+                env.cursor.projects_after = None;
+            }
             env.cursor.import = Some(Import {
                 teams: pending,
                 started: env.now,
@@ -350,6 +415,17 @@ pub fn run(net: &Net<'_>, env: &mut Env<'_>) -> Result<Vec<Box<dyn Action>>, Fai
     }
     if let Some(import) = env.cursor.import.clone() {
         import_step(net, env, &teams, &mut actions, import)?;
+        return Ok(actions);
+    }
+
+    // The projects follow the import of the issues (one an issue is in, that isn't stored yet,
+    // is asked for by id). A cursor from before projects starts their import here too.
+    if env.cursor.projects_after.is_none() && env.cursor.projects_import.is_none() {
+        env.cursor.projects_import =
+            Some(ProjectsStep { started: env.now, after: None, updates: None, projects_done: false });
+    }
+    if let Some(step) = env.cursor.projects_import.clone() {
+        projects_step(net, env, &teams, &mut actions, step)?;
         return Ok(actions);
     }
 
@@ -389,10 +465,118 @@ pub fn run(net: &Net<'_>, env: &mut Env<'_>) -> Result<Vec<Box<dyn Action>>, Fai
             env.cursor.comments_newest = 0;
         }
     }
+    if let Some(after) = env.cursor.projects_after {
+        let request =
+            queries::changed_projects(&teams, &wire::iso(after - OVERLAP), env.cursor.projects_page.as_deref(), key);
+        let page = wire::projects(&net.call(&request)?);
+        env.cursor.projects_newest = env.cursor.projects_newest.max(page.newest.unwrap_or(0));
+        actions.push(Box::new(HostedAction::store(pulled_projects(page.projects, Vec::new()))));
+        if let Some(next) = page.next {
+            env.cursor.projects_page = Some(next);
+        } else {
+            env.cursor.projects_after = Some(after.max(env.cursor.projects_newest));
+            env.cursor.projects_page = None;
+            env.cursor.projects_newest = 0;
+        }
+    }
+    if let Some(after) = env.cursor.updates_after {
+        let request = queries::changed_project_updates(
+            &teams,
+            &wire::iso(after - OVERLAP),
+            env.cursor.updates_page.as_deref(),
+            key,
+        );
+        let page = wire::project_updates(&net.call(&request)?);
+        env.cursor.updates_newest = env.cursor.updates_newest.max(page.newest.unwrap_or(0));
+        actions.push(Box::new(HostedAction::store(pulled_projects(Vec::new(), page.updates))));
+        if let Some(next) = page.next {
+            env.cursor.updates_page = Some(next);
+        } else {
+            env.cursor.updates_after = Some(after.max(env.cursor.updates_newest));
+            env.cursor.updates_page = None;
+            env.cursor.updates_newest = 0;
+        }
+    }
     if env.now - env.cursor.archive_at >= ARCHIVE_EVERY || env.cursor.archive_after.is_some() {
         archive_pass(net, env, &mut actions)?;
     }
+    if env.now - env.cursor.archive_projects_at >= ARCHIVE_EVERY || env.cursor.archive_projects_after.is_some() {
+        archive_projects_pass(net, env, &mut actions)?;
+    }
     Ok(actions)
+}
+
+/// One request of the projects' import: a page of projects, or a page of the updates of the
+/// projects just stored. The cursor moves with each, so stopping loses at most a page.
+fn projects_step(
+    net: &Net<'_>,
+    env: &mut Env<'_>,
+    teams: &[String],
+    actions: &mut Vec<Box<dyn Action>>,
+    mut step: ProjectsStep,
+) -> Result<(), Failure> {
+    if let Some(updates) = step.updates.take() {
+        let page = wire::project_updates(&net.call(&queries::project_updates(
+            &updates.projects,
+            updates.after.as_deref(),
+            net.key,
+        ))?);
+        actions.push(Box::new(HostedAction::store(pulled_projects(Vec::new(), page.updates))));
+        step.updates = page.next.map(|next| UpdatesStep { projects: updates.projects, after: Some(next) });
+    } else {
+        let page = wire::projects(&net.call(&queries::import_projects(teams, step.after.as_deref(), net.key))?);
+        let ids: Vec<String> = page.projects.iter().map(|project| project.id.clone()).collect();
+        actions.push(Box::new(HostedAction::store(pulled_projects(page.projects, Vec::new()))));
+        step.updates = (!ids.is_empty()).then_some(UpdatesStep { projects: ids, after: None });
+        match page.next {
+            Some(more) => step.after = Some(more),
+            None => step.projects_done = true,
+        }
+    }
+    if step.projects_done && step.updates.is_none() {
+        env.cursor.projects_import = None;
+        env.cursor.projects_after = Some(step.started - OVERLAP);
+        env.cursor.updates_after = Some(step.started - OVERLAP);
+        env.cursor.archive_projects_at = env.now;
+    } else {
+        env.cursor.projects_import = Some(step);
+    }
+    Ok(())
+}
+
+fn pulled_projects(projects: Vec<PulledProject>, updates: Vec<PulledProjectUpdate>) -> Pulled {
+    let mut pulled = Pulled::new(Host::Linear);
+    pulled.projects = projects;
+    pulled.project_updates = updates;
+    pulled
+}
+
+/// Asks for a batch of the open hosted projects by id, as [`archive_pass`] does for tickets.
+fn archive_projects_pass(net: &Net<'_>, env: &mut Env<'_>, actions: &mut Vec<Box<dyn Action>>) -> Result<(), Failure> {
+    let mut open = (env.open_projects)();
+    open.sort();
+    let after = env.cursor.archive_projects_after.clone();
+    let batch: Vec<String> = open
+        .into_iter()
+        .filter(|id| after.as_ref().is_none_or(|after| id > after))
+        .take(queries::IDS_PER_REQUEST)
+        .collect();
+    if !batch.is_empty() {
+        let found = wire::projects(&net.call(&queries::projects_by_id(&batch, net.key))?);
+        let returned: BTreeSet<&str> = found.projects.iter().map(|project| project.id.as_str()).collect();
+        let mut gone = Pulled::new(Host::Linear);
+        gone.missing_projects = batch.iter().filter(|id| !returned.contains(id.as_str())).cloned().collect();
+        gone.projects = found.projects;
+        actions.push(Box::new(HostedAction::store(gone)));
+    }
+    match batch.last() {
+        Some(last) if batch.len() == queries::IDS_PER_REQUEST => env.cursor.archive_projects_after = Some(last.clone()),
+        _ => {
+            env.cursor.archive_projects_at = env.now;
+            env.cursor.archive_projects_after = None;
+        }
+    }
+    Ok(())
 }
 
 /// One request of the import: a page of the issues, or a page of the comments of the issues
@@ -466,6 +650,15 @@ fn read_reference(net: &Net<'_>) -> Result<HostedAction, Failure> {
         }
     }
     reference.teams = wire::teams(states);
+    let mut after: Option<String> = None;
+    for _ in 0..queries::REFERENCE_PAGES {
+        let page = wire::project_statuses(&net.call(&queries::project_statuses(after.as_deref(), net.key))?);
+        reference.project_statuses.extend(page.found);
+        after = page.next;
+        if after.is_none() {
+            break;
+        }
+    }
     Ok(HostedAction::store(reference))
 }
 
@@ -487,6 +680,18 @@ fn store_page(
                 missing.insert(id.clone());
             }
         }
+    }
+    // The projects they're in that aren't stored: asked for by id, and stored first.
+    let missing_projects: BTreeSet<String> = tickets
+        .iter()
+        .filter_map(|ticket| ticket.project.clone())
+        .filter(|id| !(env.stored_project)(id))
+        .take(queries::IDS_PER_REQUEST)
+        .collect();
+    if !missing_projects.is_empty() {
+        let ids: Vec<String> = missing_projects.into_iter().collect();
+        let found = wire::projects(&net.call(&queries::projects_by_id(&ids, net.key))?);
+        actions.push(Box::new(HostedAction::store(pulled_projects(found.projects, Vec::new()))));
     }
     let mut referred_ids = Vec::new();
     if !missing.is_empty() {
@@ -668,6 +873,8 @@ impl Connector for LinearConnector {
         let stored = |id: &str| ctx.read(|read| task_by_remote(read, host, id)).ok().flatten().is_some();
         // Only the teams that are on are checked for tickets that have gone.
         let open = || ctx.read(|read| open_remote_ids_in(read, host, &linked.scope.teams)).unwrap_or_default();
+        let stored_project = |id: &str| ctx.read(|read| project_by_remote(read, host, id)).ok().flatten().is_some();
+        let open_projects = || ctx.read(|read| open_project_ids(read, host)).unwrap_or_default();
         let mut env = Env {
             now: jiff::Timestamp::now().as_second(),
             connection: &linked,
@@ -675,6 +882,8 @@ impl Connector for LinearConnector {
             stored: &stored,
             fresh: self.fresh(ctx, &linked.scope.teams),
             open: &open,
+            stored_project: &stored_project,
+            open_projects: &open_projects,
         };
         let net = Net { http: &self.http, pacer: &self.pacer, key: &key };
         match run(&net, &mut env) {

@@ -3,8 +3,12 @@
 
 use std::collections::BTreeMap;
 
+use ar_tasks::Health;
+use ar_tasks::connection::ProjectStatusDef;
 use ar_tasks::connection::WorkflowState;
-use ar_tasks::hosted::{PulledComment, PulledPerson, PulledTeam, PulledTicket};
+use ar_tasks::hosted::{
+    PulledComment, PulledPerson, PulledProject, PulledProjectStatus, PulledProjectUpdate, PulledTeam, PulledTicket,
+};
 use serde_json::Value;
 
 fn text(value: &Value) -> Option<String> {
@@ -152,6 +156,7 @@ fn ticket(node: &Value) -> Option<PulledTicket> {
             .filter(|relation| relation["type"].as_str() == Some("blocks"))
             .filter_map(|relation| text(&relation["issue"]["id"]))
             .collect(),
+        project: text(&node["project"]["id"]),
         previous_keys: node["previousIdentifiers"].as_array().into_iter().flatten().filter_map(text).collect(),
         created,
         updated: seconds(&node["updatedAt"]).unwrap_or(created),
@@ -188,6 +193,113 @@ pub fn comments(data: &Value) -> Comments {
     let connection = &data["comments"];
     Comments {
         comments: nodes(connection).filter_map(comment).collect(),
+        next: next(&connection["pageInfo"]),
+        newest: nodes(connection).filter_map(|node| seconds(&node["updatedAt"])).max(),
+    }
+}
+
+/// A page of project statuses.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ProjectStatuses {
+    pub found: Vec<ProjectStatusDef>,
+    pub next: Option<String>,
+}
+
+// A position is a small number Linear keeps as a float: it only orders the statuses.
+#[allow(clippy::cast_possible_truncation)]
+pub fn project_statuses(data: &Value) -> ProjectStatuses {
+    let connection = &data["projectStatuses"];
+    let found = nodes(connection)
+        .filter_map(|node| {
+            Some(ProjectStatusDef {
+                id: text(&node["id"])?,
+                name: text(&node["name"]).unwrap_or_default(),
+                kind: text(&node["type"])?,
+                position: node["position"].as_f64().map_or(0, |position| position.round() as i64),
+            })
+        })
+        .collect();
+    ProjectStatuses { found, next: next(&connection["pageInfo"]) }
+}
+
+/// A project as a query or a mutation answers with it. Its summary stands in for an empty
+/// content (Linear's short `description`).
+pub fn project(node: &Value) -> Option<PulledProject> {
+    let created = seconds(&node["createdAt"])?;
+    let content = text(&node["content"]).filter(|content| !content.is_empty());
+    Some(PulledProject {
+        id: text(&node["id"])?,
+        name: text(&node["name"]).unwrap_or_default(),
+        description: content.or_else(|| text(&node["description"])).unwrap_or_default(),
+        url: text(&node["url"]),
+        status: text(&node["status"]["id"])
+            .map(|id| PulledProjectStatus { id, kind: text(&node["status"]["type"]).unwrap_or_default() }),
+        lead: text(&node["lead"]["id"]),
+        start: text(&node["startDate"]),
+        target: text(&node["targetDate"]),
+        team: nodes(&node["teams"]).find_map(|team| text(&team["id"])),
+        created,
+        updated: seconds(&node["updatedAt"]).unwrap_or(created),
+        archived: node["archivedAt"].is_string() || node["trashed"].as_bool() == Some(true),
+    })
+}
+
+/// A page of projects, changed since a time.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Projects {
+    pub projects: Vec<PulledProject>,
+    pub next: Option<String>,
+    /// The newest change seen, in Unix seconds.
+    pub newest: Option<i64>,
+}
+
+pub fn projects(data: &Value) -> Projects {
+    let connection = &data["projects"];
+    Projects {
+        projects: nodes(connection).filter_map(project).collect(),
+        next: next(&connection["pageInfo"]),
+        newest: nodes(connection).filter_map(|node| seconds(&node["updatedAt"])).max(),
+    }
+}
+
+fn health(value: &Value) -> Option<Health> {
+    match value.as_str()? {
+        "onTrack" => Some(Health::OnTrack),
+        "atRisk" => Some(Health::AtRisk),
+        "offTrack" => Some(Health::OffTrack),
+        _ => None,
+    }
+}
+
+pub fn project_update(node: &Value) -> Option<PulledProjectUpdate> {
+    let created = seconds(&node["createdAt"])?;
+    Some(PulledProjectUpdate {
+        id: text(&node["id"])?,
+        project: text(&node["project"]["id"])?,
+        url: text(&node["url"]),
+        author: text(&node["user"]["id"]),
+        body: text(&node["body"]).unwrap_or_default(),
+        // An update without a health Linear sets is on track, as its default.
+        health: health(&node["health"]).unwrap_or(Health::OnTrack),
+        created,
+        edited: seconds(&node["editedAt"]),
+        updated: seconds(&node["updatedAt"]).unwrap_or(created),
+        archived: node["archivedAt"].is_string(),
+    })
+}
+
+/// A page of project updates, changed since a time.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ProjectUpdates {
+    pub updates: Vec<PulledProjectUpdate>,
+    pub next: Option<String>,
+    pub newest: Option<i64>,
+}
+
+pub fn project_updates(data: &Value) -> ProjectUpdates {
+    let connection = &data["projectUpdates"];
+    ProjectUpdates {
+        updates: nodes(connection).filter_map(project_update).collect(),
         next: next(&connection["pageInfo"]),
         newest: nodes(connection).filter_map(|node| seconds(&node["updatedAt"])).max(),
     }

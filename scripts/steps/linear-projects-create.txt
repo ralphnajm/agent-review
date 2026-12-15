@@ -1,0 +1,49 @@
+# New project says where it's made once Linear is connected: Local, or a Linear team. A Linear one
+# exists here at once with its host and goes out through the outbox with the id it has (Linear needs
+# a team); a local one never does. Recorded responses only (scripts/fake-curl.sh).
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+window
+settled
+click Enable Linear
+type lin_api_good
+key Return
+within 15 entity connection id=linear viewer.login=ada on=true
+text Done
+click Sync Workgenius
+within 60 sql SELECT json_array_length(body, '$.project_statuses') FROM entities WHERE kind = 'connection' AND id = 'linear' => 6
+click Done
+click Projects
+shot before
+click New project
+text Linear · WW
+shot menu
+click Linear · WW
+type Billing
+shot typing
+key Return
+within 9 entity project name=Billing remote.host=linear remote.scope=3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10
+# It is on Linear: its chip says so, and Linear got its name, team and the id it has.
+within 30 sql SELECT count(*) FROM outbox WHERE kind = 'project.create' AND state = 'done' => 1
+sh grep -q '"operation": "ProjectCreate".*"name": "Billing".*"teamIds": \["3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10"\]' "$XDG/state/linear-mutations.jsonl"
+sql SELECT json_extract(body, '$.remote.id') = (SELECT json_extract(payload, '$.id') FROM outbox WHERE kind = 'project.create') FROM entities WHERE kind = 'project' AND json_extract(body, '$.name') = 'Billing' => 1
+within 30 sql SELECT json_extract(body, '$.remote.url') LIKE 'https://linear.app/example/project/%' FROM entities WHERE kind = 'project' AND json_extract(body, '$.name') = 'Billing' => 1
+text Linear
+shot made
+# The next is local again, and never sent.
+click New project
+click Local
+type Notes
+key Return
+within 9 entity project name=Notes
+sql SELECT json_extract(body, '$.remote') IS NULL FROM entities WHERE kind = 'project' AND json_extract(body, '$.name') = 'Notes' => 1
+sql SELECT count(*) FROM outbox WHERE kind = 'project.create' => 1
+# A name is taken once a project of the same host has it (a local one may share it with Linear's).
+click New project
+click Linear · WW
+type Billing
+key Return
+within 9 sql SELECT count(*) FROM entities WHERE kind = 'project' AND json_extract(body, '$.name') = 'Billing' => 1
+shot refused

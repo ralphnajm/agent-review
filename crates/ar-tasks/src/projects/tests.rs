@@ -84,6 +84,7 @@ fn a_project_keeps_its_fields_and_dates_across_reopen() {
             status: ProjectStatus::Planned,
             start: Some(date("2027-01-04")),
             target: Some(date("2027-03-31")),
+            ..NewProject::default()
         }),
     )
     .unwrap();

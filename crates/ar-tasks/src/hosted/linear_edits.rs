@@ -16,11 +16,11 @@ use crate::remote::{Host, Remote, RemoteId};
 
 use super::PulledTicket;
 
-fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Refused> {
+pub(super) fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Refused> {
     serde_json::from_value(value).map_err(|error| Refused::Invalid(error.to_string()))
 }
 
-const LINEAR: &str = "linear";
+pub(super) const LINEAR: &str = "linear";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -31,13 +31,23 @@ pub enum IssueField {
     Priority,
     Assignee,
     Parent,
+    /// The project it's in. Only a project of the same Linear connection is sent.
+    Project,
     /// Deleted here, archived there.
     Archived,
 }
 
 impl IssueField {
-    const ALL: [Self; 7] =
-        [Self::Title, Self::Description, Self::State, Self::Priority, Self::Assignee, Self::Parent, Self::Archived];
+    const ALL: [Self; 8] = [
+        Self::Title,
+        Self::Description,
+        Self::State,
+        Self::Priority,
+        Self::Assignee,
+        Self::Parent,
+        Self::Project,
+        Self::Archived,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -47,6 +57,7 @@ impl IssueField {
             Self::Priority => "Priority",
             Self::Assignee => "Assignee",
             Self::Parent => "Parent",
+            Self::Project => "Project",
             Self::Archived => "Archive",
         }
     }
@@ -59,6 +70,7 @@ impl IssueField {
             Self::Priority => "priority",
             Self::Assignee => "assignee",
             Self::Parent => "parent",
+            Self::Project => "project",
             Self::Archived => "deleted",
         };
         RemoteField::new::<Task>(task.key(), field)
@@ -72,6 +84,7 @@ impl IssueField {
             Self::Priority => json!(task.priority),
             Self::Assignee => json!(task.assignee),
             Self::Parent => json!(task.parent),
+            Self::Project => json!(task.project),
             Self::Archived => json!(task.deleted),
         }
     }
@@ -109,6 +122,7 @@ impl IssueField {
             Self::Priority => task.priority = decode(previous)?,
             Self::Assignee => task.assignee = decode(previous)?,
             Self::Parent => task.parent = decode(previous)?,
+            Self::Project => task.project = decode(previous)?,
             Self::Archived => task.deleted = decode(previous)?,
         }
         Ok(())
@@ -137,6 +151,14 @@ impl IssueField {
                 }
                 json!(parent)
             }
+            // A project of another host, or a local one, isn't sent (it stays here).
+            Self::Project => match task.project {
+                None => json!(null),
+                Some(project) => match super::linear_projects::remote_project_id(read, task, project)? {
+                    Some(id) => json!(id),
+                    None => return Ok(None),
+                },
+            },
             Self::Title | Self::Description | Self::Archived => self.local(task),
         }))
     }
@@ -161,6 +183,13 @@ impl IssueField {
                 Some(baseline) => json!(baseline.parent),
                 None => json!(remote_parent(read, task).map_err(invalid)?),
             },
+            Self::Project => match baseline {
+                Some(baseline) => json!(baseline.project),
+                None => match task.project {
+                    Some(project) => json!(super::linear_projects::remote_project_id(read, task, project)?),
+                    None => json!(null),
+                },
+            },
             Self::Title | Self::Description | Self::Archived => self.local(task),
         })
     }
@@ -173,6 +202,7 @@ impl IssueField {
             Self::Priority => json!(ticket.priority),
             Self::Assignee => json!(ticket.assignee),
             Self::Parent => json!(ticket.parent),
+            Self::Project => json!(ticket.project),
             Self::Archived => json!(ticket.archived),
         }
     }
@@ -194,6 +224,9 @@ pub(super) struct IssueBaseline {
     priority: u8,
     assignee: Option<String>,
     parent: Option<String>,
+    /// The project's id in Linear.
+    #[serde(default)]
+    project: Option<String>,
 }
 
 impl Entity for IssueBaseline {
@@ -205,9 +238,20 @@ impl Entity for IssueBaseline {
 }
 
 impl IssueBaseline {
+    /// The project Linear last said the ticket is in (outer none: no baseline yet).
+    #[allow(clippy::option_option)]
+    pub(super) fn project_of(read: &Reader<'_>, task: TaskId) -> Result<Option<Option<String>>, Refused> {
+        Ok(read.get::<Self>(&task.key()).map_err(invalid)?.map(|baseline| baseline.project))
+    }
+
     pub(super) fn store(tx: &mut Tx<'_>, task: TaskId, ticket: &PulledTicket) -> Result<(), Refused> {
-        let value =
-            Self { task, priority: ticket.priority, assignee: ticket.assignee.clone(), parent: ticket.parent.clone() };
+        let value = Self {
+            task,
+            priority: ticket.priority,
+            assignee: ticket.assignee.clone(),
+            parent: ticket.parent.clone(),
+            project: ticket.project.clone(),
+        };
         if tx.read().get::<Self>(&task.key()).map_err(invalid)?.as_ref() != Some(&value) {
             tx.put(&value);
         }
@@ -266,6 +310,9 @@ pub struct IssueCreate {
     pub assignee: Option<String>,
     /// The parent's id there, when it's in Linear too.
     pub parent: Option<String>,
+    /// The project's id there, when it's a Linear project of the same connection.
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 /// Matches a create that reached Linear but whose acknowledgement was interrupted.
@@ -315,7 +362,7 @@ fn require_connection(read: &Reader<'_>, task: &Task) -> Result<Connection, Refu
     })
 }
 
-fn linear_account(read: &Reader<'_>, id: &str) -> Result<Option<String>, Error> {
+pub(super) fn linear_account(read: &Reader<'_>, id: &str) -> Result<Option<String>, Error> {
     Ok(read.get::<Person>(id)?.and_then(|mut person| person.accounts.remove(&Host::Linear)).map(|account| account.id))
 }
 
@@ -392,6 +439,38 @@ pub(crate) fn queue_issue(tx: &mut Tx<'_>, before: &Task, task: &Task) -> Result
     Ok(())
 }
 
+/// Queues the ticket's project to Linear, as when its project moves there after it.
+pub(crate) fn queue_task_project(tx: &mut Tx<'_>, task: &Task) -> Result<(), Refused> {
+    if remote(task).is_none_or(|remote| remote.id.is_none()) {
+        return Ok(());
+    }
+    let field = IssueField::Project;
+    require_connection(&tx.read(), task)?;
+    let Some(value) = field.outgoing(&tx.read(), task, None)? else { return Ok(()) };
+    let target = field.target(task.id);
+    let edits = tx.unsent_field_edits(LINEAR, &target).map_err(invalid)?;
+    let baseline = tx.read().get::<IssueBaseline>(&task.id.key()).map_err(invalid)?;
+    let was = match edits.last() {
+        Some(last) => last.value.clone(),
+        None => json!(baseline.and_then(|baseline| baseline.project)),
+    };
+    if value == was {
+        return Ok(());
+    }
+    let edit = IssueEdit {
+        task: task.id,
+        issue: remote(task).and_then(|remote| remote.id.clone()).unwrap_or_default(),
+        field,
+        value: value.clone(),
+        was,
+        previous: field.local(task),
+        local: field.local(task),
+        unknown_priority: false,
+    };
+    tx.sync_field_effect(LINEAR, "issue.update", json!(edit), target, value);
+    Ok(())
+}
+
 /// Queues `issue.create` for `task`, which carries the remote the create gives it.
 pub(crate) fn queue_create(tx: &mut Tx<'_>, task: &Task) -> Result<(), Refused> {
     let Some(remote) = remote(task) else { return Ok(()) };
@@ -418,6 +497,10 @@ pub(crate) fn queue_create(tx: &mut Tx<'_>, task: &Task) -> Result<(), Refused> 
         priority: priority(task.priority),
         assignee: account,
         parent: remote_parent(&read, task).map_err(invalid)?,
+        project: match task.project {
+            Some(project) => super::linear_projects::remote_project_id(&read, task, project)?,
+            None => None,
+        },
     };
     if task.parent.is_some() && create.parent.is_none() {
         return Err(Refused::Invalid("Its parent must be in Linear too".into()));
@@ -427,7 +510,7 @@ pub(crate) fn queue_create(tx: &mut Tx<'_>, task: &Task) -> Result<(), Refused> 
 }
 
 /// A team's id, key or name (any case) among those the connection has on.
-fn resolve_team<'a>(conn: &'a Connection, text: &str) -> Result<&'a crate::connection::Team, Refused> {
+pub(super) fn resolve_team<'a>(conn: &'a Connection, text: &str) -> Result<&'a crate::connection::Team, Refused> {
     let on = || conn.teams.iter().filter(|team| conn.scope.teams.contains(&team.id));
     let text = text.trim();
     if text.is_empty() {
@@ -452,7 +535,7 @@ fn resolve_team<'a>(conn: &'a Connection, text: &str) -> Result<&'a crate::conne
         })
 }
 
-fn connected(read: &Reader<'_>) -> Result<Connection, Refused> {
+pub(super) fn connected(read: &Reader<'_>) -> Result<Connection, Refused> {
     connection(read, Host::Linear)
         .map_err(invalid)?
         .filter(|conn| conn.on)
@@ -752,6 +835,7 @@ fn issue_sent(tx: &mut Tx<'_>, id: &str, edit: &IssueEdit) -> Result<(), Refused
             IssueField::Priority => baseline.priority = decode(edit.value.clone())?,
             IssueField::Assignee => baseline.assignee = decode(edit.value.clone())?,
             IssueField::Parent => baseline.parent = decode(edit.value.clone())?,
+            IssueField::Project => baseline.project = decode(edit.value.clone())?,
             _ => return Ok(()),
         }
         tx.put(&baseline);
@@ -780,6 +864,7 @@ fn issue_created(tx: &mut Tx<'_>, create: &IssueCreate, issue: &PulledTicket) ->
         priority: create.priority,
         assignee: create.assignee.clone(),
         parent: create.parent.clone(),
+        project: create.project.clone(),
     });
     Ok(())
 }
@@ -873,7 +958,7 @@ fn comment_created(tx: &mut Tx<'_>, create: &CommentCreate, remote: &RemoteId) -
 
 /// A following edit relied on this change. Preserve its optimistic value and
 /// make its baseline and undo value skip the discarded change.
-fn rebase_next(tx: &mut Tx<'_>, target: &RemoteField, id: &str, payload: &Value) -> Result<bool, Refused> {
+pub(super) fn rebase_next(tx: &mut Tx<'_>, target: &RemoteField, id: &str, payload: &Value) -> Result<bool, Refused> {
     let edits = tx.unsent_field_edits(LINEAR, target).map_err(invalid)?;
     if edits.iter().any(|edit| edit.running) {
         return Err(Refused::NotAllowed("A change to this field is being sent. Try again once it finishes".into()));
@@ -929,6 +1014,8 @@ fn discard(tx: &mut Tx<'_>, id: &str) -> Result<(), Refused> {
         "comment.create" => {}
         // Giving up on creating it is keeping it here.
         "issue.create" => return keep_local(tx, id),
+        "project.create" => return super::linear_projects::keep_local(tx, id, &payload),
+        kind if kind.starts_with("project") => super::linear_projects::undo(tx, id, kind, &payload)?,
         _ => return Err(Refused::Invalid("Unknown Linear change".into())),
     }
     tx.discard_unsent(LINEAR, id)
