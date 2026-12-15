@@ -804,7 +804,8 @@ fn read_and_tell(fixture: &Fixture, id: ReviewId) -> Vec<String> {
     let review = fixture.review(id);
     let kept = fixture.hub.read(|read| of(read, id)).unwrap();
     let git = read(&review, kept.as_ref(), fixture.cache.path(), 30);
-    let committed = fixture.hub.apply(&connector(), &ReviewGitAction::Read { git: Box::new(git), asked_at: 30 }).unwrap();
+    let committed =
+        fixture.hub.apply(&connector(), &ReviewGitAction::Read { git: Box::new(git), asked_at: 30 }).unwrap();
     committed.effects.iter().map(|effect| effect.payload["text"].as_str().unwrap().to_owned()).collect()
 }
 

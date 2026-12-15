@@ -650,7 +650,8 @@ mod tests {
         git(root, &["update-ref", "refs/heads/main", &first]);
         assert_eq!(repo.review_target("main").unwrap(), (first.clone(), "refs/heads/main".into()));
         git(root, &["update-ref", "refs/heads/main", &old_main]);
-        let diverged = git(root, &["commit-tree", "-p", &old_main, "-m", "Local only", &format!("{old_main}^{{tree}}")]);
+        let diverged =
+            git(root, &["commit-tree", "-p", &old_main, "-m", "Local only", &format!("{old_main}^{{tree}}")]);
         git(root, &["update-ref", "refs/heads/main", &diverged]);
         assert_eq!(repo.review_target("main").unwrap().0, diverged);
         git(root, &["update-ref", "-d", "refs/remotes/origin/main"]);

@@ -671,13 +671,13 @@ fn keep_and_tell(tx: &mut Tx<'_>, git: &ReviewGit) -> Result<(), Refused> {
     let kept = of(&tx.read(), git.review).map_err(invalid)?;
     let told = kept.as_ref().and_then(|kept| kept.behind_notified.clone());
     let mut git = git.clone();
-    git.behind_notified = told.clone();
+    git.behind_notified.clone_from(&told);
     let behind = git.behind_target.clone();
     match &behind {
         None => git.behind_notified = None,
         Some(behind) if told.as_deref() != Some(behind.tip.as_str()) => {
             let review = crate::data::review(&tx.read(), git.review).map_err(invalid)?;
-            if let Some(review) = review.filter(|review| review.is_open()) {
+            if let Some(review) = review.filter(CodeReview::is_open) {
                 git.behind_notified = Some(behind.tip.clone());
                 let tasks = crate::data::load(&tx.read()).map_err(invalid)?;
                 if let Some(thread) = tasks.requester(git.review) {
