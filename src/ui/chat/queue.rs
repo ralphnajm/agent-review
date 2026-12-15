@@ -63,7 +63,12 @@ impl ChatView {
         let rows = waiting.into_iter().enumerate().map(|(index, message)| {
             // Its images show as chips where its text refers to them, as when it's sent.
             let text = one_line(&message.text);
-            let links = super::items::message_links(&text, &message.images, self.folder.read(cx));
+            let links = super::items::message_links(
+                &text,
+                &message.images,
+                self.folder.read(cx),
+                &crate::tasks::hosted_keys(cx),
+            );
             let referenced: Vec<usize> =
                 super::attached::references(&text).into_iter().map(|(_, number)| number).collect();
             let unreferenced = (1..=message.images.len()).filter(|number| !referenced.contains(number)).count();

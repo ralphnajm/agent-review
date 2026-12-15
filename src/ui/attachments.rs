@@ -253,7 +253,7 @@ pub fn task_text(id: &str, text: &str, dir: &Path, files: &[TaskFile], cx: &App)
     for (number, block) in blocks_of(text).into_iter().enumerate() {
         let block_id = SharedString::from(format!("{id}-{number}"));
         blocks = match block {
-            Block::Text(text) => blocks.child(markdown(block_id, &text, dir, gallery.clone())),
+            Block::Text(text) => blocks.child(markdown(block_id, &text, dir, gallery.clone(), cx)),
             Block::Files(embeds) => blocks.child(h_flex().flex_wrap().items_start().gap_2().children(
                 embeds.into_iter().enumerate().map(|(index, embed)| {
                     let path = files::resolve(dir, &embed.link);
@@ -285,10 +285,10 @@ pub(super) fn ticket_images(dir: &Path, files: &[TaskFile]) -> Arc<[Picture]> {
 
 /// Markdown whose links and images to the ticket's files lead to them in `dir`,
 /// and whose ticket and review references open them.
-fn markdown(id: SharedString, text: &str, dir: &Path, gallery: Arc<[Picture]>) -> TextView {
+fn markdown(id: SharedString, text: &str, dir: &Path, gallery: Arc<[Picture]>, cx: &App) -> TextView {
     let images = dir.to_path_buf();
     let links = dir.to_path_buf();
-    let text = crate::ui::chat::link_references(text);
+    let text = crate::ui::chat::link_references(text, &crate::tasks::hosted_keys(cx));
     let mentions = super::mentions::MentionPlugin { id: id.clone().into() };
     let view = TextView::markdown(id, SharedString::from(text))
         .markdown_extensions(MarkdownExtensions::default().parser_revision(1).plugin(mentions));

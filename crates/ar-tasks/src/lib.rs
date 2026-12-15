@@ -32,6 +32,7 @@ pub mod documents;
 pub mod files;
 pub mod history;
 pub mod hosted;
+pub mod hosted_keys;
 pub mod keys;
 pub mod legacy;
 pub mod legacy_reviews;

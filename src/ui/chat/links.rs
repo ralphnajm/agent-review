@@ -28,6 +28,7 @@ use crate::ui::{
     lightbox::{self, Picture},
 };
 use ar_repo::links;
+use ar_tasks::hosted_keys::HostedKeys;
 
 /// The scheme of the links the app makes to files: `ar-file:src/main.rs#L12`.
 const SCHEME: &str = "ar-file:";
@@ -61,9 +62,14 @@ pub(super) fn find(text: &str, folder: &Path, is_file: impl Fn(&str) -> bool) ->
         .collect()
 }
 
-pub(super) fn find_message_links(text: &str, folder: &Path, is_file: impl Fn(&str) -> bool) -> Vec<Link> {
+pub(super) fn find_message_links(
+    text: &str,
+    folder: &Path,
+    is_file: impl Fn(&str) -> bool,
+    keys: &HostedKeys,
+) -> Vec<Link> {
     let mut links = find(text, folder, is_file);
-    let references: Vec<_> = references::find(text)
+    let references: Vec<_> = references::find(text, keys)
         .filter(|reference| !links.iter().any(|file| overlaps(&reference.range, &file.range)))
         .collect();
     links.extend(references);
@@ -135,7 +141,8 @@ fn chat_links_with_images(text: TextView, view: &gpui::Entity<ChatView>, gallery
         if let Some(path) = url.strip_prefix(FILE_SCHEME) {
             return gpui_component::tooltip::Tooltip::new(path.to_owned()).build(window, cx);
         }
-        let target = hovered.upgrade().and_then(|view| hover_target(url, view.read(cx).folder.read(cx).path()));
+        let keys = crate::tasks::hosted_keys(cx);
+        let target = hovered.upgrade().and_then(|view| hover_target(url, view.read(cx).folder.read(cx).path(), &keys));
         hover_card::text_link_probe(target, cx)
     })
     .link(move |link, cx| {
@@ -154,7 +161,7 @@ fn chat_links_with_images(text: TextView, view: &gpui::Entity<ChatView>, gallery
 /// `gallery`), another file with the system's app, or a web page.
 fn open_url(url: &str, view: &gpui::Entity<ChatView>, gallery: &[Picture], window: &mut Window, cx: &mut App) {
     if Reference::is_internal(url) {
-        if let Some(reference) = Reference::from_url(url) {
+        if let Some(reference) = Reference::from_url(url, &crate::tasks::hosted_keys(cx)) {
             open_reference(reference, view, window, cx);
         }
     } else if let Some((path, line)) = parse_url(url) {
@@ -184,9 +191,9 @@ impl Reference {
 }
 
 /// What the link to `url` in a chat of the folder `folder` shows a card of.
-fn hover_target(url: &str, folder: &Path) -> Option<Target> {
+fn hover_target(url: &str, folder: &Path, keys: &HostedKeys) -> Option<Target> {
     if Reference::is_internal(url) {
-        return Some(Reference::from_url(url)?.target());
+        return Some(Reference::from_url(url, keys)?.target());
     }
     let (path, line) = parse_url(url)?;
     Some(Target::File { folder: folder.to_path_buf(), path, line })
@@ -194,27 +201,30 @@ fn hover_target(url: &str, folder: &Path) -> Option<Target> {
 
 /// Whether the internal link to `url` points at a ticket, review or document there is.
 fn is_live(url: &str, workspace: &WorkspaceView, cx: &App) -> bool {
-    Reference::from_url(url)
+    Reference::from_url(url, &crate::tasks::hosted_keys(cx))
         .is_some_and(|reference| reference.exists(workspace.tasks.tasks(), workspace.documents.read(cx)))
 }
 
 /// `markdown` (a ticket's text, say) with its ticket and review references made links.
-pub(crate) fn link_references(markdown: &str) -> String {
-    link_markdown(markdown, Path::new("/"), |_| false)
+pub(crate) fn link_references(markdown: &str, keys: &HostedKeys) -> String {
+    link_markdown(markdown, Path::new("/"), |_| false, keys)
 }
 
 /// Ticket text's references, as [`link_references`] made them: links while
 /// what they point at is there (plain text otherwise), with its hover card.
 /// They open with [`open_internal`].
 pub(crate) fn task_text_links(text: TextView) -> TextView {
-    text.link_tooltip(|url, _, cx| hover_card::text_link_probe(Reference::from_url(url).map(Reference::target), cx))
-        .link(|link, cx| {
-            if !Reference::is_internal(&link.url) {
-                return Some(link.clone());
-            }
-            let workspace = hover_card::workspace(cx)?;
-            is_live(&link.url, workspace.read(cx), cx).then(|| link.clone())
-        })
+    text.link_tooltip(|url, _, cx| {
+        let target = Reference::from_url(url, &crate::tasks::hosted_keys(cx)).map(Reference::target);
+        hover_card::text_link_probe(target, cx)
+    })
+    .link(|link, cx| {
+        if !Reference::is_internal(&link.url) {
+            return Some(link.clone());
+        }
+        let workspace = hover_card::workspace(cx)?;
+        is_live(&link.url, workspace.read(cx), cx).then(|| link.clone())
+    })
 }
 
 /// Opens the ticket, review or document an internal link points at; whether `url` is one.
@@ -222,7 +232,8 @@ pub(crate) fn open_internal(url: &str, window: &mut Window, cx: &mut App) -> boo
     if !Reference::is_internal(url) {
         return false;
     }
-    if let (Some(reference), Some(workspace)) = (Reference::from_url(url), hover_card::workspace(cx))
+    if let (Some(reference), Some(workspace)) =
+        (Reference::from_url(url, &crate::tasks::hosted_keys(cx)), hover_card::workspace(cx))
         && is_live(url, workspace.read(cx), cx)
     {
         open_here(&workspace, reference, window, cx);
@@ -323,7 +334,10 @@ impl MarkdownPlugin for ReferencePlugin {
 
     fn parse(&self, node: &mdast::Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
         let mdast::Node::Link(link) = node else { return None };
-        Reference::from_url(&link.url)?;
+        // Whether it still names something is checked as it's drawn, where the app's data is at hand.
+        if !Reference::is_internal(&link.url) {
+            return None;
+        }
         let [mdast::Node::Text(shown)] = link.children.as_slice() else { return None };
         Some(MarkdownNode::new("reference", link.url.clone()).text(shown.value.clone()))
     }
@@ -336,7 +350,7 @@ impl MarkdownPlugin for ReferencePlugin {
         cx: &mut App,
     ) -> Option<InlineElement> {
         let url = node.data::<String>()?.clone();
-        let target = hover_target(&url, Path::new(""))?;
+        let target = hover_target(&url, Path::new(""), &crate::tasks::hosted_keys(cx))?;
         let shown = SharedString::from(node.as_text().to_owned());
         let style = context.text_style();
         let live = hover_card::workspace(cx).is_some_and(|workspace| is_live(&url, workspace.read(cx), cx));
@@ -550,7 +564,12 @@ pub(super) fn parse_url(url: &str) -> Option<(String, Option<u32>)> {
 /// `markdown` with its file, ticket and review references made links. Code
 /// blocks stay as they are; a code span that is only a reference becomes a
 /// link around it; text that already has links is left alone.
-pub(super) fn link_markdown(markdown: &str, folder: &Path, is_file: impl Fn(&str) -> bool) -> String {
+pub(super) fn link_markdown(
+    markdown: &str,
+    folder: &Path,
+    is_file: impl Fn(&str) -> bool,
+    keys: &HostedKeys,
+) -> String {
     let mut out = String::with_capacity(markdown.len());
     let mut fence: Option<&str> = None;
     for line in markdown.split_inclusive('\n') {
@@ -560,7 +579,7 @@ pub(super) fn link_markdown(markdown: &str, folder: &Path, is_file: impl Fn(&str
             (None, Some(marker)) => fence = Some(marker),
             (Some(open), Some(marker)) if open == marker => fence = None,
             (None, None) => {
-                out.push_str(&link_line(line, folder, &is_file));
+                out.push_str(&link_line(line, folder, &is_file, keys));
                 continue;
             }
             _ => {}
@@ -571,7 +590,7 @@ pub(super) fn link_markdown(markdown: &str, folder: &Path, is_file: impl Fn(&str
 }
 
 /// One line of markdown outside code blocks, with its references made links.
-fn link_line(text: &str, folder: &Path, is_file: &impl Fn(&str) -> bool) -> String {
+fn link_line(text: &str, folder: &Path, is_file: &impl Fn(&str) -> bool, keys: &HostedKeys) -> String {
     // Links already there, with their text and target, stay as written.
     let kept = existing_links(text);
     let free = |range: Range<usize>| !kept.iter().any(|kept| overlaps(kept, &range));
@@ -589,7 +608,7 @@ fn link_line(text: &str, folder: &Path, is_file: &impl Fn(&str) -> bool) -> Stri
             out.push('`');
         }
         if code {
-            let found = find_message_links(part, folder, is_file);
+            let found = find_message_links(part, folder, is_file, keys);
             match found.as_slice() {
                 [link] if link.range == (0..part.len()) && free(at - 1..offset) => {
                     let _ = write!(out, "[`{part}`]({})", link.url);
@@ -601,7 +620,7 @@ fn link_line(text: &str, folder: &Path, is_file: &impl Fn(&str) -> bool) -> Stri
             continue;
         }
         let mut last = 0;
-        for link in find_message_links(part, folder, is_file) {
+        for link in find_message_links(part, folder, is_file, keys) {
             if !free(at + link.range.start..at + link.range.end) {
                 continue;
             }
@@ -681,6 +700,9 @@ pub(super) fn linked_text(
 
 #[cfg(test)]
 mod tests {
+    use ar_tasks::hosted_keys::HostedTarget;
+    use ar_tasks::{ReviewId, TaskId};
+
     use super::*;
 
     fn is_file(path: &str) -> bool {
@@ -753,18 +775,21 @@ mod tests {
         let markdown = "Changed src/main.rs:12 and `src/ui/chat/mod.rs`, not `cargo test`.\n\
                         ```\nsrc/main.rs\n```\nSee [README.md](README.md) and README.md.\n";
         assert_eq!(
-            link_markdown(markdown, folder, is_file),
+            link_markdown(markdown, folder, is_file, &HostedKeys::default()),
             "Changed [src/main.rs:12](ar-file:src/main.rs#L12) and \
              [`src/ui/chat/mod.rs`](ar-file:src/ui/chat/mod.rs), not `cargo test`.\n\
              ```\nsrc/main.rs\n```\nSee [README.md](README.md) and [README.md](ar-file:README.md).\n"
         );
         // A link's own text stays, code or not; the rest of its line doesn't.
         assert_eq!(
-            link_markdown("[`src/main.rs`](x) (README.md:2)", folder, is_file),
+            link_markdown("[`src/main.rs`](x) (README.md:2)", folder, is_file, &HostedKeys::default()),
             "[`src/main.rs`](x) ([README.md:2](ar-file:README.md#L2))"
         );
         // An unclosed backtick stays.
-        assert_eq!(link_markdown("a ` README.md", folder, is_file), "a ` [README.md](ar-file:README.md)");
+        assert_eq!(
+            link_markdown("a ` README.md", folder, is_file, &HostedKeys::default()),
+            "a ` [README.md](ar-file:README.md)"
+        );
     }
 
     #[test]
@@ -781,13 +806,27 @@ mod tests {
                 "See `t59` and **Review t12**, README.md or [Review details](agent-hub://review/t12).",
                 Path::new("/w"),
                 is_file,
+                &HostedKeys::default(),
             ),
             "See [`t59`](agent-hub://ticket/AH-59) and **[Review t12](agent-hub://review/t12)**, \
              [README.md](ar-file:README.md) or [Review details](agent-hub://review/t12)."
         );
+        // Another tracker's key links only where Agent Hub has what it names.
+        let text = "See `AH-59`, CR-3, `WW-9512`, agent-review#123, [WW-9512](x) and ISO-9001.";
         assert_eq!(
-            link_markdown("See `AH-59`, CR-3 and WW-9512.", Path::new("/w"), is_file),
-            "See [`AH-59`](agent-hub://ticket/AH-59), [CR-3](agent-hub://review/CR-3) and WW-9512."
+            link_markdown(text, Path::new("/w"), is_file, &HostedKeys::default()),
+            "See [`AH-59`](agent-hub://ticket/AH-59), [CR-3](agent-hub://review/CR-3), `WW-9512`, \
+             agent-review#123, [WW-9512](x) and ISO-9001."
+        );
+        let keys = HostedKeys::of([
+            ("WW-9512", HostedTarget::Ticket(TaskId::hosted(1))),
+            ("agent-review#123", HostedTarget::Review(ReviewId::hosted(1))),
+        ]);
+        assert_eq!(
+            link_markdown(text, Path::new("/w"), is_file, &keys),
+            "See [`AH-59`](agent-hub://ticket/AH-59), [CR-3](agent-hub://review/CR-3), \
+             [`WW-9512`](agent-hub://ticket/WW-9512), [agent-review#123](agent-hub://review/agent-review#123), \
+             [WW-9512](x) and ISO-9001."
         );
     }
 }

@@ -1,0 +1,34 @@
+# A Linear key in a chat links to its ticket when Agent Hub has it (synced from Linear): WW-1 opens
+# the ticket beside the chat; a look-alike nothing here has (ISO-9001) stays plain text. Recorded
+# responses only (scripts/fake-curl.sh): nothing reaches Linear.
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+window
+# A good key reads who it is; the team isn't imported until it's picked.
+settled
+click Enable Linear
+type lin_api_good
+key Return
+within 15 entity connection id=linear viewer.login=ada on=true
+text Done
+sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.remote.host') = 'linear' => 0
+click 883 305
+within 15 entity connection id=linear scope.teams.0=3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10
+within 30 entity task remote.key=WW-4 deleted=true status=done
+click Done
+click 25 65
+shot nav
+click 835 444
+type Check WW-1 and ISO-9001
+key Return
+item OK: Check WW-1 and ISO-9001
+shot chat
+# Both the message and the reply link WW-1; ISO-9001 is text, so it isn't a link.
+textcount 2 WW-1
+notext ISO-9001
+click last WW-1
+text Close ticket
+text Open full
+shot ticket

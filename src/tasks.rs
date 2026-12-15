@@ -5,12 +5,13 @@
 
 use std::sync::Arc;
 
-use gpui::{App, Entity};
+use gpui::{App, Entity, Global};
 
 use crate::data::{self, Live};
 use ar_data::{Error, Hub, Reader};
 use ar_tasks::data::{self as stored, TaskAction};
 use ar_tasks::history::Entry;
+use ar_tasks::hosted_keys::HostedKeys;
 use ar_tasks::model::ReviewAnswer;
 use ar_tasks::people::{self, Person};
 use ar_tasks::projects::{self, Project, ProjectAction, ProjectId};
@@ -65,6 +66,21 @@ impl From<Error> for TaskError {
     }
 }
 
+/// The keys of the hosted tickets and reviews as last committed, shared with
+/// whatever draws text (a chat, a ticket's comments) through the app's globals,
+/// which can't borrow the workspace the book belongs to.
+#[derive(Clone, Default)]
+struct HostedHandle(Arc<std::sync::RwLock<Arc<HostedKeys>>>);
+
+impl Global for HostedHandle {}
+
+/// The keys of the hosted tickets and reviews Agent Hub has: nothing is
+/// linked until there are some. Reads local data only and is cheap to call.
+pub fn hosted_keys(cx: &App) -> Arc<HostedKeys> {
+    cx.try_global::<HostedHandle>()
+        .map_or_default(|handle| handle.0.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone())
+}
+
 /// The tasks as the app has them: the latest commit's, kept at hand for the
 /// views, which read them every frame.
 pub struct TaskBook {
@@ -75,6 +91,7 @@ pub struct TaskBook {
     /// Why the tasks from before the data layer weren't brought in, if they
     /// weren't: then no task changes (the actions refuse) and the view says why.
     import_problem: Option<String>,
+    hosted: HostedHandle,
 }
 
 impl TaskBook {
@@ -89,7 +106,17 @@ impl TaskBook {
                 tracing::error!("Could not read whether the tasks were imported: {err}");
                 None
             });
-        Self { hub, snapshot, live, import_problem }
+        let hosted = HostedHandle::default();
+        cx.set_global(hosted.clone());
+        let book = Self { hub, snapshot, live, import_problem, hosted };
+        book.reindex();
+        book
+    }
+
+    /// Brings the hosted keys up to date with the tasks at hand: one pass over them.
+    fn reindex(&self) {
+        let keys = Arc::new(HostedKeys::from_tasks(&self.snapshot.tasks));
+        *self.hosted.0.write().unwrap_or_else(std::sync::PoisonError::into_inner) = keys;
     }
 
     /// Why the tasks from before weren't brought in, while they aren't.
@@ -109,6 +136,7 @@ impl TaskBook {
             return false;
         }
         self.snapshot = snapshot.clone();
+        self.reindex();
         true
     }
 
@@ -129,6 +157,7 @@ impl TaskBook {
     pub fn delete_forever(&mut self, id: TaskId) -> Result<(), TaskError> {
         ar_tasks::trash::delete_forever(&self.hub, &ar_tasks::FileStore::of_hub(&self.hub), id)?;
         self.snapshot = self.hub.read(snapshot)?;
+        self.reindex();
         Ok(())
     }
 
@@ -165,6 +194,7 @@ impl TaskBook {
             let (people, projects) =
                 (std::mem::take(&mut self.snapshot.people), std::mem::take(&mut self.snapshot.projects));
             self.snapshot = Snapshot { seq: committed.changes.seq, tasks: tasks.clone(), people, projects };
+            self.reindex();
         }
         Ok(settled)
     }
@@ -174,6 +204,7 @@ impl TaskBook {
         let (people, projects) =
             (std::mem::take(&mut self.snapshot.people), std::mem::take(&mut self.snapshot.projects));
         self.snapshot = Snapshot { seq, tasks, people, projects };
+        self.reindex();
         Ok(applied)
     }
 

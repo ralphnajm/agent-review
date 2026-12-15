@@ -128,6 +128,7 @@ impl ChatView {
             return;
         }
         let folder = self.folder.read(cx);
+        let keys = crate::tasks::hosted_keys(cx);
         let items = &self.runner.read(cx).transcript.items;
         let count = items.len();
         let updates: Vec<_> = items
@@ -137,7 +138,7 @@ impl ChatView {
             .map(|(index, item)| {
                 let markdown = match item {
                     Item::Agent { text, .. } => {
-                        Some(links::link_markdown(text, folder.path(), |path| folder.has_file(path)))
+                        Some(links::link_markdown(text, folder.path(), |path| folder.has_file(path), &keys))
                     }
                     _ => None,
                 };

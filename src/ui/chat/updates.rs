@@ -116,7 +116,7 @@ pub(super) fn render(
         // wrapped words, lists and code fences that span the preview.
         let body = THREAD_ID.replace_all(card.text.trim(), "the thread");
         let folder = chat.folder.read(cx);
-        let body = link_markdown(&body, folder.path(), |_| false);
+        let body = link_markdown(&body, folder.path(), |_| false, &crate::tasks::hosted_keys(cx));
         let body = TextView::markdown(("update-body", number), SharedString::from(body));
         let markdown = chat_links(body.markdown_extensions(super::links::extensions()), &view)
             .selectable(open)

@@ -42,7 +42,7 @@ fn user_text(
     cx: &App,
     view: &Entity<ChatView>,
 ) -> gpui::AnyElement {
-    let found = message_links(text, images, view.read(cx).folder.read(cx));
+    let found = message_links(text, images, view.read(cx).folder.read(cx), &crate::tasks::hosted_keys(cx));
     if found.is_empty() {
         // Code the user fenced is highlighted as it is in the agent's messages.
         let styles = ar_syntax::fenced_blocks(text)
@@ -63,8 +63,13 @@ fn user_text(
 /// The links in a message of the user's to `text` in the workspace at
 /// `folder`: its files, tickets and reviews, files from elsewhere, and its
 /// references to the `images` sent with it.
-pub(super) fn message_links(text: &str, images: &[PathBuf], folder: &crate::ui::files::Folder) -> Vec<links::Link> {
-    let mut found = links::find_message_links(text, folder.path(), |path| folder.has_file(path));
+pub(super) fn message_links(
+    text: &str,
+    images: &[PathBuf],
+    folder: &crate::ui::files::Folder,
+    keys: &ar_tasks::hosted_keys::HostedKeys,
+) -> Vec<links::Link> {
+    let mut found = links::find_message_links(text, folder.path(), |path| folder.has_file(path), keys);
     links::add_links(&mut found, links::outside_files(text, folder.path()));
     links::add_links(&mut found, links::image_links(text, images));
     found.sort_by_key(|link| link.range.start);
@@ -191,7 +196,8 @@ pub(super) fn render_agent(
     let (markdown, extensions) = chat.find_document(index).map_or_else(
         || {
             let folder = chat.folder.read(cx);
-            let linked = link_markdown(text, folder.path(), |path| folder.has_file(path));
+            let linked =
+                link_markdown(text, folder.path(), |path| folder.has_file(path), &crate::tasks::hosted_keys(cx));
             (TextView::markdown(("agent", index), SharedString::from(linked)), Some(links::extensions()))
         },
         |document| (TextView::new(document), None),

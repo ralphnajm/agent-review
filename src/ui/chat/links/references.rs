@@ -2,8 +2,9 @@
 //! review by its key (`CR-3`), a document by its key (`DOC-4`). The forms from before keys still link, as old
 //! threads and agents' transcripts keep them: a ticket's `t12`, a review's
 //! `Review r3`, and `Review t71` for the task id it had when reviews were
-//! tasks, which still names it. No other key (`WW-9512`, another tracker's)
-//! links.
+//! tasks, which still names it. A key on a host (`WW-9512` on Linear,
+//! `repo#123` for a GitHub pull request) links only when it names a ticket or
+//! review Agent Hub has ([`HostedKeys`]), so `ISO-9001` and `UTF-8` stay text.
 
 use std::sync::LazyLock;
 
@@ -12,6 +13,7 @@ use regex::Regex;
 use super::Link;
 use crate::ui::documents::Documents;
 use ar_tasks::documents::DocId;
+use ar_tasks::hosted_keys::{HostedKeys, HostedTarget};
 use ar_tasks::{ReviewId, ReviewRef, TaskId, Tasks};
 
 const SCHEME: &str = "agent-hub:";
@@ -24,7 +26,7 @@ pub(super) enum Reference {
 }
 
 impl Reference {
-    pub(super) fn from_url(url: &str) -> Option<Self> {
+    pub(super) fn from_url(url: &str, keys: &HostedKeys) -> Option<Self> {
         let (kind, id) = url.strip_prefix("agent-hub://")?.split_once('/')?;
         // Exactly as the app writes them (`AH-12`, `CR-3`), or wrote them before keys (`t12`, `r3`).
         let digits = |prefix: &str| {
@@ -34,6 +36,12 @@ impl Reference {
             "ticket" if digits(TaskId::PREFIX) || digits("t") => Some(Self::Ticket(id.parse().ok()?)),
             "document" if digits(DocId::PREFIX) => Some(Self::Document(id.parse().ok()?)),
             "review" if digits(ReviewId::PREFIX) || digits("r") || digits("t") => Some(Self::Review(id.parse().ok()?)),
+            // A key on a host, as the ticket or review it names.
+            "ticket" | "review" => match (kind, keys.get(id)?) {
+                ("ticket", HostedTarget::Ticket(task)) => Some(Self::Ticket(task)),
+                ("review", HostedTarget::Review(review)) => Some(Self::Review(ReviewRef::Id(review))),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -63,7 +71,8 @@ impl Reference {
 // Consume URLs and paths before looking for IDs, so a component of a URL
 // or a filename does not become a reference of its own. A key is taken
 // whole, with whatever is joined to it by dashes, so that only `AH-12`
-// and `CR-3` themselves link: not `WW-9512`, nor the `AH-12` in `X-AH-12`.
+// and `CR-3` themselves link, and other keys only when [`HostedKeys`] has
+// them: not the `AH-12` in `X-AH-12`.
 static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?x)
@@ -72,12 +81,13 @@ static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
         | \b(?i:review)(?:[\t\x20]+|:)(?<review>[tr][0-9]+|CR-[0-9]+)\b
         | \b(?<key>[A-Za-z][\w-]*-[0-9]+)\b
         | \b(?<ticket>t[0-9]+)\b
+        | \b(?<pull>[\w.-]+\#[0-9]+)\b
     ",
     )
     .expect("chat reference regex")
 });
 
-pub(super) fn find(text: &str) -> impl Iterator<Item = Link> + '_ {
+pub(super) fn find<'a>(text: &'a str, keys: &'a HostedKeys) -> impl Iterator<Item = Link> + 'a {
     REFERENCE.captures_iter(text).filter_map(|capture| {
         let whole = capture.get(0)?;
         if let Some(id) = capture.name("review") {
@@ -87,13 +97,16 @@ pub(super) fn find(text: &str) -> impl Iterator<Item = Link> + '_ {
         if text[whole.end()..].strip_prefix('.').is_some_and(|ext| ext.starts_with(char::is_alphanumeric)) {
             return None;
         }
+        if let Some(pull) = capture.name("pull") {
+            return hosted(pull.as_str(), keys).map(|url| Link { range: whole.range(), url });
+        }
         let target = if let Some(key) = capture.name("key") {
             let (prefix, _) = key.as_str().rsplit_once('-')?;
             match prefix {
                 "AH" => Reference::Ticket(key.as_str().parse().ok()?),
                 "CR" => Reference::Review(ReviewRef::Id(key.as_str().parse().ok()?)),
                 "DOC" => Reference::Document(key.as_str().parse().ok()?),
-                _ => return None,
+                _ => return hosted(key.as_str(), keys).map(|url| Link { range: whole.range(), url }),
             }
         } else {
             Reference::Ticket(capture.name("ticket")?.as_str().parse().ok()?)
@@ -102,12 +115,28 @@ pub(super) fn find(text: &str) -> impl Iterator<Item = Link> + '_ {
     })
 }
 
+/// The link to the ticket or review the hosted key `word` names, if there is one.
+fn hosted(word: &str, keys: &HostedKeys) -> Option<String> {
+    Some(match keys.get(word)? {
+        HostedTarget::Ticket(_) => format!("agent-hub://ticket/{word}"),
+        HostedTarget::Review(_) => format!("agent-hub://review/{word}"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn known() -> HostedKeys {
+        HostedKeys::of([
+            ("WW-9512", HostedTarget::Ticket(TaskId::hosted(1))),
+            ("agent-review#123", HostedTarget::Review(ReviewId::hosted(1))),
+        ])
+    }
+
     fn found(text: &str) -> Vec<(&str, Option<Reference>)> {
-        find(text).map(|link| (&text[link.range], Reference::from_url(&link.url))).collect()
+        let keys = HostedKeys::default();
+        find(text, &keys).map(|link| (&text[link.range], Reference::from_url(&link.url, &keys))).collect()
     }
 
     #[test]
@@ -127,7 +156,8 @@ mod tests {
             ]
         );
         // New links are written with the keys.
-        let urls: Vec<String> = find("AH-155, CR-9, t3, Review r4, Review t5").map(|link| link.url).collect();
+        let urls: Vec<String> =
+            find("AH-155, CR-9, t3, Review r4, Review t5", &HostedKeys::default()).map(|link| link.url).collect();
         assert_eq!(
             urls,
             [
@@ -157,16 +187,31 @@ mod tests {
 
     #[test]
     fn accepts_only_exact_internal_targets() {
-        assert_eq!(Reference::from_url("agent-hub://ticket/AH-12"), Some(Reference::Ticket(TaskId(12))));
         assert_eq!(
-            Reference::from_url("agent-hub://review/CR-12"),
+            Reference::from_url("agent-hub://ticket/AH-12", &HostedKeys::default()),
+            Some(Reference::Ticket(TaskId(12)))
+        );
+        assert_eq!(
+            Reference::from_url("agent-hub://review/CR-12", &HostedKeys::default()),
             Some(Reference::Review(ReviewRef::Id(ReviewId(12))))
         );
-        assert_eq!(Reference::from_url("agent-hub://document/DOC-4"), Some(Reference::Document(DocId(4))));
+        assert_eq!(
+            Reference::from_url("agent-hub://document/DOC-4", &HostedKeys::default()),
+            Some(Reference::Document(DocId(4)))
+        );
         // As they were written before keys.
-        assert_eq!(Reference::from_url("agent-hub://ticket/t12"), Some(Reference::Ticket(TaskId(12))));
-        assert_eq!(Reference::from_url("agent-hub://review/r12"), Some(Reference::Review(ReviewRef::Id(ReviewId(12)))));
-        assert_eq!(Reference::from_url("agent-hub://review/t12"), Some(Reference::Review(ReviewRef::Task(TaskId(12)))));
+        assert_eq!(
+            Reference::from_url("agent-hub://ticket/t12", &HostedKeys::default()),
+            Some(Reference::Ticket(TaskId(12)))
+        );
+        assert_eq!(
+            Reference::from_url("agent-hub://review/r12", &HostedKeys::default()),
+            Some(Reference::Review(ReviewRef::Id(ReviewId(12))))
+        );
+        assert_eq!(
+            Reference::from_url("agent-hub://review/t12", &HostedKeys::default()),
+            Some(Reference::Review(ReviewRef::Task(TaskId(12))))
+        );
         for url in [
             "agent-hub://review/t12?query",
             "agent-hub://ticket/r12",
@@ -183,7 +228,37 @@ mod tests {
             "agent-hub://thread/t12",
             "https://review/t12",
         ] {
-            assert_eq!(Reference::from_url(url), None, "{url}");
+            assert_eq!(Reference::from_url(url, &HostedKeys::default()), None, "{url}");
         }
+    }
+
+    #[test]
+    fn links_a_hosted_key_only_when_agent_hub_has_it() {
+        let keys = known();
+        let text = "See WW-9512, `WW-9512`, agent-review#123, ww-9512. Not ISO-9001, UTF-8, X-WW-9512, \
+                    https://host/WW-9512, src/WW-9512, WW-9512.rs, other#5 or WW-1.";
+        let links: Vec<_> = find(text, &keys).map(|link| (&text[link.range.clone()], link.url)).collect();
+        assert_eq!(
+            links,
+            [
+                ("WW-9512", "agent-hub://ticket/WW-9512".to_owned()),
+                ("WW-9512", "agent-hub://ticket/WW-9512".to_owned()),
+                ("agent-review#123", "agent-hub://review/agent-review#123".to_owned()),
+                ("ww-9512", "agent-hub://ticket/ww-9512".to_owned()),
+            ]
+        );
+        assert_eq!(
+            Reference::from_url("agent-hub://ticket/WW-9512", &keys),
+            Some(Reference::Ticket(TaskId::hosted(1)))
+        );
+        assert_eq!(
+            Reference::from_url("agent-hub://review/agent-review#123", &keys),
+            Some(Reference::Review(ReviewRef::Id(ReviewId::hosted(1))))
+        );
+        // The kind in the link has to be what the key is.
+        assert_eq!(Reference::from_url("agent-hub://review/WW-9512", &keys), None);
+        assert_eq!(Reference::from_url("agent-hub://ticket/agent-review#123", &keys), None);
+        assert_eq!(Reference::from_url("agent-hub://ticket/WW-1", &keys), None);
+        assert_eq!(find("See WW-9512 and agent-review#123.", &HostedKeys::default()).count(), 0);
     }
 }
