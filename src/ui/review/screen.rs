@@ -314,6 +314,8 @@ struct ThreadCard {
     pending: Vec<(usize, String)>,
     reviewing: bool,
     now: i64,
+    /// What its comments embed.
+    shown: Arc<Shown>,
 }
 
 /// Something the Overview's stream shows, in its place in time.
@@ -1903,6 +1905,9 @@ impl ReviewScreen {
             inline: false,
             reply: self.reply.as_ref().filter(|(replying, _)| *replying == thread.id).map(|(_, input)| input.clone()),
             now: crate::clock::now(),
+            shown: Arc::new(
+                reviews.get(self.id).map_or_else(|| Shown { dir: PathBuf::new(), gallery: Arc::new([]) }, Shown::of),
+            ),
             thread,
         }
     }
@@ -2315,10 +2320,12 @@ impl ReviewScreen {
         if !request.summary.trim().is_empty() {
             body = body.child(keep.anchor(
                 "summary",
-                section("Summary", cx).child(markdown(
+                section("Summary", cx).child(review_text(
                     "review-summary",
-                    request.summary.clone(),
+                    &request.summary,
+                    &Shown::of(task),
                     &cx.entity().downgrade(),
+                    cx,
                 )),
             ));
         }
@@ -2417,6 +2424,7 @@ impl ReviewScreen {
             .collect();
         let place = |thread: u64| request.thread(thread).map_or_else(|| "the review".to_owned(), CommentThread::place);
         let mut shown = HashSet::new();
+        let images = Shown::of(review);
         let mut rows = Vec::new();
         // Commits one after another, with nothing between them, show as pushed together.
         let mut pushed: Vec<&ReviewCommit> = Vec::new();
@@ -2472,12 +2480,18 @@ impl ReviewScreen {
             let mut moment = v_flex().gap_2();
             moment = match said {
                 // Something said: a card with its writer's face.
-                Some(text) if card => moment.child(self.render_card(&id, event, &who, &line, text, now, cx)),
+                Some(text) if card => moment.child(self.render_card(&id, event, &who, &line, text, &images, now, cx)),
                 // An event, with what was said to whom in a card under it.
                 _ => moment.child(small_row(id, glyph, &line, event.at, now, cx)).children(said.map(|said| {
                     let card = note_card(cx).id(("review-note", index)).role(gpui::Role::Note);
                     let card = card.aria_label(SharedString::from(said.clone()));
-                    indented(card.child(markdown(("review-said", index), said.clone(), &cx.entity().downgrade())))
+                    indented(card.child(review_text(
+                        ("review-said", index),
+                        said,
+                        &images,
+                        &cx.entity().downgrade(),
+                        cx,
+                    )))
                 })),
             };
             for thread in started {
@@ -2663,6 +2677,7 @@ impl ReviewScreen {
         who: &str,
         line: &str,
         text: &str,
+        shown: &Shown,
         now: i64,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -2708,10 +2723,12 @@ impl ReviewScreen {
                             )
                             .child(time(event.at, now, self.event_mark(event, cx), cx)),
                     )
-                    .child(div().px_3().py_2().child(markdown(
+                    .child(div().px_3().py_2().child(review_text(
                         SharedString::from(format!("{id}-text")),
-                        text.to_owned(),
+                        text,
+                        shown,
                         &cx.entity().downgrade(),
+                        cx,
                     ))),
             )
             .into_any_element()
@@ -2953,6 +2970,83 @@ fn markdown(id: impl Into<ElementId>, text: String, view: &WeakEntity<ReviewScre
         .on_link_click(move |url, _, window, cx| open_review_link(url, &view, window, cx))
 }
 
+/// Where a review's texts keep what they embed, and the images they show together.
+#[derive(Clone)]
+struct Shown {
+    dir: PathBuf,
+    gallery: Arc<[Picture]>,
+}
+
+impl Shown {
+    /// What `review`'s summary, conversation and threads show.
+    fn of(review: &CodeReview) -> Self {
+        let dir = ar_tasks::FileStore::app().review_home(review);
+        let request = &review.request;
+        let mut texts: Vec<&str> = vec![&request.summary];
+        for event in &request.timeline {
+            match &event.what {
+                ReviewChange::Comment { text, .. }
+                | ReviewChange::Submitted { comment: Some(text), .. }
+                | ReviewChange::ReviewerAdded { note: Some(text), .. } => texts.push(text),
+                _ => {}
+            }
+        }
+        texts.extend(
+            request.threads.iter().flat_map(|thread| thread.comments.iter().map(|comment| comment.text.as_str())),
+        );
+        let gallery = texts
+            .into_iter()
+            .flat_map(ar_tasks::files::shown_images)
+            .filter(|embed| embed.image)
+            .map(|embed| ar_tasks::files::resolve(&dir, &embed.link))
+            .filter(|path| path.is_file())
+            .map(|path| Picture::file(&path))
+            .collect();
+        Self { dir, gallery }
+    }
+}
+
+/// A review's text: Markdown, with the images it embeds shown where they are (a file stored with
+/// the review, or an existing image's absolute path), each opening the review's images in the
+/// lightbox, and any other file it embeds on a line of its own as its chip.
+fn review_text(
+    id: impl Into<ElementId>,
+    text: &str,
+    shown: &Shown,
+    view: &WeakEntity<ReviewScreen>,
+    cx: &App,
+) -> AnyElement {
+    use crate::ui::attachments::{Block, blocks_of, file_chip, inline_image};
+    let id: ElementId = id.into();
+    let key = SharedString::from(format!("{id}"));
+    let mut blocks = v_flex().gap_2().min_w_0();
+    for (number, block) in blocks_of(text, true).into_iter().enumerate() {
+        let block_id = SharedString::from(format!("{key}-{number}"));
+        blocks = match block {
+            Block::Text(text) => {
+                let view = view.clone();
+                blocks.child(
+                    TextView::markdown(block_id, SharedString::from(text))
+                        .selectable(true)
+                        .on_link_click(move |url, _, window, cx| open_review_link(url, &view, window, cx)),
+                )
+            }
+            Block::Files(embeds) => blocks.child(h_flex().flex_wrap().items_start().gap_2().children(
+                embeds.into_iter().enumerate().map(|(index, embed)| {
+                    let path = ar_tasks::files::resolve(&shown.dir, &embed.link);
+                    let id = ElementId::NamedInteger(block_id.clone(), index as u64);
+                    if embed.image {
+                        inline_image(id, &path, &embed.name, shown.gallery.clone(), cx)
+                    } else {
+                        file_chip(id, &path, &embed.name, None, shown.gallery.clone(), cx)
+                    }
+                }),
+            )),
+        };
+    }
+    blocks.into_any_element()
+}
+
 /// A review item that isn't a file: a link, a note or a command's output.
 /// The view hears when a command's output is highlighted.
 fn render_item(index: usize, item: &ReviewItem, view: &Entity<ReviewScreen>, cx: &App) -> Option<AnyElement> {
@@ -3153,10 +3247,12 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -
                             time_text(card.now, comment.at, card.marks.get(index).copied().flatten()),
                         ))),
                 )
-                .child(markdown(
+                .child(review_text(
                     SharedString::from(format!("thread-{id}-comment-{index}")),
-                    comment.text.clone(),
+                    &comment.text,
+                    &card.shown,
                     view,
+                    cx,
                 )),
         );
     }

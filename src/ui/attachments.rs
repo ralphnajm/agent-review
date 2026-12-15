@@ -149,7 +149,13 @@ fn fit(size: Option<(f32, f32)>) -> (f32, f32) {
 
 /// An image shown where it's placed in a text, as wide as it is up to a
 /// limit; clicking it opens it full size.
-fn inline_image(id: impl Into<ElementId>, path: &Path, name: &str, gallery: Arc<[Picture]>, cx: &App) -> AnyElement {
+pub(crate) fn inline_image(
+    id: impl Into<ElementId>,
+    path: &Path,
+    name: &str,
+    gallery: Arc<[Picture]>,
+    cx: &App,
+) -> AnyElement {
     if !path.is_file() {
         return file_chip(id, path, name, None, gallery, cx);
     }
@@ -175,7 +181,7 @@ fn inline_image(id: impl Into<ElementId>, path: &Path, name: &str, gallery: Arc<
 
 /// A file's icon, name and size. Images preview in the gallery, and other
 /// files open with the system's app. The folder button shows where it lives.
-fn file_chip(
+pub(crate) fn file_chip(
     id: impl Into<ElementId>,
     path: &Path,
     name: &str,
@@ -250,7 +256,7 @@ pub fn file_icon(path: &Path) -> IconName {
 pub fn task_text(id: &str, text: &str, dir: &Path, files: &[TaskFile], cx: &App) -> AnyElement {
     let gallery = ticket_images(dir, files);
     let mut blocks = v_flex().gap_2().min_w_0();
-    for (number, block) in blocks_of(text).into_iter().enumerate() {
+    for (number, block) in blocks_of(text, false).into_iter().enumerate() {
         let block_id = SharedString::from(format!("{id}-{number}"));
         blocks = match block {
             Block::Text(text) => blocks.child(markdown(block_id, &text, dir, gallery.clone(), cx)),
@@ -310,7 +316,7 @@ fn markdown(id: SharedString, text: &str, dir: &Path, gallery: Arc<[Picture]>, c
 
 /// A part of a ticket's text.
 #[derive(Debug, PartialEq, Eq)]
-enum Block {
+pub(crate) enum Block {
     Text(String),
     /// Lines that are each one embedded file, in a row.
     Files(Vec<files::Embed>),
@@ -319,7 +325,7 @@ enum Block {
 /// `text` in blocks: its Markdown, and the files it embeds outside code,
 /// each where it is: an image anywhere, another file on a line of its own
 /// (a link inside a sentence stays a link).
-fn blocks_of(text: &str) -> Vec<Block> {
+pub(crate) fn blocks_of(text: &str, loose: bool) -> Vec<Block> {
     let mut blocks: Vec<Block> = Vec::new();
     let mut at = 0;
     let push_text = |blocks: &mut Vec<Block>, part: &str| match blocks.last_mut() {
@@ -333,7 +339,8 @@ fn blocks_of(text: &str) -> Vec<Block> {
             blocks.push(Block::Text(part[from..].to_owned()));
         }
     };
-    for embed in files::shown_embeds(text) {
+    let embeds = if loose { files::shown_images(text) } else { files::shown_embeds(text) };
+    for embed in embeds {
         let line_start = text[..embed.range.start].rfind('\n').map_or(0, |at| at + 1);
         let line_end = text[embed.range.end..].find('\n').map_or(text.len(), |at| embed.range.end + at);
         let alone =
@@ -461,7 +468,7 @@ mod tests {
     fn a_text_shows_its_files_where_they_are() {
         let text = "Broken here:\n\n![a.png](<files/1/a.png>)\n\n[b.pdf](<files/2/b.pdf>)\nAfter, see [b.pdf](<files/2/b.pdf>).\n\
                     ```\n![c.png](<files/3/c.png>)\n```\n";
-        let blocks = blocks_of(text);
+        let blocks = blocks_of(text, false);
         assert_eq!(blocks.len(), 3, "{blocks:?}");
         assert_eq!(blocks[0], Block::Text("Broken here:\n\n".into()));
         let Block::Files(row) = &blocks[1] else { panic!("{blocks:?}") };
@@ -478,7 +485,7 @@ mod tests {
     fn an_image_inside_a_sentence_shows_there() {
         let text = "Before: ![a.png](<files/1/a.png>) after: ![b.png](<files/2/b.png>) ![c.png](files/3/c.png)\n\
                     and `![d.png](<files/4/d.png>)` in code.\n";
-        let blocks = blocks_of(text);
+        let blocks = blocks_of(text, false);
         assert_eq!(blocks.len(), 5, "{blocks:?}");
         assert_eq!(blocks[4], Block::Text("and `![d.png](<files/4/d.png>)` in code.\n".into()));
         assert_eq!(blocks[0], Block::Text("Before: ".into()));
@@ -487,7 +494,7 @@ mod tests {
         let Block::Files(row) = &blocks[3] else { panic!("{blocks:?}") };
         assert_eq!(row.iter().map(|embed| embed.name.as_str()).collect::<Vec<_>>(), ["b.png", "c.png"]);
         // What follows on the next line is text again; code shows as written.
-        let blocks = blocks_of("![a.png](<files/1/a.png>) x\nNext `![d.png](<files/4/d.png>)`\n");
+        let blocks = blocks_of("![a.png](<files/1/a.png>) x\nNext `![d.png](<files/4/d.png>)`\n", false);
         assert_eq!(blocks.len(), 2, "{blocks:?}");
         assert_eq!(blocks[1], Block::Text(" x\nNext `![d.png](<files/4/d.png>)`\n".into()));
     }

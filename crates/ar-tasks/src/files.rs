@@ -106,8 +106,23 @@ impl FileStore {
     /// Moves `files` from the draft `draft` to task `id`, once the text that
     /// embeds them is saved there, and drops the rest of the draft's.
     pub fn adopt(&self, draft: &str, id: TaskId, files: &[TaskFile]) -> io::Result<()> {
+        self.adopt_in(draft, &self.task_dir(id), files)
+    }
+
+    /// The folder the texts of review `id` link their files from: its ticket's
+    /// own, which a review on a ticket shares with it, else one of the
+    /// review's (`reviews/<review>`), kept next to the tasks'.
+    pub fn review_home(&self, review: &crate::CodeReview) -> PathBuf {
+        match review.ticket() {
+            Some(ticket) => self.task_dir(ticket),
+            None => self.root.join("reviews").join(review.id.key()),
+        }
+    }
+
+    /// [`Self::adopt`] into `home`, a folder texts link their files from.
+    pub fn adopt_in(&self, draft: &str, home: &Path, files: &[TaskFile]) -> io::Result<()> {
         let from = self.draft_dir(draft).join(FILES);
-        let to = self.task_dir(id).join(FILES);
+        let to = home.join(FILES);
         std::fs::create_dir_all(&to)?;
         for file in files {
             std::fs::rename(from.join(&file.id), to.join(&file.id))?;
@@ -228,6 +243,10 @@ pub fn split_link(link: &str) -> Option<(&str, &str)> {
 
 /// Where `link` (from a task's or a draft's folder) leads from `dir`.
 pub fn resolve(dir: &Path, link: &str) -> PathBuf {
+    // A text written before its files were kept links them by their own path.
+    if Path::new(link).is_absolute() {
+        return PathBuf::from(link);
+    }
     link.split('/').fold(dir.to_path_buf(), |path, part| path.join(part))
 }
 
@@ -265,6 +284,25 @@ pub fn embeds(text: &str) -> Vec<Embed> {
 pub fn shown_embeds(text: &str) -> Vec<Embed> {
     let code = code_ranges(text);
     embeds(text).into_iter().filter(|embed| !in_code(&code, embed.range.start)).collect()
+}
+
+/// [`shown_embeds`], and the images `text` shows outside code by the absolute
+/// path of an existing image file on this machine, as texts written before
+/// their files were kept link them.
+pub fn shown_images(text: &str) -> Vec<Embed> {
+    let code = code_ranges(text);
+    links(text)
+        .into_iter()
+        .filter(|embed| !in_code(&code, embed.range.start))
+        .filter(|embed| {
+            split_link(&embed.link).is_some()
+                || (embed.image
+                    && is_local(&embed.link)
+                    && shows_as_image(media_type(&embed.link))
+                    && Path::new(&embed.link).is_absolute()
+                    && Path::new(&embed.link).is_file())
+        })
+        .collect()
 }
 
 /// The Markdown images and links in `text`, in order, whatever they point
@@ -405,6 +443,11 @@ impl Upload {
         store.adopt(&self.draft, id, &self.files)
     }
 
+    /// Moves its files to the folder `home`, which texts link their files from.
+    pub fn keep_in(&self, store: &FileStore, home: &Path) -> io::Result<()> {
+        store.adopt_in(&self.draft, home, &self.files)
+    }
+
     /// Drops its files, when the text isn't saved.
     pub fn discard(&self, store: &FileStore) {
         if let Err(err) = store.discard(&self.draft) {
@@ -421,10 +464,15 @@ impl FileStore {
     /// ticket references, the task's own files and code stay as they are.
     /// A link to a file that isn't there is an error, which copies nothing.
     pub fn upload(&self, text: &str, from: &Path, task: Option<TaskId>, by: &Actor, now: i64) -> io::Result<Upload> {
+        self.upload_in(text, from, task.map(|id| self.task_dir(id)).as_deref(), by, now)
+    }
+
+    /// [`Self::upload`] for a text kept in `home`, the folder its links start from (`None` for a new one).
+    pub fn upload_in(&self, text: &str, from: &Path, home: Option<&Path>, by: &Actor, now: i64) -> io::Result<Upload> {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let draft = format!("agent-{:x}-{:x}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
         let mut upload = Upload { text: text.to_owned(), files: Vec::new(), draft };
-        match self.copy_linked(&mut upload, from, task, by, now) {
+        match self.copy_linked(&mut upload, from, home, by, now) {
             Ok(()) => Ok(upload),
             Err(err) => {
                 upload.discard(self);
@@ -437,7 +485,7 @@ impl FileStore {
         &self,
         upload: &mut Upload,
         from: &Path,
-        task: Option<TaskId>,
+        home: Option<&Path>,
         by: &Actor,
         now: i64,
     ) -> io::Result<()> {
@@ -451,7 +499,7 @@ impl FileStore {
         let mut replaced = Vec::new();
         for link in found {
             let path = from.join(&link.link);
-            let target = if let Some(own) = task.and_then(|id| self.own_link(id, &path)) {
+            let target = if let Some(own) = home.and_then(|home| own_link(home, &path)) {
                 own
             } else if let Some((_, target)) = copied.iter().find(|(source, _)| *source == path) {
                 target.clone()
@@ -478,15 +526,15 @@ impl FileStore {
         }
         Ok(())
     }
+}
 
-    /// The link from task `id`'s folder to `path`, when it's one of its
-    /// files, as agents read their tasks' texts ([`absolute`]).
-    fn own_link(&self, id: TaskId, path: &Path) -> Option<String> {
-        let rest = path.strip_prefix(self.task_dir(id)).ok()?;
-        let rest: Vec<_> = rest.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
-        let link = rest.join("/");
-        split_link(&link).is_some().then_some(link)
-    }
+/// The link from the folder `home` to `path`, when it's one of its
+/// files, as agents read their tasks' texts ([`absolute`]).
+fn own_link(home: &Path, path: &Path) -> Option<String> {
+    let rest = path.strip_prefix(home).ok()?;
+    let rest: Vec<_> = rest.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
+    let link = rest.join("/");
+    split_link(&link).is_some().then_some(link)
 }
 
 /// Whether a link's target `target` is a path on this machine, rather than
@@ -597,6 +645,24 @@ pub fn size_label(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn images_by_an_existing_absolute_path_show_with_the_stored_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old.png");
+        std::fs::write(&old, b"png").unwrap();
+        let text = format!(
+            "![a](<files/1/a.png>) ![o]({}) ![gone]({}) [doc]({}) `![c]({})`",
+            old.display(),
+            dir.path().join("gone.png").display(),
+            old.display(),
+            old.display()
+        );
+        let shown = shown_images(&text);
+        let links: Vec<&str> = shown.iter().map(|embed| embed.link.as_str()).collect();
+        assert_eq!(links, ["files/1/a.png", old.to_str().unwrap()]);
+        assert_eq!(resolve(Path::new("/x"), &shown[1].link), old);
+    }
 
     #[test]
     fn a_pasted_image_waits_in_its_draft_then_moves_to_its_task() {

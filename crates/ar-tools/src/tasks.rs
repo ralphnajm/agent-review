@@ -25,7 +25,8 @@ use ar_tasks::plan::{PlanState, PlanVersion};
 use ar_tasks::query::{AssigneeFilter, Filter};
 use ar_tasks::{
     Actor, AgentChange, AgentSpec, Applied, Assignee, CodeReview, Edit, FileStore, Host, NewHost, NewReview, NewTask,
-    Op, Party, Priority, Project, ProjectId, ReviewOn, ReviewRef, Role, Status, Task, TaskId, Tasks, ThreadRef,
+    Op, Party, Priority, Project, ProjectId, ReviewId, ReviewOn, ReviewRef, Role, Status, Task, TaskId, Tasks,
+    ThreadRef,
 };
 
 /// Who the tool server serves, for which tools it lists.
@@ -490,7 +491,7 @@ pub fn show_keys(tasks: &Tasks, text: &str) -> String {
             .and_then(|digits| digits.parse::<u64>().ok().map(TaskId::hosted))
             .and_then(|id| tasks.get_including_deleted(id).map(Task::key));
         let key = key.or_else(|| {
-            let id = word.strip_prefix('q')?.parse::<u64>().ok().map(ar_tasks::ReviewId::hosted)?;
+            let id = word.strip_prefix('q')?.parse::<u64>().ok().map(ReviewId::hosted)?;
             tasks.review(id).map(CodeReview::key)
         });
         shown.push_str(key.as_deref().unwrap_or(word));
@@ -665,32 +666,12 @@ fn answer(
         }
         Call::ReviewList(filter) => Ok(review_lines(base.tasks(), &filter)),
         Call::ReviewGet(name) => Ok(full_review(review_named(base.tasks(), name)?)),
-        Call::ReviewComment { review, thread, text, resolve, path, lines, for_operator } => {
+        Call::ReviewComment { review, thread, mut text, resolve, path, lines, for_operator } => {
             let id = review_named(base.tasks(), review)?.id;
-            let wrap = |op: Op| if for_operator { Op::ForOperator(Box::new(op)) } else { op };
-            let host = host_note(base.tasks(), id, role, for_operator);
-            if thread.is_none() && path.as_deref().is_none_or(|path| path.trim().is_empty()) {
-                base.apply(role, wrap(Op::ReviewComment { id, thread, text, resolve, path, lines, code: None }))?;
-                return Ok(format!("Commented on review {id}{host}"));
-            }
-            let said = text.as_deref().is_some_and(|text| !text.trim().is_empty());
-            // A reply to a resolved thread opens it again: say so.
-            let resolved = |tasks: &Tasks| {
-                let request = &tasks.review(id)?.request;
-                thread.and_then(|thread| request.thread(thread)).map(|thread| thread.resolved)
-            };
-            let before = resolved(base.tasks());
-            base.apply(role, wrap(Op::ReviewComment { id, thread, text, resolve, path, lines, code: None }))?;
-            let changed = before.is_some() && resolved(base.tasks()) != before;
-            let request = &base.tasks().review(id).ok_or("The review is gone")?.request;
-            // A new thread is the last one.
-            let thread = thread.or_else(|| request.threads.last().map(|thread| thread.id)).unwrap_or_default();
-            let state = request.thread(thread).map_or("open", thread_state);
-            Ok(match (said, resolve.is_some() || changed) {
-                (true, true) => format!("Said in thread {thread} of review {id}, now {state}{host}"),
-                (true, false) => format!("Said in thread {thread} of review {id}{host}"),
-                (false, _) => format!("Thread {thread} of review {id} is {state}{host}"),
-            })
+            let texts = review_uploads(base, role, folder, id, text.iter_mut().collect())?;
+            let done = review_comment(base, role, id, thread, text, resolve, path, lines, for_operator);
+            keep_review_texts(base, id, texts, done.is_ok());
+            done
         }
         Call::ReviewAddReviewer { review, party, note } => {
             let id = review_named(base.tasks(), review)?.id;
@@ -698,11 +679,17 @@ fn answer(
             let review = base.tasks().review(id).ok_or("The review is gone")?;
             Ok(format!("Review {id} now waits on {}", reviewer_names(review)))
         }
-        Call::ReviewAnswer { review, answer, for_operator } => {
+        Call::ReviewAnswer { review, mut answer, for_operator } => {
             let id = review_named(base.tasks(), review)?.id;
             let host = host_note(base.tasks(), id, role, for_operator);
+            let mut slots: Vec<&mut String> = answer.comment.iter_mut().collect();
+            slots.extend(answer.line_comments.iter_mut().map(|comment| &mut comment.text));
+            slots.extend(answer.replies.iter_mut().map(|reply| &mut reply.text));
+            let texts = review_uploads(base, role, folder, id, slots)?;
             let op = Op::Answer { id, answer };
-            base.apply(role, if for_operator { Op::ForOperator(Box::new(op)) } else { op })?;
+            let done = base.apply(role, if for_operator { Op::ForOperator(Box::new(op)) } else { op }).map(|_| ());
+            keep_review_texts(base, id, texts, done.is_ok());
+            done?;
             let review = base.tasks().review(id).ok_or("The review is gone")?;
             // What its requester is told, which is what to do next when that's the caller.
             Ok(ar_tasks::sync::answer_message(id, &review.request, review.repo.as_deref()) + &host)
@@ -712,7 +699,7 @@ fn answer(
 
 /// What a review comment or answer says of where it went, for a pull request from GitHub: the
 /// operator's own are sent, and a bot's or agent's stay in Agent Hub unless posted for the operator.
-fn host_note(tasks: &Tasks, id: ar_tasks::ReviewId, role: &Role, for_operator: bool) -> String {
+fn host_note(tasks: &Tasks, id: ReviewId, role: &Role, for_operator: bool) -> String {
     if !tasks.review(id).is_some_and(CodeReview::on_github) {
         return String::new();
     }
@@ -721,6 +708,91 @@ fn host_note(tasks: &Tasks, id: ar_tasks::ReviewId, role: &Role, for_operator: b
     } else {
         " It stays in Agent Hub, not on GitHub: set for_operator only when the operator asked you to post it there."
             .into()
+    }
+}
+
+/// Comments on review `id` as `review_comment` says, with `text` already uploaded.
+#[allow(clippy::too_many_arguments)]
+fn review_comment(
+    base: &mut impl TaskBase,
+    role: &Role,
+    id: ReviewId,
+    thread: Option<u64>,
+    text: Option<String>,
+    resolve: Option<bool>,
+    path: Option<String>,
+    lines: Option<LineRange>,
+    for_operator: bool,
+) -> std::result::Result<String, String> {
+    let wrap = |op: Op| if for_operator { Op::ForOperator(Box::new(op)) } else { op };
+    let host = host_note(base.tasks(), id, role, for_operator);
+    if thread.is_none() && path.as_deref().is_none_or(|path| path.trim().is_empty()) {
+        base.apply(role, wrap(Op::ReviewComment { id, thread, text, resolve, path, lines, code: None }))?;
+        return Ok(format!("Commented on review {id}{host}"));
+    }
+    let said = text.as_deref().is_some_and(|text| !text.trim().is_empty());
+    // A reply to a resolved thread opens it again: say so.
+    let resolved = |tasks: &Tasks| {
+        let request = &tasks.review(id)?.request;
+        thread.and_then(|thread| request.thread(thread)).map(|thread| thread.resolved)
+    };
+    let before = resolved(base.tasks());
+    base.apply(role, wrap(Op::ReviewComment { id, thread, text, resolve, path, lines, code: None }))?;
+    let changed = before.is_some() && resolved(base.tasks()) != before;
+    let request = &base.tasks().review(id).ok_or("The review is gone")?.request;
+    // A new thread is the last one.
+    let thread = thread.or_else(|| request.threads.last().map(|thread| thread.id)).unwrap_or_default();
+    let state = request.thread(thread).map_or("open", thread_state);
+    Ok(match (said, resolve.is_some() || changed) {
+        (true, true) => format!("Said in thread {thread} of review {id}, now {state}{host}"),
+        (true, false) => format!("Said in thread {thread} of review {id}{host}"),
+        (false, _) => format!("Thread {thread} of review {id} is {state}{host}"),
+    })
+}
+
+/// Copies the local files the `texts` of review `id` link, for the review's home
+/// ([`FileStore::review_home`]: its ticket's folder, else one of its own), and
+/// rewrites their links. A missing file refuses the call with nothing changed.
+fn review_uploads(
+    base: &mut impl TaskBase,
+    role: &Role,
+    folder: &Path,
+    id: ReviewId,
+    texts: Vec<&mut String>,
+) -> std::result::Result<Vec<ar_tasks::files::Upload>, String> {
+    let store = base.files();
+    let home = store.review_home(base.tasks().review(id).ok_or("The review is gone")?);
+    let mut uploads: Vec<ar_tasks::files::Upload> = Vec::new();
+    for text in texts {
+        match store.upload_in(text, folder, Some(&home), &role.actor(), 0) {
+            Ok(upload) => {
+                text.clone_from(&upload.text);
+                uploads.push(upload);
+            }
+            Err(err) => {
+                for upload in &uploads {
+                    upload.discard(&store);
+                }
+                return Err(format!("{err}; nothing was changed"));
+            }
+        }
+    }
+    Ok(uploads)
+}
+
+/// Keeps the files of `uploads` with review `id` once its texts are saved, or drops them.
+fn keep_review_texts(base: &mut impl TaskBase, id: ReviewId, uploads: Vec<ar_tasks::files::Upload>, saved: bool) {
+    let store = base.files();
+    let home = base.tasks().review(id).map(|review| store.review_home(review));
+    for upload in uploads {
+        match home.as_deref().filter(|_| saved) {
+            Some(home) => {
+                if let Err(err) = upload.keep_in(&store, home) {
+                    tracing::warn!("Could not keep the files of a text of {id}: {err}");
+                }
+            }
+            None => upload.discard(&store),
+        }
     }
 }
 
@@ -2223,7 +2295,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     if role != ToolRole::Worker {
         tools.push(json!({
         "name": "request_review",
-        "description": "Use it to open or update the code review of your ticket's work (or of this thread's, when you have no ticket), like a pull request. Commit your work on its branch, fetch the target branch if needed, and rebase onto the latest target before requesting review. On the first request, set target to the branch to merge into, such as main. Updates keep the stored target and can omit it; after a failed pin, give the target again. Each request records the target tip, merge base, head and time. The review compares the committed head branch to the target from their shared ancestor and shows new commits as the head moves. It answers at once with the review's id while Agent Hub pins the diff at the head's last commit; if that fails, you hear why in a message. To review a branch of any repo Agent Hub knows, with or without a ticket (a bot from a folder that isn't a repo, say), give repo and branch: the review is of that branch against target, and it's on the ticket when you give one, else on this thread. Call again to ask the reviewers to look again. Give one update of a few lines summarizing the round without repeating each thread. It waits on whom your work is for: your ticket's assignee, or, without a ticket, whoever started this thread; a bot asking about its own ticket's work goes to the operator. You don't pick the reviewer and can't add reviewers to your own review. If you work for a bot you don't call this: finish with task_complete and the bot opens the review. As a bot, give ticket to open or update the review of the work of a ticket an agent worked on for you (its branch is the one that agent's folder has checked out); whoever asks again becomes the one who hears the answers. End your turn after calling. The answer comes as your next message, with comments or instructions for squash-merging approved work.",
+        "description": "Use it to open or update the code review of your ticket's work (or of this thread's, when you have no ticket), like a pull request. Commit your work on its branch, fetch the target branch if needed, and rebase onto the latest target before requesting review. On the first request, set target to the branch to merge into, such as main. Updates keep the stored target and can omit it; after a failed pin, give the target again. Each request records the target tip, merge base, head and time. The review compares the committed head branch to the target from their shared ancestor and shows new commits as the head moves. It answers at once with the review's id while Agent Hub pins the diff at the head's last commit; if that fails, you hear why in a message. To review a branch of any repo Agent Hub knows, with or without a ticket (a bot from a folder that isn't a repo, say), give repo and branch: the review is of that branch against target, and it's on the ticket when you give one, else on this thread. Call again to ask the reviewers to look again. Give one update of a few lines summarizing the round without repeating each thread. It waits on whom your work is for: your ticket's assignee, or, without a ticket, whoever started this thread; a bot asking about its own ticket's work goes to the operator. You don't pick the reviewer and can't add reviewers to your own review. If you work for a bot you don't call this: finish with task_complete and the bot opens the review. As a bot, give ticket to open or update the review of the work of a ticket an agent worked on for you (its branch is the one that agent's folder has checked out); whoever asks again becomes the one who hears the answers. End your turn after calling. The answer comes as your next message, with comments or instructions for squash-merging approved work. ".to_owned() + &embeds("its summary"),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2281,7 +2353,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "review_comment",
-        "description": "Comments on a review. Without a thread or path, it posts a comment on the review's conversation, as on a pull request's: to its author, its reviewers and its ticket's assignee and watchers; such a comment isn't a thread, so it isn't resolved, and it's answered with another comment. With a thread, it replies in that comment thread (on a file, or what came with an answer), or resolves it; with a path and no thread, it starts a thread on that file and line. For feedback, collect it and submit it with review_answer; separate comments are batched before delivery. Any bot or conversation agent can use it. Use it as the author to resolve a thread with resolve: true and no text after making the change as asked. Reply in one or two sentences only to explain why you took a different approach, disagree, ask a question, or say how you read an ambiguous comment. A reply to a resolved thread opens it again. On a pull request from GitHub, what you write stays in Agent Hub; set for_operator only when the operator asked you to post it on GitHub, for example \"review this PR for me, then post your comments\": it then goes as the operator, and resolving a thread there needs it too. No effect on a review that isn't from GitHub. What you say doesn't change who the review waits on: after changing the work, commit and call request_review again.",
+        "description": "Comments on a review. Without a thread or path, it posts a comment on the review's conversation, as on a pull request's: to its author, its reviewers and its ticket's assignee and watchers; such a comment isn't a thread, so it isn't resolved, and it's answered with another comment. With a thread, it replies in that comment thread (on a file, or what came with an answer), or resolves it; with a path and no thread, it starts a thread on that file and line. For feedback, collect it and submit it with review_answer; separate comments are batched before delivery. Any bot or conversation agent can use it. Use it as the author to resolve a thread with resolve: true and no text after making the change as asked. Reply in one or two sentences only to explain why you took a different approach, disagree, ask a question, or say how you read an ambiguous comment. A reply to a resolved thread opens it again. On a pull request from GitHub, what you write stays in Agent Hub; set for_operator only when the operator asked you to post it on GitHub, for example \"review this PR for me, then post your comments\": it then goes as the operator, and resolving a thread there needs it too. No effect on a review that isn't from GitHub. What you say doesn't change who the review waits on: after changing the work, commit and call request_review again. ".to_owned() + &embeds("a comment"),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2301,7 +2373,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "review_answer",
-        "description": "Use it to submit one review round with every finding in comments and an optional summary in note. As a reviewer bot, use one call with comment, approve or request_changes. When relaying the user's chat feedback, collect it into one review_answer call with comments so the author hears it in one turn. As an agent in a conversation, record an answer only when the user gave it in this conversation (approve when they approved the work or told you to merge it, request_changes when they asked for changes, close when the work is dropped or replaced), with their words quoted in note. As the author, use review_comment to resolve threads without text when you make the requested change. Leave a brief reply only when you have something to discuss. Use request_review for one short update on the round. As a bot, you hear the operator's answer to a review you requested as a message: hand what needs doing to your agent (thread_send), and when it completes again call request_review with the ticket. After you squash-merged an approved review's branch into its base branch as one commit (or the user told you to merge it without a review), report it with verdict merged and the commit: the review is then over and its ticket done. Until Agent Hub has pinned the diff of the last request_review, approve and merged return an error saying so: try again once it's pinned. Unless the user told you to merge without a review, don't merge work whose conflict resolution the reviewer hasn't seen: rebase, commit and call request_review again instead. On a pull request from GitHub, your answer stays in Agent Hub; set for_operator only when the operator asked you to post it on GitHub, for example \"review this PR for me, then post your comments\": the whole round then goes as one review from the operator. Merging and closing a pull request is the operator's alone. No effect on a review that isn't from GitHub.",
+        "description": "Use it to submit one review round with every finding in comments and an optional summary in note. As a reviewer bot, use one call with comment, approve or request_changes. When relaying the user's chat feedback, collect it into one review_answer call with comments so the author hears it in one turn. As an agent in a conversation, record an answer only when the user gave it in this conversation (approve when they approved the work or told you to merge it, request_changes when they asked for changes, close when the work is dropped or replaced), with their words quoted in note. As the author, use review_comment to resolve threads without text when you make the requested change. Leave a brief reply only when you have something to discuss. Use request_review for one short update on the round. As a bot, you hear the operator's answer to a review you requested as a message: hand what needs doing to your agent (thread_send), and when it completes again call request_review with the ticket. After you squash-merged an approved review's branch into its base branch as one commit (or the user told you to merge it without a review), report it with verdict merged and the commit: the review is then over and its ticket done. Until Agent Hub has pinned the diff of the last request_review, approve and merged return an error saying so: try again once it's pinned. Unless the user told you to merge without a review, don't merge work whose conflict resolution the reviewer hasn't seen: rebase, commit and call request_review again instead. On a pull request from GitHub, your answer stays in Agent Hub; set for_operator only when the operator asked you to post it on GitHub, for example \"review this PR for me, then post your comments\": the whole round then goes as one review from the operator. Merging and closing a pull request is the operator's alone. No effect on a review that isn't from GitHub. ".to_owned() + &embeds("its note and comments"),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2436,7 +2508,6 @@ fn automation_definitions() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ar_tasks::ReviewId;
 
     /// Stores bot `id`, which tickets then may be assigned to.
     fn store_bot(hub: &ar_data::Hub, id: &str) {
@@ -3520,6 +3591,66 @@ mod tests {
         assert!(err.contains(&worktree.join("nope.png").display().to_string()), "{err}");
         assert!(parse("task_add_file", &json!({})).is_err());
         assert_eq!(base.tasks().get(id).unwrap().files.len(), 2);
+    }
+
+    /// `review_comment` and `review_answer` keep the files their texts link with the review's
+    /// ticket and link them as a task's comments do; a missing file changes nothing.
+    #[test]
+    fn an_agent_embeds_local_files_in_its_review_texts() {
+        let (_dir, mut base, caller, review) = base_with_review();
+        let ticket = base.tasks().review(review).unwrap().ticket().unwrap();
+        let agent = Role::Agent { thread: caller.clone() };
+        std::fs::create_dir_all(caller.repo.join("shots")).unwrap();
+        std::fs::write(caller.repo.join("shots/one.png"), b"one").unwrap();
+        std::fs::write(caller.repo.join("shots/two.png"), b"two").unwrap();
+        let said = |base: &HubTasks| -> Vec<String> {
+            let request = &base.tasks().review(review).unwrap().request;
+            let events = request.timeline.iter().filter_map(|event| match &event.what {
+                ReviewChange::Comment { text, .. } => Some(text.clone()),
+                ReviewChange::Submitted { comment, .. } => comment.clone(),
+                _ => None,
+            });
+            let threads = request.threads.iter().flat_map(|thread| thread.comments.iter().map(|c| c.text.clone()));
+            events.chain(threads).collect()
+        };
+        let home = base.files().task_dir(ticket);
+        let linked = |text: &str| {
+            let embed = ar_tasks::files::embeds(text).pop().expect("a stored link");
+            let path = ar_tasks::files::resolve(&home, &embed.link);
+            (embed, path)
+        };
+
+        let comment = json!({"review": review, "text": "Look: ![](shots/one.png)"});
+        call(&mut base, &agent, &caller, "review_comment", comment).unwrap();
+        let text = said(&base).pop().unwrap();
+        assert!(text.starts_with("Look: ![one.png](<files/"), "{text}");
+        let (embed, path) = linked(&text);
+        assert!(embed.image);
+        assert_eq!(std::fs::read(path).unwrap(), b"one");
+
+        let answer = json!({
+            "review": review,
+            "verdict": "request_changes",
+            "note": "See ![two](shots/two.png)",
+            "comments": [{"path": "login.rs", "line": 2, "text": "Here: ![](shots/one.png)"}],
+        });
+        call(&mut base, &agent, &caller, "review_answer", answer).unwrap();
+        let all = said(&base);
+        for text in &all[all.len() - 2..] {
+            assert!(!text.contains("shots/"), "{text}");
+            assert_eq!(std::fs::read(linked(text).1).unwrap().len(), 3);
+        }
+
+        // A missing file refuses the call with nothing changed.
+        let before = base.tasks().review(review).unwrap().clone();
+        let comment = json!({"review": review, "text": "![ok](shots/one.png) ![gone](shots/gone.png)"});
+        let err = call(&mut base, &agent, &caller, "review_comment", comment).unwrap_err();
+        assert!(err.contains("shots/gone.png") && err.contains("nothing was changed"), "{err}");
+        let answer = json!({"review": review, "verdict": "comment", "note": "![gone](shots/gone.png)"});
+        assert!(call(&mut base, &agent, &caller, "review_answer", answer).is_err());
+        assert_eq!(base.tasks().review(review).unwrap(), &before);
+        let drafts = base.files().root().join("drafts");
+        assert!(!drafts.exists() || std::fs::read_dir(&drafts).unwrap().count() == 0);
     }
 
     /// Texts an agent writes with Markdown links to local files: `task_create`,

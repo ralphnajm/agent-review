@@ -1,0 +1,44 @@
+# Images in what an agent writes on a review show inline: the summary's and a
+# conversation comment's are copied to the review (a review of a thread has no
+# ticket, so under reviews/) and link where they were written; a plain absolute
+# path to an existing image, as older comments have, shows too. Clicking one
+# opens the lightbox with the review's images; a missing file posts nothing.
+# setup: mkdir -p "$REPO/shots" && magick -size 480x200 gradient:'#2f5fd0-#8a4fe0' -gravity center -fill white -pointsize 36 -annotate 0 'Summary shot' "$REPO/shots/summary.png" && magick -size 360x160 gradient:'#d04f2f-#e0a04f' -gravity center -fill white -pointsize 32 -annotate 0 'Comment shot' "$REPO/shots/comment.png" && magick -size 300x140 gradient:'#2fa05f-#4fd0a0' -gravity center -fill white -pointsize 32 -annotate 0 'Old shot' "$REPO/shots/old.png"
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
+click 835 444
+type image review
+key Return
+within 15 item OK: image review
+sh python3 scripts/mcp-call.py "image review" request_review '{"target":"main","title":"Shots","summary":"What it looks like:\n\n![](shots/summary.png)"}' "Review CR-1 is open"
+sh python3 scripts/mcp-call.py "image review" review_comment '{"review":"r1","text":"Compare:\n\n![after](shots/comment.png)"}' "Commented on review CR-1"
+sh python3 scripts/mcp-call.py "image review" review_comment "{\"review\":\"r1\",\"text\":\"Older: ![]($REPO/shots/old.png)\"}" "Commented on review CR-1"
+file data/agent-hub/tasks/reviews/r1/files/*/summary.png PNG
+file data/agent-hub/tasks/reviews/r1/files/*/comment.png PNG
+# A missing file fails the call and changes nothing.
+sh python3 scripts/mcp-call.py "image review" review_comment '{"review":"r1","text":"Also ![gone](shots/gone.png)"}' 2>&1 | grep -q "shots/gone.png (.*) doesn't exist; nothing was changed"
+sql SELECT json_array_length(json_extract(body, '$.request.timeline')) FROM entities WHERE kind = 'review' AND id = 'r1' => 3
+type Review r1
+key Return
+within 15 item OK: Review r1
+click 1150 317
+text Open full
+click Open full
+settled
+shot review
+# The summary's image opens the lightbox with every image of the review: the
+# summary's, the comment's and the old path's.
+click 530 350
+text Image preview
+text 1 of 3
+text 480 × 200
+shot preview
+key Right
+text 2 of 3
+text 360 × 160
+key Right
+text 3 of 3
+text 300 × 140
+key Escape
+notext Image preview
+scroll 700 500 10
+shot comments

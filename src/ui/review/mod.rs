@@ -219,6 +219,33 @@ impl WorkspaceView {
                 ar_repo::files::resolve(&folder, path).map_err(|err| format!("{err:#}"))?;
             }
         }
+        // The files its texts link are copied first, so a missing one changes nothing.
+        let store = ar_tasks::FileStore::app();
+        let home = match ticket {
+            Some(ticket) => Some(store.task_dir(ticket)),
+            None => current.map(|review| store.review_home(review)),
+        };
+        let from = self.thread_folder(caller, cx);
+        let mut uploads = Vec::new();
+        let mut slots = vec![&mut new.request.summary];
+        slots.extend(new.request.items.iter_mut().filter_map(|item| match item {
+            ReviewItem::Text { text } => Some(text),
+            _ => None,
+        }));
+        for slot in slots {
+            match store.upload_in(slot, &from, home.as_deref(), &role.actor(), 0) {
+                Ok(upload) => {
+                    slot.clone_from(&upload.text);
+                    uploads.push(upload);
+                }
+                Err(err) => {
+                    for upload in &uploads {
+                        upload.discard(&store);
+                    }
+                    return Err(format!("{err}; nothing was changed"));
+                }
+            }
+        }
         let named = head.map(|head| head.branch);
         new.pin = Some(PinAsk {
             folder: folder.clone(),
@@ -228,9 +255,23 @@ impl WorkspaceView {
             ask: 0,
         });
         let op = Op::RequestReview { review: new, texts: Texts::new() };
-        let applied = self.apply_task(role, op, cx).map_err(|err| err.to_string())?;
+        let applied = match self.apply_task(role, op, cx) {
+            Ok(applied) => applied,
+            Err(err) => {
+                for upload in &uploads {
+                    upload.discard(&store);
+                }
+                return Err(err.to_string());
+            }
+        };
         let id = applied.review.ok_or("The review wasn't made")?;
         let review = self.tasks.tasks().review(id).ok_or("The review wasn't made")?;
+        let home = store.review_home(review);
+        for upload in &uploads {
+            if let Err(err) = upload.keep_in(&store, &home) {
+                tracing::warn!("Could not keep the files of a text of {id}: {err}");
+            }
+        }
         let on = review.ticket().map_or_default(|ticket| format!(" on {ticket}"));
         let wait = "End your turn now: the answer comes as your next message.";
         let named = named.or_else(|| state.and_then(|state| state.info.branch));
