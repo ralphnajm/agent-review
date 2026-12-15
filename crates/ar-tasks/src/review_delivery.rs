@@ -17,6 +17,8 @@ const CONNECTOR: &str = "review-delivery";
 pub enum Kind {
     Round,
     Immediate,
+    /// Immediate, with no card in the chat: the operator wrote it themselves.
+    Quiet,
     Batched,
 }
 
@@ -58,6 +60,7 @@ pub(crate) fn queue(tx: &mut Tx<'_>, tasks: &Tasks, applied: &Applied) -> Result
         let (review, thread, text, kind) = match effect {
             Effect::ReviewRound { review, thread, text } => (review, thread, text, Kind::Round),
             Effect::ReviewDeliver { review, thread, text } => (review, thread, text, Kind::Immediate),
+            Effect::ReviewDeliverQuiet { review, thread, text } => (review, thread, text, Kind::Quiet),
             Effect::ReviewBatch { review, thread, text } => (review, thread, text, Kind::Batched),
             _ => continue,
         };

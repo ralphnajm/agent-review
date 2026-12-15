@@ -83,6 +83,9 @@ pub enum Effect {
     /// Send a message about a review to the agent of the thread that asked
     /// for it, as soon as it can take it.
     ReviewDeliver { review: ReviewId, thread: ThreadRef, text: String },
+    /// The same, for what the operator wrote in the review themselves: the
+    /// author's chat doesn't show it.
+    ReviewDeliverQuiet { review: ReviewId, thread: ThreadRef, text: String },
     /// A submitted round starts a turn of its own.
     ReviewRound { review: ReviewId, thread: ThreadRef, text: String },
     /// A tool comment joins other reviewer feedback before waking the author.
@@ -541,7 +544,7 @@ fn commented(
     if let Some(Actor::Agent { thread }) = &author {
         let text = format!("{said}\n\nAnswer with review_comment, naming no thread, if it needs an answer.");
         effects.push(if *actor == Actor::Operator {
-            Effect::ReviewDeliver { review: id, thread: thread.clone(), text }
+            Effect::ReviewDeliverQuiet { review: id, thread: thread.clone(), text }
         } else {
             Effect::ReviewBatch { review: id, thread: thread.clone(), text }
         });
@@ -1947,7 +1950,7 @@ mod tests {
         assert_eq!(
             effects_of(&tasks, &applied),
             [
-                Effect::ReviewDeliver {
+                Effect::ReviewDeliverQuiet {
                     review: id,
                     thread: thread("a"),
                     text: "The operator commented on review CR-1 (Login fix): Why a new table?\n\n\
@@ -2031,6 +2034,7 @@ mod tests {
     fn reaches(effects: &[Effect], thread: &ThreadRef) -> bool {
         effects.iter().any(|effect| match effect {
             Effect::ReviewDeliver { thread: to, .. }
+            | Effect::ReviewDeliverQuiet { thread: to, .. }
             | Effect::ReviewRound { thread: to, .. }
             | Effect::ReviewBatch { thread: to, .. }
             | Effect::ReviewNotify { to: Actor::Agent { thread: to }, .. } => to == thread,

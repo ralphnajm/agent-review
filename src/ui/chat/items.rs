@@ -294,6 +294,8 @@ pub(super) fn render_item(
         return worked::render(item, index, &worked, cwd, cx, view);
     }
     match item {
+        // What the user wrote elsewhere, such as a comment on a review: the agent has it, the chat doesn't show it.
+        Item::User { origin: ar_agents::delivery::Origin::Quiet, .. } => div().into_any_element(),
         // What the app told the agent for the user, to go on: a line, not a message.
         Item::User { text, origin, at, .. } if AppPrompt::of(text, *origin).is_some() => {
             let prompt = AppPrompt::of(text, *origin).expect("matched above");

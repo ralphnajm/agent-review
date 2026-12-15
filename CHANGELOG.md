@@ -21,6 +21,10 @@ notes of its GitHub release.
 
 - A review says how many commits its branch is behind the target, instead of the local branch being behind its remote, and tells its author once each time the target moves, so they can rebase.
 
+### Changed
+
+- Your own comments on a review no longer show as a card in the author's chat; the agent still receives them.
+
 ### Fixed
 
 - A local review compares with the target's newest tip, so it shows only its branch's changes even when your local copy of the target is behind its remote.

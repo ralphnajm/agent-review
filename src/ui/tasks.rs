@@ -265,7 +265,10 @@ impl WorkspaceView {
                     );
                 }
                 Effect::Notify { to, text, .. } => tracing::info!("For {to:?}: {text}"),
-                Effect::ReviewDeliver { .. } | Effect::ReviewRound { .. } | Effect::ReviewBatch { .. } => {}
+                Effect::ReviewDeliver { .. }
+                | Effect::ReviewDeliverQuiet { .. }
+                | Effect::ReviewRound { .. }
+                | Effect::ReviewBatch { .. } => {}
                 Effect::ReviewNotify { review, to: Actor::Agent { thread }, text } => {
                     if !self.is_user_chat(&thread, cx) {
                         self.deliver_review(&thread, review, text, cx);

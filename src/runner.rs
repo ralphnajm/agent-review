@@ -1952,8 +1952,12 @@ impl ThreadRunner {
                 text: feedback.text.clone(),
                 attachments: Vec::new(),
                 images: Vec::new(),
-                origin: if feedback.kind == Kind::Round { Origin::ReviewRound } else { Origin::Task },
-                cards: vec![card],
+                origin: match feedback.kind {
+                    Kind::Round => Origin::ReviewRound,
+                    Kind::Quiet => Origin::Quiet,
+                    _ => Origin::Task,
+                },
+                cards: if feedback.kind == Kind::Quiet { Vec::new() } else { vec![card] },
                 pauses: Vec::new(),
             };
             let queue = ThreadAction::Enqueue { repo, thread, message: message.clone() };

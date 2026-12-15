@@ -128,6 +128,9 @@ pub enum Origin {
     /// What a bot's last session wrote for its next one, which starts with
     /// it: the conversation doesn't show it as a message.
     Handoff,
+    /// Something the user wrote elsewhere (a comment on a review): the
+    /// agent hears it, the conversation doesn't show it.
+    Quiet,
 }
 
 impl Origin {
