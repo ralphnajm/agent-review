@@ -1,11 +1,11 @@
 [package]
 name = "agent-hub"
-version = "1.0.0-alpha.9"
+version = "2.0.0-alpha.1"
 edition = "2024"
 rust-version = "1.100"
 description = "Orchestrate the coding agents installed on your machine and review their work"
 license = "MIT"
-repository = "https://github.com/ralphnajm/agent-review"
+repository = "https://github.com/ralphnajm/agent-hub"
 readme = "README.md"
 keywords = ["git", "review", "agent", "gpui", "diff"]
 categories = ["development-tools"]

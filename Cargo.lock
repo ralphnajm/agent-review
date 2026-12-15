@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "agent-hub"
-version = "1.0.0-alpha.9"
+version = "2.0.0-alpha.1"
 dependencies = [
  "anyhow",
  "ar-agents",

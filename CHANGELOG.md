@@ -5,7 +5,7 @@ All notable changes to Agent Hub are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each version's section becomes the
 notes of its GitHub release.
 
-## [Unreleased]
+## [2.0.0-alpha.1] - 2026-12-15
 
 Agent Review is now Agent Hub, and it changes direction: instead of a review tool beside your coding agent, it becomes
 the app you work with your agents in. It runs on GPUI, the UI framework of the Zed editor, instead of GTK, to look the
