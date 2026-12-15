@@ -301,14 +301,15 @@ pub(super) fn watch_connections(cx: &mut App) -> gpui::Entity<crate::data::Live<
     crate::data::Live::new(
         &[Connection::KIND, ConnectorState::KIND, Unsent::KIND],
         |read| {
-            let unsent = read
-                .unsent("linear")?
-                .into_iter()
-                .map(|row| {
-                    let name = crate::ui::linear_sync::change_label(read, &row.effect)?;
-                    Ok((row, name))
-                })
-                .collect::<Result<Vec<_>, ar_data::Error>>()?;
+            let linear = read.unsent("linear")?.into_iter().map(|row| {
+                let name = crate::ui::linear_sync::change_label(read, &row.effect)?;
+                Ok((row, name))
+            });
+            let github = read.unsent("github")?.into_iter().map(|row| {
+                let name = crate::ui::github_sync::change_label(&row.effect);
+                Ok((row, name))
+            });
+            let unsent = linear.chain(github).collect::<Result<Vec<_>, ar_data::Error>>()?;
             Ok((connections(read)?, read.connector_states()?, unsent))
         },
         cx,

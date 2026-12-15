@@ -58,9 +58,6 @@ text demo#17 Import the demo patch
 key j
 key Return
 text Checks passing
-notext Approve
-notext Add reviewer
-notext Comment
 click Link to ticket
 type AH-1
 click Link ticket

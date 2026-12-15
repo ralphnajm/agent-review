@@ -63,6 +63,7 @@ use ar_store::git_content::{Content, ContentRequest, GitContentAction};
 use ar_store::threads::relative_time;
 use ar_store::ui_state::ReviewLayout;
 use ar_syntax::Language;
+use ar_tasks::hosted::github_edits;
 use ar_tasks::hosted::reviews::LinkReview;
 use ar_tasks::model::{
     Actor, CommentThread, LineComment, LineRange, ReviewChange, ReviewCommit, ReviewEvent, ReviewItem, ReviewRequest,
@@ -70,7 +71,7 @@ use ar_tasks::model::{
 };
 use ar_tasks::review::ReviewChecks;
 use ar_tasks::review_git::{ReviewGit, ReviewGitAction, ThreadPlace};
-use ar_tasks::{CodeReview, Party, ReviewId, ReviewOn, TaskId, ThreadRef};
+use ar_tasks::{CodeReview, Party, RemoteId, ReviewId, ReviewOn, TaskId, ThreadRef};
 
 /// The width of the list of files.
 const FILES_WIDTH: f32 = 300.;
@@ -82,6 +83,9 @@ const GUTTER: f32 = 32.;
 
 /// The header's answer button, wide enough for "Request changes · 99".
 const ANSWER_WIDTH: f32 = 188.;
+/// The widths of Merge and Close, so the bar doesn't shift while they say Merging… and Closing….
+const MERGE_WIDTH: f32 = 104.;
+const CLOSE_WIDTH: f32 = 96.;
 
 /// What the review screen asks of the workspace.
 #[derive(Debug, Clone)]
@@ -296,6 +300,8 @@ struct ThreadCard {
     place: String,
     /// Who wrote each of its comments.
     authors: Vec<String>,
+    /// What shows by each comment's time, of one on GitHub that's on its way, didn't go or was posted for the operator.
+    marks: Vec<Option<&'static str>>,
     /// Shown in full: a resolved or outdated one is folded until it's opened.
     expanded: bool,
     /// Whether its review still takes replies.
@@ -900,11 +906,33 @@ impl ReviewScreen {
 
     /// Whether the review still takes comments and an answer.
     fn open(&self, cx: &App) -> bool {
-        self.reviews.read(cx).get(self.id).is_some_and(|r| r.is_open() && r.remote.is_none())
+        self.reviews.read(cx).get(self.id).is_some_and(|r| r.is_open() && (r.remote.is_none() || r.on_github()))
     }
 
-    fn hosted(&self, cx: &App) -> bool {
-        self.reviews.read(cx).get(self.id).is_some_and(|review| review.remote.is_some())
+    /// Whether it's a pull request from a host that isn't answered here.
+    fn read_only(&self, cx: &App) -> bool {
+        self.reviews.read(cx).get(self.id).is_some_and(|review| review.remote.is_some() && !review.on_github())
+    }
+
+    /// What shows beside the time of something said on a pull request from GitHub: that it's on its
+    /// way, that it didn't go, or (for a bot's or agent's words that were posted) that it did for the operator.
+    fn sent_mark(
+        &self,
+        by: &Actor,
+        remote: Option<&RemoteId>,
+        waiting: Option<github_edits::Mark>,
+        cx: &App,
+    ) -> Option<&'static str> {
+        if !self.reviews.read(cx).get(self.id).is_some_and(CodeReview::on_github) {
+            return None;
+        }
+        match (remote.is_some(), waiting) {
+            (_, Some(github_edits::Mark::Sending)) => Some("Sending…"),
+            (_, Some(github_edits::Mark::NotSent)) => Some("Not sent"),
+            (true, None) if matches!(by, Actor::Bot { .. } | Actor::Agent { .. }) => Some("Posted to GitHub for you"),
+            (false, None) if *by == Actor::Operator => Some("Not sent"),
+            _ => None,
+        }
     }
 
     /// What shows while the git connector hasn't pinned what the review's
@@ -1202,10 +1230,9 @@ impl ReviewScreen {
 
     /// Whether its conversation takes comments: unless it was cancelled, even once it's over.
     fn takes_comments(&self, cx: &App) -> bool {
-        self.reviews
-            .read(cx)
-            .get(self.id)
-            .is_some_and(|review| review.remote.is_none() && review.status != ar_tasks::ReviewStatus::Cancelled)
+        self.reviews.read(cx).get(self.id).is_some_and(|review| {
+            (review.remote.is_none() || review.on_github()) && review.status != ar_tasks::ReviewStatus::Cancelled
+        })
     }
 
     fn press_answer(&mut self, _: &crate::ui::AnswerReview, window: &mut Window, cx: &mut Context<Self>) {
@@ -1474,6 +1501,10 @@ impl ReviewScreen {
         let pinning = self.pinning(cx).map(SharedString::from);
         let merge_blocked = pinning.clone().or_else(|| self.conflicts().map(|(reason, _)| SharedString::from(reason)));
         let task = reviews.get(self.id).cloned();
+        let github = task.as_ref().is_some_and(CodeReview::on_github);
+        let outgoing = reviews.outgoing(self.id);
+        let (merging, closing) = (outgoing.merging().is_some(), outgoing.closing().is_some());
+        let id = self.id;
         let theme = cx.theme().clone();
         h_flex()
             .flex_none()
@@ -1503,8 +1534,32 @@ impl ReviewScreen {
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(ScreenEvent::OpenThread(thread.clone()))));
                 hover_link("review-thread-card", target, button)
             }))
+            .when(open && github, move |this| {
+                this.child(
+                    Button::new("review-close")
+                        .icon(icon(IconName::CircleX, IconSize::Sm))
+                        .label(if closing { "Closing…" } else { "Close" })
+                        .ghost()
+                        .small()
+                        .min_w(px(CLOSE_WIDTH))
+                        .disabled(busy || merging || closing)
+                        .tooltip("Close the pull request without merging")
+                        .on_click(move |_, _, cx| crate::ui::github_sync::land(id, false, cx)),
+                )
+                .child(
+                    Button::new("review-merge")
+                        .icon(icon(IconName::GitMerge, IconSize::Sm))
+                        .label(if merging { "Merging…" } else { "Merge" })
+                        .outline()
+                        .small()
+                        .min_w(px(MERGE_WIDTH))
+                        .disabled(busy || merging || closing)
+                        .tooltip("Squash and merge on GitHub, where the repo allows it")
+                        .on_click(move |_, _, cx| crate::ui::github_sync::land(id, true, cx)),
+                )
+            })
             .when(open, |this| {
-                this.when(pending == 0 && merges, |this| {
+                this.when(pending == 0 && merges && !github, |this| {
                     this.child(
                         Button::new("review-merge")
                             .icon(icon(IconName::GitMerge, IconSize::Sm))
@@ -1678,7 +1733,7 @@ impl ReviewScreen {
         let files = self.files();
         let shown = filter_files(files, &query);
         let reviews = self.reviews.read(cx);
-        let comments = if self.hosted(cx) { &[] } else { reviews.written(self.id) };
+        let comments = if self.read_only(cx) { &[] } else { reviews.written(self.id) };
         let threads = reviews.request(self.id).map_or(&[][..], |request| request.threads.as_slice());
         let mut list = v_flex().gap_px();
         for (index, file) in shown.into_iter().enumerate() {
@@ -1793,8 +1848,18 @@ impl ReviewScreen {
         let mut thread = thread.clone();
         thread.outdated = self.live_thread(&thread).outdated;
         let reviews = self.reviews.read(cx);
-        let hosted = self.hosted(cx);
+        let hosted = self.read_only(cx);
         let replies = if hosted { &[] } else { reviews.replies(self.id) };
+        let outgoing = reviews.outgoing(self.id);
+        let marks = thread
+            .comments
+            .iter()
+            .map(|comment| {
+                let waiting =
+                    outgoing.in_thread(thread.id, Some(comment.at), &comment.text).filter(|_| comment.remote.is_none());
+                self.sent_mark(&comment.by, comment.remote.as_ref(), waiting, cx)
+            })
+            .collect();
         let pending: Vec<_> = replies
             .iter()
             .enumerate()
@@ -1807,6 +1872,7 @@ impl ReviewScreen {
             expanded: !pending.is_empty() || !thread.is_settled() || self.expanded.contains(&thread.id),
             pending,
             authors: thread.comments.iter().map(|comment| self.name(&comment.by)).collect(),
+            marks,
             open: self.open(cx),
             inline: false,
             reply: self.reply.as_ref().filter(|(replying, _)| *replying == thread.id).map(|(_, input)| input.clone()),
@@ -1854,7 +1920,7 @@ impl ReviewScreen {
             let said = if current.outdated { thread.place() } else { target.place() };
             place(format!("thread-{}", thread.id), &target, Note::Thread(self.thread_card(thread, said, cx)));
         }
-        if self.hosted(cx) {
+        if self.read_only(cx) {
             return (annotations, notes);
         }
         let editing = self.composer.as_ref().and_then(|composer| composer.editing);
@@ -2546,8 +2612,19 @@ impl ReviewScreen {
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from(commit.short_id().to_owned())),
             )
-            .child(time(commit.time, now, cx))
+            .child(time(commit.time, now, None, cx))
             .into_any_element()
+    }
+
+    /// What shows by the time of something said in a round or on the conversation of a pull request from GitHub.
+    fn event_mark(&self, event: &ReviewEvent, cx: &App) -> Option<&'static str> {
+        let outgoing = self.reviews.read(cx).outgoing(self.id);
+        let (remote, waiting) = match &event.what {
+            ReviewChange::Comment { text, remote } => (remote.as_ref(), outgoing.comment(event.at, text)),
+            ReviewChange::Submitted { remote, .. } => (remote.as_ref(), outgoing.round(event.at)),
+            _ => return None,
+        };
+        self.sent_mark(&event.by, remote, waiting.filter(|_| remote.is_none()), cx)
     }
 
     /// Something said on the review, as a card: its writer's face beside it,
@@ -2603,7 +2680,7 @@ impl ReviewScreen {
                                     .text_color(theme.muted_foreground)
                                     .child(SharedString::from(rest)),
                             )
-                            .child(time(event.at, now, cx)),
+                            .child(time(event.at, now, self.event_mark(event, cx), cx)),
                     )
                     .child(div().px_3().py_2().child(markdown(
                         SharedString::from(format!("{id}-text")),
@@ -2778,13 +2855,21 @@ fn indented(child: impl IntoElement) -> gpui::Div {
     div().pl(px(GUTTER + 12.)).child(child)
 }
 
+/// When something happened, as the stream says it, and where it stands on its host if that's worth saying.
+fn time_text(now: i64, at: i64, mark: Option<&str>) -> String {
+    match mark {
+        Some(mark) => format!("{} · {mark}", relative_time(now, at)),
+        None => relative_time(now, at),
+    }
+}
+
 /// When something happened, as the stream says it.
-fn time(at: i64, now: i64, cx: &App) -> gpui::Div {
+fn time(at: i64, now: i64, mark: Option<&str>, cx: &App) -> gpui::Div {
     div()
         .flex_none()
         .text(Text::Xs, cx)
         .text_color(cx.theme().muted_foreground)
-        .child(SharedString::from(relative_time(now, at)))
+        .child(SharedString::from(time_text(now, at, mark)))
 }
 
 /// Something that happened, as a small muted row on the stream's line.
@@ -2798,7 +2883,7 @@ fn small_row(id: SharedString, glyph: IconName, line: &str, at: i64, now: i64, c
         .child(
             div().flex_1().min_w_0().text_color(cx.theme().muted_foreground).child(SharedString::from(line.to_owned())),
         )
-        .child(time(at, now, cx))
+        .child(time(at, now, None, cx))
         .into_any_element()
 }
 
@@ -3038,12 +3123,9 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -
                     h_flex()
                         .gap_2()
                         .child(div().font_weight(FontWeight::MEDIUM).child(SharedString::from(author)))
-                        .child(
-                            div()
-                                .text(Text::Xs, cx)
-                                .text_color(theme.muted_foreground)
-                                .child(SharedString::from(relative_time(card.now, comment.at))),
-                        ),
+                        .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(SharedString::from(
+                            time_text(card.now, comment.at, card.marks.get(index).copied().flatten()),
+                        ))),
                 )
                 .child(markdown(
                     SharedString::from(format!("thread-{id}-comment-{index}")),

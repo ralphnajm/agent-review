@@ -1,0 +1,61 @@
+{
+  "data": {
+    "node": {
+      "reviews": {
+        "nodes": [
+          {
+            "id": "PRR_new",
+            "url": "https://github.com/fixture/demo/pull/17#pullrequestreview-9",
+            "body": "Needs a test\n\n<!-- agent-hub:nonce-fixture -->",
+            "state": "PENDING",
+            "viewerDidAuthor": true
+          }
+        ]
+      },
+      "reviewThreads": {
+        "nodes": [
+          {
+            "id": "PRRT_new",
+            "path": "src/lib.rs",
+            "comments": {
+              "nodes": [
+                {
+                  "id": "PRRC_line",
+                  "url": "https://github.com/fixture/demo/pull/17#discussion_r10",
+                  "body": "Rename this\n",
+                  "pullRequestReview": {
+                    "id": "PRR_new"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "PRRT_first",
+            "path": "README.md",
+            "comments": {
+              "nodes": [
+                {
+                  "id": "PRRC_first",
+                  "url": "u1",
+                  "body": "Keep this explanation with the change.",
+                  "pullRequestReview": {
+                    "id": "PRR_first"
+                  }
+                },
+                {
+                  "id": "PRRC_reply2",
+                  "url": "https://github.com/fixture/demo/pull/17#discussion_r11",
+                  "body": "Agreed, done.",
+                  "pullRequestReview": {
+                    "id": "PRR_new"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

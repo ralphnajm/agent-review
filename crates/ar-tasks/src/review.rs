@@ -226,6 +226,11 @@ impl CodeReview {
         }
     }
 
+    /// Whether it's a pull request on GitHub.
+    pub fn on_github(&self) -> bool {
+        self.remote.as_ref().is_some_and(|remote| remote.host == crate::remote::Host::Github)
+    }
+
     /// Whether it still takes comments and an answer.
     pub fn is_open(&self) -> bool {
         self.status == ReviewStatus::Open

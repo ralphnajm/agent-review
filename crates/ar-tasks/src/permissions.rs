@@ -59,6 +59,9 @@ impl Role {
 /// `op` as `role` may apply it (an agent's new task gets its repo and
 /// parent filled in), or why it may not.
 pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
+    if let Op::ForOperator(inner) = op {
+        return Ok(Op::ForOperator(Box::new(admit(tasks, role, *inner)?)));
+    }
     admit_hosted(tasks, &op)?;
     if let Op::Delete { id, .. } | Op::Restore { id, .. } = op {
         let restore = matches!(op, Op::Restore { .. });
@@ -72,7 +75,9 @@ pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
     }
     if let Some(id) = op.review() {
         let review = tasks.review(id).ok_or(Refused::NoReview(ReviewRef::Id(id)))?;
-        if review.remote.is_some() {
+        // A pull request on GitHub is commented on and answered here; the rest of it is read-only.
+        let answered_here = review.on_github() && matches!(op, Op::ReviewComment { .. } | Op::Answer { .. });
+        if review.remote.is_some() && !answered_here {
             return Err(Refused::NotAllowed(format!("{} is a read-only hosted review", review.key())));
         }
     }
@@ -282,5 +287,6 @@ fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused>
         | Op::Complete { .. }
         | Op::WritePlan { .. }
         | Op::DecidePlan { .. } => Ok(op),
+        Op::ForOperator(_) => unreachable!("admit unwraps it"),
     }
 }

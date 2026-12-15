@@ -314,6 +314,10 @@ pub enum Op {
         lines: Option<LineRange>,
         code: Option<String>,
     },
+    /// `op`, a [`Self::ReviewComment`] or [`Self::Answer`], that a bot or agent posts to the
+    /// review's host as the operator, at their request. It is `op` itself for the operator and
+    /// for a review with no host.
+    ForOperator(Box<Op>),
     /// The thread working on it goes on with another agent or model
     /// (`with`, as shown), which becomes the task's; `reason` says why.
     /// Someone asked for it: Agent Hub never moves a thread by itself.
@@ -352,9 +356,18 @@ pub enum Op {
 }
 
 impl Op {
+    /// The op itself, without what says it goes to the host as the operator.
+    pub fn unwrapped(&self) -> &Self {
+        match self {
+            Self::ForOperator(op) => op.unwrapped(),
+            op => op,
+        }
+    }
+
     /// The task the op is about; none for a new one, or one on a review.
     pub fn task(&self) -> Option<TaskId> {
         match self {
+            Self::ForOperator(op) => op.task(),
             Self::Create(_)
             | Self::RequestReview { .. }
             | Self::ReviewComment { .. }
@@ -396,6 +409,7 @@ impl Op {
     /// The review the op is about, if it's about one already there.
     pub fn review(&self) -> Option<ReviewId> {
         match self {
+            Self::ForOperator(op) => op.review(),
             Self::ReviewComment { id, .. }
             | Self::AddReviewer { id, .. }
             | Self::PinReview { id, .. }
@@ -875,6 +889,10 @@ impl Run<'_> {
         thread_meta: impl Fn(&ThreadRef) -> Result<Option<ThreadMeta>, Refused>,
     ) -> Result<(), Refused> {
         match op {
+            Op::ForOperator(inner) => match *inner {
+                inner @ (Op::ReviewComment { .. } | Op::Answer { .. }) => self.op(inner, default_agent, thread_meta),
+                _ => Err(Refused::Invalid("Only review comments and answers can be posted for the operator".into())),
+            },
             Op::Create(new) => self.create(new),
             Op::RequestReview { review, texts } => self.request_review(review, &texts, &thread_meta),
             Op::AddReviewer { id, party, note } => self.add_reviewer(id, party, note),
@@ -2108,6 +2126,13 @@ impl Run<'_> {
     fn answer(&mut self, id: ReviewId, answer: ReviewAnswer) -> Result<(), Refused> {
         let (at, by) = (self.now, self.actor.clone());
         let ticket = self.review_ref(id)?.ticket();
+        // A pull request stays open until it's merged or closed on GitHub, which its own buttons ask for.
+        let github = self.review_ref(id)?.on_github();
+        if github && matches!(answer.verdict, Verdict::Merge | Verdict::Closed | Verdict::Chose(_)) {
+            return Err(Refused::Invalid(format!(
+                "{id} is a pull request on GitHub: it's merged or closed there, by the operator"
+            )));
+        }
         let request = self.open_review(id)?;
         if let Verdict::Chose(choice) = &answer.verdict
             && !request.choices.contains(choice)
@@ -2158,7 +2183,7 @@ impl Run<'_> {
             }
         }
         // Work on a branch of its own is done once it's merged, not when it's approved.
-        let awaits_merge = verdict.merges() && request.merges().is_some();
+        let awaits_merge = github || (verdict.merges() && request.merges().is_some());
         let what = ReviewChange::Submitted {
             remote: None,
             verdict: verdict.clone(),
@@ -2170,6 +2195,7 @@ impl Run<'_> {
         request.timeline.extend(thread_events);
         match &verdict {
             Verdict::ChangesRequested => request.waiting_on = WaitingOn::Author,
+            Verdict::Approved if github => {}
             Verdict::Approved | Verdict::Chose(_) | Verdict::Merge | Verdict::Closed => {
                 request.answer = Some(ReviewAnswer {
                     verdict: verdict.clone(),
@@ -2180,7 +2206,7 @@ impl Run<'_> {
             }
             Verdict::Commented => {}
         }
-        if verdict.ends() {
+        if verdict.ends() && !github {
             self.review_mut(id)?.status = ReviewStatus::Closed;
         }
         self.tell(id, ReviewNews::Answered { verdict: verdict.clone() });

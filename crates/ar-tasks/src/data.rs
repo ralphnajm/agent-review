@@ -260,7 +260,7 @@ impl TaskAction {
 
 impl Action for TaskAction {
     fn name(&self) -> &'static str {
-        match &self.op {
+        match self.op.unwrapped() {
             Op::Create(_) => "task.create",
             Op::RequestReview { .. } => "task.request_review",
             Op::PinReview { .. } => "task.pin_review",
@@ -295,6 +295,7 @@ impl Action for TaskAction {
             Op::SetIdle { .. } => "task.set_idle",
             Op::WritePlan { .. } => "task.write_plan",
             Op::DecidePlan { .. } => "task.decide_plan",
+            Op::ForOperator(_) => unreachable!("unwrapped above"),
         }
     }
 
@@ -388,6 +389,7 @@ fn applied_as(
         crate::review_git::ask_pin(tx, review, pin);
     }
     crate::review_delivery::queue(tx, &tasks, &applied)?;
+    crate::hosted::github_edits::queue(tx, &before, &tasks, &op, &role.actor())?;
     crate::routing_history::follow_task(tx, &before, &tasks, &applied, thread_agent)?;
     Ok(Ok((applied, tasks)))
 }

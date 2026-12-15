@@ -312,10 +312,11 @@ action also queues the effect, so the two commit together.
 | `linear` | `comment.create`, `comment.update` | `Op::Comment` by the operator, and `Op::CommentForOperator` by a bot or agent (`Change::Comment.for_operator`); a bot's or agent's plain comment queues nothing. An edit follows the comment's own `remote` |
 | `linear` | `project.create`, `project.update` (one field each), `document.create`, `document.update` | Project and document ops |
 | `linear` | `project_update.post`, `project_update.edit`, `project_update.delete` (`projectUpdateCreate`, `projectUpdateUpdate`, `projectUpdateDelete`) | `ProjectUpdateAction`, on a hosted project's update (AH-247; local for now) |
-| `github` | `pr.comment` | A comment in the Overview box (`ReviewChange::Comment`) |
+| `github` | `pr.comment` | A comment in the Overview box (`ReviewChange::Comment`) by the operator, or by a bot or agent with `for_operator` |
 | `github` | `pr.review` | A submitted round: the verdict, the summary, the threads it starts and its replies |
-| `github` | `pr.thread.reply`, `pr.thread.resolve`, `pr.thread.unresolve` | `Op::ReviewComment` |
-| `github` | `pr.merge`, `pr.close`, `pr.update` (title, description) | Merge, Close, edits |
+| `github` | `pr.thread.reply`, `pr.thread.resolve`, `pr.thread.unresolve` | `Op::ReviewComment` by the operator, or by a bot or agent with `for_operator` (`Op::ForOperator`); a bot's resolve without it is refused |
+| `github` | `pr.merge`, `pr.close` | Merge and Close, operator only |
+| `github` | `pr.update` (title, description) | Edits (not built yet) |
 | `github` | `pr.create` | Publishing a local review (section 6) |
 
 A payload names the item and the field and carries the value. It never carries a token.
@@ -336,9 +337,12 @@ until retried or discarded. Discarding puts the field back to the edit's `was`.
   UUID from the effect id, so a second send of the same create fails as a duplicate, which it
   reports as `AlreadyApplied`. Updates set a field to a value and are safe to repeat.
 - GitHub has no such key. Creates (a comment, a review, a pull request) end their body with a
-  hidden marker, `<!-- agent-hub:<effect id> -->`. Before sending an effect whose `attempts` is
-  above zero, the connector looks for the marker on that pull request and answers `AlreadyApplied`
-  if it's there. Merge, close and resolve check the current state first.
+  hidden marker, `<!-- agent-hub:<nonce> -->`, where the nonce is a uuid made when the effect is
+  queued and kept in its payload (the effect id isn't known inside the transaction). Effects carry
+  no attempts count, so the connector looks for the marker on that pull request before every send
+  and answers `AlreadyApplied` if it's there; a half-sent pending review of ours is deleted and
+  redone. Merge, close and resolve check the current state first, in one GraphQL `PullState` query
+  that also says which merge methods the repo allows (squash, else merge commit, else rebase).
 
 **Conflicts: last writer wins per field, and the remote's clock decides.** The case is a local
 edit still in the outbox when a pull finds the same field changed remotely. The remote value wins,
@@ -755,9 +759,10 @@ disabled controls say why on hover.
 1. **First Linear import:** every open issue of the chosen teams, plus those closed in the last 90
    days; an older one is fetched when something refers to it. Everything changed after connecting
    syncs regardless.
-2. **Agents' and bots' words:** what an agent or bot writes on a hosted item (thread replies,
-   verdicts) is sent, posted under the connected account **without a prefix**, on GitHub. On
-   Linear (Dec 15, AH-305) a bot is an extension of the operator, so what bots and agents do
+2. **Agents' and bots' words:** on GitHub (Dec 15, AH-250) the same rule as Linear holds: a bot's
+   or agent's `review_comment` or `review_answer` stays local unless the call has `for_operator:
+   true`, and then goes as the operator, without a prefix, and shows here as "Posted to GitHub for
+   you". Merge and close are the operator's alone. On Linear (Dec 15, AH-305) a bot is an extension of the operator, so what bots and agents do
    locally doesn't show there as their own activity: their comments stay in Agent Hub unless the
    operator asked for one to be posted. `task_comment` takes `for_operator: true` for that; the
    comment goes to Linear as the operator (the connection's key is theirs), and here it stays the
@@ -923,6 +928,9 @@ detail is.
   and `pr.close`, storing each created thing's `RemoteId` with the ack and checking for the hidden
   effect marker before sending again. Merge goes through GitHub (squash where allowed); a refusal
   is a toast with GitHub's reason. A linked ticket follows its pull request's state.
+- **Built:** Dec 15. Differences from the plan: a GitHub review's pull refreshes through a
+  `RefreshReview` entity written with each ack (no `github.sent` trigger); the Merge method comes
+  from GraphQL, not REST; Close has its own button.
 - **Depends on.** 11.
 - **Size.** L.
 

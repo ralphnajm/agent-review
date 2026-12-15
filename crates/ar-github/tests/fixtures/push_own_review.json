@@ -1,0 +1,11 @@
+{
+  "data": {
+    "submitPullRequestReview": null
+  },
+  "errors": [
+    {
+      "type": "UNPROCESSABLE",
+      "message": "Can not approve your own pull request"
+    }
+  ]
+}

@@ -126,6 +126,15 @@ linear() {
     esac
 }
 
+# What is sent to pull request 17 (queries and mutations by name): scripts/fake-github-push.py keeps
+# what was sent, so that a later read of the pull request shows it.
+github_push() {
+    local state="${XDG_STATE_HOME:-}"
+    [ "$auth" = "Bearer ghp_good" ] || [ "$auth" = "Bearer ghp_fixture" ] || { answer ar-github bad_credentials.json 401; return; }
+    printf '%s' "$config" | python3 "$root/scripts/fake-github-push.py" "$state" "$root" || exit 2
+    printf '\n200'
+}
+
 # Pull fixtures use only commits made inside this check's private Git repository.
 github_pull() {
     local state="${XDG_STATE_HOME:-}"
@@ -182,8 +191,14 @@ github_pull() {
     else
         local head base
         read -r head base < "$state/github-commits"
-        sed -e "s/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/$head/g" \
-            -e "s/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/$base/g" "$root/crates/ar-github/tests/fixtures/$fixture.json"
+        # What was sent to it is part of what it shows.
+        if [ "${number:-}" = 17 ] && [ -f "$state/github-push.json" ]; then
+            python3 "$root/scripts/fake-github-push.py" "$state" "$root" pull "$fixture.json" |
+                sed -e "s/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/$head/g" -e "s/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/$base/g"
+        else
+            sed -e "s/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/$head/g" \
+                -e "s/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/$base/g" "$root/crates/ar-github/tests/fixtures/$fixture.json"
+        fi
     fi
     [ -z "$headers" ] || printf '\nheaders:%s' "$headers"
     printf '\n200'
@@ -201,7 +216,14 @@ case "$url" in
             *) answer ar-github bad_credentials.json 401 ;;
         esac
         ;;
-    https://api.github.com/graphql | https://api.github.com/repos/fixture/demo/pulls\?*) github_pull ;;
+    https://api.github.com/graphql)
+        # A read of a pull request is named PullRequest (or ReviewNodes, to see which still exist).
+        case "$config" in
+            *'operationName\":\"PullRequest\"'* | *'operationName\":\"ReviewNodes\"'*) github_pull ;;
+            *) github_push ;;
+        esac
+        ;;
+    https://api.github.com/repos/fixture/demo/pulls\?*) github_pull ;;
     https://api.github.com/repos/fixture/demo) answer ar-github user.json 200 ;;
     https://api.github.com/repos/*) answer ar-github not_found.json 404 ;;
     *) echo "curl: (6) Could not resolve host" >&2; exit 6 ;;

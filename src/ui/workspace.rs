@@ -245,6 +245,7 @@ pub struct WorkspaceView {
     pub(super) board: Board,
     pub(super) linear_connection: Entity<Live<Option<ar_tasks::Connection>>>,
     _linear_notices: gpui::Task<()>,
+    _github_notices: gpui::Task<()>,
     pub(super) bot_store: BotStore,
     /// Every bot, by name.
     pub(super) bots: Vec<Bot>,
@@ -534,6 +535,7 @@ impl WorkspaceView {
             board: Board::new(),
             linear_connection,
             _linear_notices: super::linear_sync::watch(cx),
+            _github_notices: super::github_sync::watch(cx),
             bot_store: BotStore::new(data::hub(cx), settings::bots_dir(), settings::bots_trash_dir()),
             bots: BotStore::new(data::hub(cx), settings::bots_dir(), settings::bots_trash_dir()).list(),
             answering_comments: HashSet::new(),

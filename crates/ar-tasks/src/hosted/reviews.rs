@@ -7,7 +7,7 @@ use ar_data::{Action, Actor as DataActor, Entity, Error, Reader, Refused, Tx};
 use ar_store::thread_data::{StoredThread, repo_key};
 use serde::{Deserialize, Serialize};
 
-use super::{People, PulledPerson, person_actor, store_people};
+use super::{People, PulledPerson, github_edits, person_actor, store_people};
 use crate::connection::{Connection, PullRequests, connection, repo_sync_off};
 use crate::data::{append_history, invalid, review};
 use crate::history::{Cause, Change, Entry};
@@ -205,7 +205,8 @@ fn store_review(
         on = ReviewOn::Unlinked;
     }
     let author = actor(people, fresh.author.as_ref());
-    let request = review_request(kept, fresh, people, &author, admitted);
+    let local = Local::read(tx, kept, fresh)?;
+    let request = review_request(kept, fresh, people, &author, admitted, &local);
     let status = if fresh.open { ReviewStatus::Open } else { ReviewStatus::Closed };
     let mut stored = CodeReview {
         id,
@@ -341,6 +342,7 @@ fn review_request(
     people: &People,
     author: &Actor,
     admitted: bool,
+    local: &Local,
 ) -> ReviewRequest {
     let mut request = kept.map_or_else(ReviewRequest::default, |old| old.request.clone());
     request.summary.clone_from(&fresh.body);
@@ -373,11 +375,56 @@ fn review_request(
         line_comments: Vec::new(),
         replies: Vec::new(),
     });
-    conversation(&mut request, fresh, people, author);
+    conversation(&mut request, fresh, people, author, local);
     request
 }
 
-fn conversation(request: &mut ReviewRequest, fresh: &PulledReview, people: &People, author: &Actor) {
+/// What this side has that a pull hasn't seen yet: where an unsent resolve stands, and the
+/// things sent whose answer hasn't come back (by their hidden marker's nonce, and when they were written).
+#[derive(Default)]
+struct Local {
+    /// Threads (by their id on GitHub) whose resolved state here stays what it is.
+    resolved: BTreeMap<String, bool>,
+    pending: BTreeMap<String, i64>,
+}
+
+impl Local {
+    fn read(tx: &mut Tx<'_>, kept: Option<&CodeReview>, fresh: &PulledReview) -> Result<Self, Refused> {
+        let mut local = Self::default();
+        let Some(kept) = kept else { return Ok(local) };
+        for row in github_edits::Outgoing::of(&tx.read(), kept.id).map_err(invalid)?.rows {
+            if let (Some(nonce), Some(at)) = (row.payload["nonce"].as_str(), row.payload["at"].as_i64()) {
+                local.pending.insert(nonce.to_owned(), at);
+            }
+        }
+        for thread in &fresh.threads {
+            let Some(mine) = kept
+                .request
+                .threads
+                .iter()
+                .find(|t| t.remote.as_ref().and_then(|r| r.id.as_deref()) == Some(thread.id.as_str()))
+            else {
+                continue;
+            };
+            let field = github_edits::state_field(kept.id, mine.id);
+            let edits = tx.unsent_field_edits(github_edits::GITHUB, &field).map_err(invalid)?;
+            let (Some(first), Some(last)) = (edits.first(), edits.last()) else { continue };
+            let pulled = serde_json::json!(thread.resolved);
+            // As Linear's fields do: GitHub still has what the edit started from (or already has
+            // what it sends), so the edit stands; anything else is a change over there.
+            if pulled == first.payload["was"] || pulled == first.value {
+                local.resolved.insert(thread.id.clone(), last.value.as_bool().unwrap_or(thread.resolved));
+            } else {
+                tx.reconcile_remote_field(&field, &pulled)?;
+            }
+        }
+        Ok(local)
+    }
+}
+
+fn conversation(request: &mut ReviewRequest, fresh: &PulledReview, people: &People, author: &Actor, local: &Local) {
+    let clean = |text: &str| github_edits::split_marker(text).0;
+    let nonce_of = |text: &str| github_edits::split_marker(text).1.filter(|nonce| local.pending.contains_key(nonce));
     let mut ids = BTreeMap::new();
     let mut next = 0;
     for thread in &request.threads {
@@ -394,6 +441,69 @@ fn conversation(request: &mut ReviewRequest, fresh: &PulledReview, people: &Peop
         _ => true,
     });
     let mut threads: Vec<_> = request.threads.iter().filter(|t| t.remote.is_none()).cloned().collect();
+    // What was said here in a thread that's on GitHub, and hasn't gone out, is still said.
+    let mut unsent: BTreeMap<String, Vec<ThreadComment>> = request
+        .threads
+        .iter()
+        .filter_map(|thread| {
+            let id = thread.remote.as_ref()?.id.clone()?;
+            Some((id, thread.comments.iter().filter(|comment| comment.remote.is_none()).cloned().collect()))
+        })
+        .collect();
+    // Sent, and its answer not back: the pulled one is it.
+    let mut claimed: Vec<(String, String)> = Vec::new();
+    let mut reused = BTreeMap::<String, u64>::new();
+    let round_nonce: BTreeMap<&str, (String, i64)> = fresh
+        .rounds
+        .iter()
+        .filter_map(|round| {
+            let nonce = nonce_of(&round.body)?;
+            Some((round.remote.id.as_deref()?, (nonce.clone(), local.pending[&nonce])))
+        })
+        .collect();
+    for (_, at) in round_nonce.values() {
+        if let Some(position) = request
+            .timeline
+            .iter()
+            .position(|event| event.at == *at && matches!(event.what, ReviewChange::Submitted { remote: None, .. }))
+        {
+            request.timeline.remove(position);
+        }
+    }
+    for comment in &fresh.comments {
+        if nonce_of(&comment.body).is_some()
+            && let Some(position) = request.timeline.iter().position(|event| {
+                matches!(&event.what, ReviewChange::Comment { text, remote: None } if *text == clean(&comment.body))
+            })
+        {
+            request.timeline.remove(position);
+        }
+    }
+    for thread in &fresh.threads {
+        for (index, comment) in thread.comments.iter().enumerate() {
+            let in_round = comment.round.as_deref().is_some_and(|round| round_nonce.contains_key(round));
+            if nonce_of(&comment.body).is_some() || in_round {
+                claimed.push((thread.id.clone(), clean(&comment.body)));
+                if index == 0
+                    && in_round
+                    && !ids.contains_key(thread.id.as_str())
+                    && let Some(position) = threads.iter().position(|local| {
+                        local.path.as_deref() == Some(thread.path.as_str())
+                            && local.comments.first().is_some_and(|first| first.text == clean(&comment.body))
+                    })
+                {
+                    reused.insert(thread.id.clone(), threads.remove(position).id);
+                }
+            }
+        }
+    }
+    for (thread, text) in claimed {
+        if let Some(comments) = unsent.get_mut(&thread)
+            && let Some(position) = comments.iter().position(|comment| comment.text == text)
+        {
+            comments.remove(position);
+        }
+    }
     let mut comments_by_round = BTreeMap::<&str, Vec<(i64, SubmittedComment)>>::new();
     let rounds: BTreeSet<_> = fresh.rounds.iter().filter_map(|r| r.remote.id.as_deref()).collect();
     let mut timeline = std::mem::take(&mut request.timeline);
@@ -403,7 +513,7 @@ fn conversation(request: &mut ReviewRequest, fresh: &PulledReview, people: &Peop
     );
     for thread in &fresh.threads {
         let Some(first) = thread.comments.first() else { continue };
-        let id = ids.get(thread.id.as_str()).copied().unwrap_or_else(|| {
+        let id = ids.get(thread.id.as_str()).or_else(|| reused.get(&thread.id)).copied().unwrap_or_else(|| {
             next += 1;
             next
         });
@@ -421,12 +531,13 @@ fn conversation(request: &mut ReviewRequest, fresh: &PulledReview, people: &Peop
                 .map(|c| ThreadComment {
                     by: actor(people, c.by.as_ref()),
                     at: c.at,
-                    text: c.body.clone(),
+                    text: clean(&c.body),
                     remote: Some(c.remote.clone()),
                 })
+                .chain(unsent.remove(&thread.id).unwrap_or_default())
                 .collect(),
             remote: Some(RemoteId { id: Some(thread.id.clone()), url: first.remote.url.clone() }),
-            resolved: thread.resolved,
+            resolved: local.resolved.get(&thread.id).copied().unwrap_or(thread.resolved),
             outdated: thread.outdated,
         });
         for (index, comment) in thread.comments.iter().enumerate() {
@@ -450,7 +561,7 @@ fn conversation(request: &mut ReviewRequest, fresh: &PulledReview, people: &Peop
             by: actor(people, round.by.as_ref()),
             what: ReviewChange::Submitted {
                 verdict: round.verdict.clone(),
-                comment: Some(round.body.clone()).filter(|s| !s.is_empty()),
+                comment: Some(clean(&round.body)).filter(|s| !s.is_empty()),
                 threads: comments.iter().filter(|c| c.index == 0).map(|c| c.thread).collect(),
                 round: Some(comments),
                 remote: Some(round.remote.clone()),
@@ -460,7 +571,7 @@ fn conversation(request: &mut ReviewRequest, fresh: &PulledReview, people: &Peop
     timeline.extend(fresh.comments.iter().map(|comment| ReviewEvent {
         at: comment.at,
         by: actor(people, comment.by.as_ref()),
-        what: ReviewChange::Comment { text: comment.body.clone(), remote: Some(comment.remote.clone()) },
+        what: ReviewChange::Comment { text: clean(&comment.body), remote: Some(comment.remote.clone()) },
     }));
     if let Some(merged) = &fresh.merged {
         timeline.push(ReviewEvent {
@@ -745,7 +856,8 @@ mod tests {
                 code: None,
             },
         );
-        assert!(hub.apply(&DataActor::Operator, &change).is_err());
+        // A pull request is commented on here too, and the comment goes to GitHub.
+        hub.apply(&DataActor::Operator, &change).unwrap();
         assert_eq!(hub.read(|read| Ok(read.all::<CodeReview>()?.len())).unwrap(), 1);
         assert_eq!(
             hub.read(|read| read.get::<crate::Task>(&branch.key())).unwrap().unwrap().status,

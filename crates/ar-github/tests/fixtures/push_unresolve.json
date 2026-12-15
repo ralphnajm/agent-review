@@ -1,0 +1,10 @@
+{
+  "data": {
+    "unresolveReviewThread": {
+      "thread": {
+        "id": "PRRT_first",
+        "isResolved": false
+      }
+    }
+  }
+}

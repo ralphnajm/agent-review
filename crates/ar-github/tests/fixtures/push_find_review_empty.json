@@ -1,0 +1,12 @@
+{
+  "data": {
+    "node": {
+      "reviews": {
+        "nodes": []
+      },
+      "reviewThreads": {
+        "nodes": []
+      }
+    }
+  }
+}

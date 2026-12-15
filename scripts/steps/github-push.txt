@@ -1,0 +1,47 @@
+# Reviewing a GitHub pull request acts on GitHub: comments, a review, merge.
+# setup: git clone -q "$REPO" "$XDG/../github-source" && git -C "$XDG/../github-source" checkout -qb github-feature
+# setup: printf '\nThe GitHub pull request adds this line.\nSecond line of the patch.\n' >> "$XDG/../github-source/README.md" && git -C "$XDG/../github-source" commit -qam "A GitHub change"
+# setup: git -C "$XDG/../github-source" update-ref refs/pull/17/head HEAD && git -C "$XDG/../github-source" config uploadpack.allowReachableSHA1InWant true
+# setup: git -C "$REPO" remote add origin https://github.com/fixture/demo.git && git -C "$REPO" config "url.$XDG/../github-source.insteadOf" https://github.com/fixture/demo.git
+# setup: mkdir -p "$XDG/state" && printf initial > "$XDG/state/github-stage" && printf '%s %s\n' "$(git -C "$XDG/../github-source" rev-parse HEAD)" "$(git -C "$REPO" rev-parse main)" > "$XDG/state/github-commits"
+# setup: printf '#!/bin/sh\n[ "$1 $2" = "auth token" ] && { echo ghp_fixture; exit 0; }\nexit 1\n' > "$XDG/../bin/gh"
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: GIT_ALLOW_PROTOCOL=file
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+window
+within 30 entity review remote.key=demo#17 on.type=unlinked
+click Reviews
+text demo#17 Import the demo patch
+key j
+key Return
+text Approve
+text Add a comment…
+# The Overview comment goes to GitHub, once, with the hidden marker.
+click 850 750
+type Looks good so far.
+click Comment
+text You commented: Looks good so far.
+within 30 file state/fake-github.ops mutation AddComment
+sh test "$(grep -c '^mutation AddComment$' "$XDG/state/fake-github.ops")" = 1
+sh grep -q 'agent-hub:' "$XDG/state/github-mutations.jsonl"
+sh test "$(grep -c 'Looks good so far' "$XDG/state/github-mutations.jsonl")" = 1
+within 30 sql SELECT count(*) FROM outbox WHERE connector = 'github' AND kind = 'pr.comment' AND state = 'done' => 1
+# The pull that follows the send shows it once, without the marker.
+sh sleep 4
+text You commented: Looks good so far.
+sql SELECT count(*) FROM entities, json_each(body, '$.request.timeline') WHERE kind = 'review' AND json_extract(body, '$.remote.key') = 'demo#17' AND value LIKE '%Looks good so far%' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'review' AND body LIKE '%agent-hub:%' => 0
+# Merge is refused by GitHub: a toast with its reason, the review stays open.
+sh touch "$XDG/state/github-merge-refuse"
+click Merge
+# The toast names the refusal and offers Retry.
+text Retry
+sql SELECT state || ' ' || error FROM outbox WHERE connector = 'github' AND kind = 'pr.merge' => failed Base branch policy prohibits the merge.
+entity review remote.key=demo#17 status=open
+# Allowed again, Retry in the toast merges: the review is merged.
+sh rm "$XDG/state/github-merge-refuse"
+click Retry
+within 30 entity review remote.key=demo#17 status=closed request.merged.commit=cccccccccccccccccccccccccccccccccccccccc
+sh grep -q '^mutation Merge$' "$XDG/state/fake-github.ops"

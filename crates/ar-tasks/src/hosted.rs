@@ -11,6 +11,7 @@
 //!
 //! [`TaskAction`]: crate::TaskAction
 
+pub mod github_edits;
 pub mod linear_edits;
 pub mod linear_projects;
 mod projects;

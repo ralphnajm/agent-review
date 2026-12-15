@@ -1,0 +1,11 @@
+{
+  "data": {
+    "mergePullRequest": {
+      "pullRequest": {
+        "id": "PR_demo_17",
+        "state": "MERGED",
+        "merged": true
+      }
+    }
+  }
+}

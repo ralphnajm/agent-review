@@ -20,6 +20,7 @@ use crate::clock::now;
 use crate::data::{self, Live};
 use ar_data::{Actor, Entity as _};
 use ar_store::reviewed::{Mark, Marks, repo_key};
+use ar_tasks::hosted::github_edits::{self, Outgoing};
 use ar_tasks::model::{LineComment, ReviewAnswer, ReviewFile, ReviewReply, ReviewRequest, Verdict};
 use ar_tasks::review_git::{self, ReviewGit};
 use ar_tasks::reviews::{ReviewAction, ReviewDraft, ReviewedMark};
@@ -98,6 +99,9 @@ pub struct Reviews {
     /// What the git connector read of each review's work, and which it's reading now.
     git: review_git::Book,
     _git: Entity<Live<review_git::Book>>,
+    /// What waits to go out to GitHub, by review.
+    outgoing: BTreeMap<ReviewId, Outgoing>,
+    _outgoing: Entity<Live<BTreeMap<ReviewId, Outgoing>>>,
 }
 
 impl Reviews {
@@ -118,7 +122,15 @@ impl Reviews {
             cx.notify();
         })
         .detach();
+        let outgoing = Live::new(github_edits::KINDS, github_edits::all_outgoing, cx);
+        cx.observe(&outgoing, |this: &mut Self, outgoing, cx| {
+            this.outgoing = outgoing.read(cx).get().clone();
+            cx.notify();
+        })
+        .detach();
         Self {
+            outgoing: outgoing.read(cx).get().clone(),
+            _outgoing: outgoing,
             reviews: BTreeMap::new(),
             aliases: HashMap::new(),
             ticket_keys: HashMap::new(),
@@ -128,6 +140,11 @@ impl Reviews {
             git: git.read(cx).get().clone(),
             _git: git,
         }
+    }
+
+    /// What of review `id` waits to go out to GitHub.
+    pub fn outgoing(&self, id: ReviewId) -> Outgoing {
+        self.outgoing.get(&id).cloned().unwrap_or_default()
     }
 
     /// What the git connector last read of review `id`'s work.

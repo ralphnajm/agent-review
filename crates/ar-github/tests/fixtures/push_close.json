@@ -1,0 +1,10 @@
+{
+  "data": {
+    "closePullRequest": {
+      "pullRequest": {
+        "id": "PR_demo_17",
+        "state": "CLOSED"
+      }
+    }
+  }
+}

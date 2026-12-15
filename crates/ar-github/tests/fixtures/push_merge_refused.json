@@ -1,0 +1,14 @@
+{
+  "data": {
+    "mergePullRequest": null
+  },
+  "errors": [
+    {
+      "type": "UNPROCESSABLE",
+      "path": [
+        "mergePullRequest"
+      ],
+      "message": "Base branch policy prohibits the merge."
+    }
+  ]
+}

@@ -5,6 +5,7 @@
 //! GitHub refuses it, and never stored.
 
 mod pull;
+mod push;
 mod wire;
 
 use std::cell::Cell;
@@ -261,9 +262,8 @@ impl Connector for GithubConnector {
         }
     }
 
-    /// Nothing is queued for GitHub yet.
-    fn push(&self, _effect: &Effect, _ctx: &Context<'_>) -> Result<Outcome, SyncError> {
-        Ok(Outcome::Rejected { message: "Sending changes to GitHub isn't built yet".into() })
+    fn push(&self, effect: &Effect, ctx: &Context<'_>) -> Result<Outcome, SyncError> {
+        self.push_effect(effect, ctx)
     }
 }
 
@@ -369,3 +369,6 @@ mod tests {
         assert_eq!(connector.token(), None);
     }
 }
+
+#[cfg(all(test, unix))]
+mod push_tests;

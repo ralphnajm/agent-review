@@ -1,0 +1,20 @@
+{
+  "data": {
+    "node": {
+      "comments": {
+        "nodes": [
+          {
+            "id": "IC_first",
+            "url": "https://github.com/fixture/demo/pull/17#issuecomment-1",
+            "body": "Ready for a second look."
+          },
+          {
+            "id": "IC_sent",
+            "url": "https://github.com/fixture/demo/pull/17#issuecomment-2",
+            "body": "Looks good\n\n<!-- agent-hub:nonce-fixture -->"
+          }
+        ]
+      }
+    }
+  }
+}

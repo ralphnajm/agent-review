@@ -31,6 +31,7 @@ use ar_data::Actor;
 use ar_data::sync::{ConnectorState, ConnectorStatus, Unsent};
 use ar_store::settings::schema::Kind;
 use ar_tasks::connection::{PullRequests, StateMap};
+use ar_tasks::hosted::github_edits::GithubEditAction;
 use ar_tasks::hosted::linear_edits::LinearEditAction;
 use ar_tasks::{Connection, ConnectionAction, Host, Status};
 
@@ -288,6 +289,11 @@ impl IntegrationDialog {
         }
     }
 
+    /// What of `connector`'s changes isn't sent yet.
+    fn changes_of(&self, connector: &str, cx: &App) -> Vec<(Unsent, String)> {
+        self.live.read(cx).get().2.iter().filter(|(row, _)| row.effect.connector == connector).cloned().collect()
+    }
+
     fn toggle_unsent(&mut self) {
         self.unsent_open = !self.unsent_open;
     }
@@ -358,8 +364,8 @@ impl IntegrationDialog {
                 .gap_2()
                 .child(Input::new(&self.key))
                 .child(help(
-                    "Needs read access to pull requests: the repo scope for a classic token, or Pull requests: \
-                     Read for a fine-grained one. It's kept in the system keyring",
+                    "Needs write access to pull requests: the repo scope for a classic token, or Pull requests: \
+                     Read and write for a fine-grained one. It's kept in the system keyring",
                     cx,
                 ))
                 .into_any_element(),
@@ -422,7 +428,7 @@ impl IntegrationDialog {
                     }));
                 let account = format!("Signed in as {who}. The key is kept in the system keyring");
                 let teams = teams_rows(connection, &self.status_maps, Self::toggle_map, cx);
-                let changes = self.live.read(cx).get().2.clone();
+                let changes = self.changes_of("linear", cx);
                 let unsent = unsent_section(self.unsent_open, &changes, Self::toggle_unsent, cx);
                 v_flex()
                     .child(row("API key", &account, change.into_any_element(), cx))
@@ -449,6 +455,9 @@ impl IntegrationDialog {
                     "Signed in as {who} with {}",
                     if connection.from_cli { "the GitHub CLI" } else { "a personal access token" }
                 );
+                let changes = self.changes_of("github", cx);
+                let unsent =
+                    (!changes.is_empty()).then(|| unsent_section(self.unsent_open, &changes, Self::toggle_unsent, cx));
                 v_flex()
                     .gap_3()
                     .child(div().px_3().text_color(cx.theme().muted_foreground).child(SharedString::from(signed_in)))
@@ -459,6 +468,7 @@ impl IntegrationDialog {
                         menu("pull-requests-scope", scope.label().to_owned(), items).into_any_element(),
                         cx,
                     ))
+                    .children(unsent)
                     .into_any_element()
             }
         }
@@ -597,7 +607,7 @@ fn teams_rows<T: 'static>(
     rows
 }
 
-/// Linear's changes not sent yet, under a disclosure.
+/// A connection's changes not sent yet, under a disclosure.
 fn unsent_section<T: 'static>(
     open: bool,
     changes: &[(Unsent, String)],
@@ -641,9 +651,14 @@ fn disclosure_icon(open: bool) -> IconName {
 
 fn unsent_row(change: &Unsent, label: &str, cx: &App) -> impl IntoElement {
     let effect = change.effect.id.clone();
-    let retry = crate::ui::linear_sync::retry_button(SharedString::from(format!("retry-{effect}")), effect.clone())
-        .disabled(!change.failed)
-        .when(!change.failed, |button| button.tooltip("This change will be sent automatically"));
+    let github = change.effect.connector == "github";
+    let retry = if github {
+        crate::ui::github_sync::retry_button(SharedString::from(format!("retry-{effect}")), effect.clone())
+    } else {
+        crate::ui::linear_sync::retry_button(SharedString::from(format!("retry-{effect}")), effect.clone())
+    }
+    .disabled(!change.failed)
+    .when(!change.failed, |button| button.tooltip("This change will be sent automatically"));
     let discard = Button::new(SharedString::from(format!("discard-{effect}")))
         .label("Discard")
         .small()
@@ -651,7 +666,11 @@ fn unsent_row(change: &Unsent, label: &str, cx: &App) -> impl IntoElement {
         .disabled(change.running)
         .when(change.running, |button| button.tooltip("This change is being sent"))
         .on_click(move |_, _, cx| {
-            crate::ui::linear_sync::apply(LinearEditAction::Discard { id: effect.clone() }, cx);
+            if github {
+                crate::ui::github_sync::apply(GithubEditAction::Discard { id: effect.clone() }, cx);
+            } else {
+                crate::ui::linear_sync::apply(LinearEditAction::Discard { id: effect.clone() }, cx);
+            }
         });
     let status = if change.running { "Sending" } else { change.error.as_deref().unwrap_or("Queued") };
     row(label, status, h_flex().gap_1().child(retry).child(discard).into_any_element(), cx)

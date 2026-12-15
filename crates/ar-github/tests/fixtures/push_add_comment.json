@@ -1,0 +1,12 @@
+{
+  "data": {
+    "addComment": {
+      "commentEdge": {
+        "node": {
+          "id": "IC_new",
+          "url": "https://github.com/fixture/demo/pull/17#issuecomment-3"
+        }
+      }
+    }
+  }
+}

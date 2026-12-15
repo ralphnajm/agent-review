@@ -1,0 +1,10 @@
+{
+  "data": {
+    "submitPullRequestReview": {
+      "pullRequestReview": {
+        "id": "PRR_new",
+        "url": "https://github.com/fixture/demo/pull/17#pullrequestreview-9"
+      }
+    }
+  }
+}

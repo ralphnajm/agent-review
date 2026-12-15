@@ -1,0 +1,14 @@
+{
+  "data": {
+    "node": {
+      "state": "MERGED",
+      "merged": true,
+      "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "repository": {
+      "squashMergeAllowed": true,
+      "mergeCommitAllowed": true,
+      "rebaseMergeAllowed": true
+    }
+  }
+}

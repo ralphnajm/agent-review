@@ -235,11 +235,15 @@ pub enum Call {
         resolve: Option<bool>,
         path: Option<String>,
         lines: Option<LineRange>,
+        /// Posted to the review's host as the operator, at their request.
+        for_operator: bool,
     },
     /// Answer a review: a bot's own answer, or the user's as an agent heard it.
     ReviewAnswer {
         review: ReviewRef,
         answer: ReviewAnswer,
+        /// Posted to the review's host as the operator, at their request.
+        for_operator: bool,
     },
     /// Ask `party` to review it too, telling them `note`.
     ReviewAddReviewer {
@@ -658,11 +662,13 @@ fn answer(
         }
         Call::ReviewList(filter) => Ok(review_lines(base.tasks(), &filter)),
         Call::ReviewGet(name) => Ok(full_review(review_named(base.tasks(), name)?)),
-        Call::ReviewComment { review, thread, text, resolve, path, lines } => {
+        Call::ReviewComment { review, thread, text, resolve, path, lines, for_operator } => {
             let id = review_named(base.tasks(), review)?.id;
+            let wrap = |op: Op| if for_operator { Op::ForOperator(Box::new(op)) } else { op };
+            let host = host_note(base.tasks(), id, role, for_operator);
             if thread.is_none() && path.as_deref().is_none_or(|path| path.trim().is_empty()) {
-                base.apply(role, Op::ReviewComment { id, thread, text, resolve, path, lines, code: None })?;
-                return Ok(format!("Commented on review {id}"));
+                base.apply(role, wrap(Op::ReviewComment { id, thread, text, resolve, path, lines, code: None }))?;
+                return Ok(format!("Commented on review {id}{host}"));
             }
             let said = text.as_deref().is_some_and(|text| !text.trim().is_empty());
             // A reply to a resolved thread opens it again: say so.
@@ -671,16 +677,16 @@ fn answer(
                 thread.and_then(|thread| request.thread(thread)).map(|thread| thread.resolved)
             };
             let before = resolved(base.tasks());
-            base.apply(role, Op::ReviewComment { id, thread, text, resolve, path, lines, code: None })?;
+            base.apply(role, wrap(Op::ReviewComment { id, thread, text, resolve, path, lines, code: None }))?;
             let changed = before.is_some() && resolved(base.tasks()) != before;
             let request = &base.tasks().review(id).ok_or("The review is gone")?.request;
             // A new thread is the last one.
             let thread = thread.or_else(|| request.threads.last().map(|thread| thread.id)).unwrap_or_default();
             let state = request.thread(thread).map_or("open", thread_state);
             Ok(match (said, resolve.is_some() || changed) {
-                (true, true) => format!("Said in thread {thread} of review {id}, now {state}"),
-                (true, false) => format!("Said in thread {thread} of review {id}"),
-                (false, _) => format!("Thread {thread} of review {id} is {state}"),
+                (true, true) => format!("Said in thread {thread} of review {id}, now {state}{host}"),
+                (true, false) => format!("Said in thread {thread} of review {id}{host}"),
+                (false, _) => format!("Thread {thread} of review {id} is {state}{host}"),
             })
         }
         Call::ReviewAddReviewer { review, party, note } => {
@@ -689,13 +695,29 @@ fn answer(
             let review = base.tasks().review(id).ok_or("The review is gone")?;
             Ok(format!("Review {id} now waits on {}", reviewer_names(review)))
         }
-        Call::ReviewAnswer { review, answer } => {
+        Call::ReviewAnswer { review, answer, for_operator } => {
             let id = review_named(base.tasks(), review)?.id;
-            base.apply(role, Op::Answer { id, answer })?;
+            let host = host_note(base.tasks(), id, role, for_operator);
+            let op = Op::Answer { id, answer };
+            base.apply(role, if for_operator { Op::ForOperator(Box::new(op)) } else { op })?;
             let review = base.tasks().review(id).ok_or("The review is gone")?;
             // What its requester is told, which is what to do next when that's the caller.
-            Ok(ar_tasks::sync::answer_message(id, &review.request, review.repo.as_deref()))
+            Ok(ar_tasks::sync::answer_message(id, &review.request, review.repo.as_deref()) + &host)
         }
+    }
+}
+
+/// What a review comment or answer says of where it went, for a pull request from GitHub: the
+/// operator's own are sent, and a bot's or agent's stay in Agent Hub unless posted for the operator.
+fn host_note(tasks: &Tasks, id: ar_tasks::ReviewId, role: &Role, for_operator: bool) -> String {
+    if !tasks.review(id).is_some_and(CodeReview::on_github) {
+        return String::new();
+    }
+    if for_operator || *role == Role::Operator {
+        " It was posted on GitHub as the operator.".into()
+    } else {
+        " It stays in Agent Hub, not on GitHub: set for_operator only when the operator asked you to post it there."
+            .into()
     }
 }
 
@@ -1188,6 +1210,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             resolve: args.flag("resolve"),
             path: args.text("path").map(str::to_owned),
             lines: lines_of(arguments)?,
+            for_operator: args.flag("for_operator").unwrap_or(false),
         },
         "review_add_reviewer" => Call::ReviewAddReviewer {
             review: args.review("review")?,
@@ -1237,7 +1260,12 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 }
             }
             let comment = args.text("note").map(str::to_owned);
-            Call::ReviewAnswer { review, answer: ReviewAnswer { verdict, comment, line_comments, replies } }
+            let for_operator = args.flag("for_operator").unwrap_or(false);
+            Call::ReviewAnswer {
+                review,
+                answer: ReviewAnswer { verdict, comment, line_comments, replies },
+                for_operator,
+            }
         }
         other => bail!("Unknown tool {other}"),
     })
@@ -2250,7 +2278,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "review_comment",
-        "description": "Comments on a review. Without a thread or path, it posts a comment on the review's conversation, as on a pull request's: to its author, its reviewers and its ticket's assignee and watchers; such a comment isn't a thread, so it isn't resolved, and it's answered with another comment. With a thread, it replies in that comment thread (on a file, or what came with an answer), or resolves it; with a path and no thread, it starts a thread on that file and line. For feedback, collect it and submit it with review_answer; separate comments are batched before delivery. Any bot or conversation agent can use it. Use it as the author to resolve a thread with resolve: true and no text after making the change as asked. Reply in one or two sentences only to explain why you took a different approach, disagree, ask a question, or say how you read an ambiguous comment. A reply to a resolved thread opens it again. What you say doesn't change who the review waits on: after changing the work, commit and call request_review again.",
+        "description": "Comments on a review. Without a thread or path, it posts a comment on the review's conversation, as on a pull request's: to its author, its reviewers and its ticket's assignee and watchers; such a comment isn't a thread, so it isn't resolved, and it's answered with another comment. With a thread, it replies in that comment thread (on a file, or what came with an answer), or resolves it; with a path and no thread, it starts a thread on that file and line. For feedback, collect it and submit it with review_answer; separate comments are batched before delivery. Any bot or conversation agent can use it. Use it as the author to resolve a thread with resolve: true and no text after making the change as asked. Reply in one or two sentences only to explain why you took a different approach, disagree, ask a question, or say how you read an ambiguous comment. A reply to a resolved thread opens it again. On a pull request from GitHub, what you write stays in Agent Hub; set for_operator only when the operator asked you to post it on GitHub, for example \"review this PR for me, then post your comments\": it then goes as the operator, and resolving a thread there needs it too. No effect on a review that isn't from GitHub. What you say doesn't change who the review waits on: after changing the work, commit and call request_review again.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2258,6 +2286,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                 "thread": { "type": "integer", "minimum": 1, "description": "The thread's number, as the review's answer and review_get give it. Leave out to comment on the review's conversation, or, with a path, to start a thread on a file." },
                 "text": id("What to say (markdown)."),
                 "resolve": { "type": "boolean", "description": "With a thread, true resolves it. Omit text when you made the change as asked. A reply alone opens a resolved thread again." },
+                "for_operator": { "type": "boolean", "description": "Post it on the pull request in GitHub as the operator. Only when the operator asked for it; otherwise leave it out. No effect on a review that isn't from GitHub." },
                 "path": id("For a new thread on a file: its path."),
                 "line": { "type": "integer", "minimum": 1, "description": "For a new thread on a file: the line, or the last line of a range." },
                 "side": side_property("The side of the diff that line is on: RIGHT (the default) for an added or unchanged line, numbered in the file as it is, or LEFT for a removed line, numbered as it was."),
@@ -2269,7 +2298,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "review_answer",
-        "description": "Use it to submit one review round with every finding in comments and an optional summary in note. As a reviewer bot, use one call with comment, approve or request_changes. When relaying the user's chat feedback, collect it into one review_answer call with comments so the author hears it in one turn. As an agent in a conversation, record an answer only when the user gave it in this conversation (approve when they approved the work or told you to merge it, request_changes when they asked for changes, close when the work is dropped or replaced), with their words quoted in note. As the author, use review_comment to resolve threads without text when you make the requested change. Leave a brief reply only when you have something to discuss. Use request_review for one short update on the round. As a bot, you hear the operator's answer to a review you requested as a message: hand what needs doing to your agent (thread_send), and when it completes again call request_review with the ticket. After you squash-merged an approved review's branch into its base branch as one commit (or the user told you to merge it without a review), report it with verdict merged and the commit: the review is then over and its ticket done. Until Agent Hub has pinned the diff of the last request_review, approve and merged return an error saying so: try again once it's pinned. Unless the user told you to merge without a review, don't merge work whose conflict resolution the reviewer hasn't seen: rebase, commit and call request_review again instead.",
+        "description": "Use it to submit one review round with every finding in comments and an optional summary in note. As a reviewer bot, use one call with comment, approve or request_changes. When relaying the user's chat feedback, collect it into one review_answer call with comments so the author hears it in one turn. As an agent in a conversation, record an answer only when the user gave it in this conversation (approve when they approved the work or told you to merge it, request_changes when they asked for changes, close when the work is dropped or replaced), with their words quoted in note. As the author, use review_comment to resolve threads without text when you make the requested change. Leave a brief reply only when you have something to discuss. Use request_review for one short update on the round. As a bot, you hear the operator's answer to a review you requested as a message: hand what needs doing to your agent (thread_send), and when it completes again call request_review with the ticket. After you squash-merged an approved review's branch into its base branch as one commit (or the user told you to merge it without a review), report it with verdict merged and the commit: the review is then over and its ticket done. Until Agent Hub has pinned the diff of the last request_review, approve and merged return an error saying so: try again once it's pinned. Unless the user told you to merge without a review, don't merge work whose conflict resolution the reviewer hasn't seen: rebase, commit and call request_review again instead. On a pull request from GitHub, your answer stays in Agent Hub; set for_operator only when the operator asked you to post it on GitHub, for example \"review this PR for me, then post your comments\": the whole round then goes as one review from the operator. Merging and closing a pull request is the operator's alone. No effect on a review that isn't from GitHub.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2277,6 +2306,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                 "verdict": { "type": "string", "enum": ["comment", "approve", "request_changes", "close", "merged"] },
                 "note": id("What goes with the answer. Recording the user's answer: their words, quoted. Closing: why."),
                 "commit": id("For merged: the id of the one commit the work became on the base branch."),
+                "for_operator": { "type": "boolean", "description": "Post the round on the pull request in GitHub as the operator, as one review. Only when the operator asked for it; otherwise leave it out. No effect on a review that isn't from GitHub." },
                 "comments": {
                     "type": "array",
                     "description": "All feedback in this round. Give a path for a file or line comment, a thread number for a reply, or just text for the review as a whole.",
@@ -2884,6 +2914,32 @@ mod tests {
             call,
             Call::Change { id: Some(TaskId(4)), changes: vec![Change::CommentForOperator("Post it".into())] }
         );
+        let Call::ReviewComment { for_operator, .. } =
+            parse("review_comment", &json!({"review": "q1", "text": "Post it", "for_operator": true})).unwrap()
+        else {
+            panic!("a review comment")
+        };
+        assert!(for_operator);
+        let Call::ReviewComment { for_operator, .. } =
+            parse("review_comment", &json!({"review": "q1", "text": "Local"})).unwrap()
+        else {
+            panic!("a review comment")
+        };
+        assert!(!for_operator);
+        let Call::ReviewAnswer { for_operator, .. } =
+            parse("review_answer", &json!({"review": "q1", "verdict": "comment", "note": "x", "for_operator": true}))
+                .unwrap()
+        else {
+            panic!("a review answer")
+        };
+        assert!(for_operator);
+        let tools = definitions(ToolRole::Bot);
+        for name in ["review_comment", "review_answer"] {
+            let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+            assert_eq!(tool["inputSchema"]["properties"]["for_operator"]["type"], "boolean");
+            let description = tool["description"].as_str().unwrap();
+            assert!(description.contains("for_operator") && description.contains("GitHub"), "{name}");
+        }
         let call = parse("task_comment", &json!({"id": "t4", "text": "Local"})).unwrap();
         assert_eq!(call, Call::Change { id: Some(TaskId(4)), changes: vec![Change::Comment("Local".into())] });
         let call = parse("task_complete", &json!({"id": "t4", "outcome": "Done on fix-login"})).unwrap();
