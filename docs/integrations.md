@@ -309,7 +309,7 @@ action also queues the effect, so the two commit together.
 | --- | --- | --- |
 | `linear` | `issue.update` (one field each: title, description, state, assignee, priority, labels, project, parent) | `Op::Edit`, `Op::SetStatus`, `Op::Assign`, … on a ticket with a Linear `remote`, through `Tx::sync_field_effect` |
 | `linear` | `issue.create` | Creating in Linear, or moving a local ticket there |
-| `linear` | `comment.create`, `comment.update` | `Op::Comment` |
+| `linear` | `comment.create`, `comment.update` | `Op::Comment` by the operator, and `Op::CommentForOperator` by a bot or agent (`Change::Comment.for_operator`); a bot's or agent's plain comment queues nothing. An edit follows the comment's own `remote` |
 | `linear` | `project.create`, `project.update` (one field each), `document.create`, `document.update` | Project and document ops |
 | `linear` | `project_update.post`, `project_update.edit`, `project_update.delete` (`projectUpdateCreate`, `projectUpdateUpdate`, `projectUpdateDelete`) | `ProjectUpdateAction`, on a hosted project's update (AH-247; local for now) |
 | `github` | `pr.comment` | A comment in the Overview box (`ReviewChange::Comment`) |
@@ -626,7 +626,7 @@ parent; labels follow with ticket 7.
 
 - **Move to Linear…** in a ticket's menu (team picker). Sets `remote`, queues `issue.create` with
   the title, description, status, priority and labels, then `comment.create` for the operator's
-  comments. `AH-155` stays as an alias, so every link, branch name and bot memory that says
+  comments and those a bot or agent posted for them (the others stay local). `AH-155` stays as an alias, so every link, branch name and bot memory that says
   `AH-155` still opens it. (Built: the row keeps its id and gains `remote` and the alias, which
   keeps every reference valid without a rename pass; Keep as local doesn't write a history entry.) Its history, plan, files and threads stay as
   they are, locally.
@@ -729,9 +729,15 @@ disabled controls say why on hover.
 1. **First Linear import:** every open issue of the chosen teams, plus those closed in the last 90
    days; an older one is fetched when something refers to it. Everything changed after connecting
    syncs regardless.
-2. **Agents' and bots' words:** everything an agent or bot writes on a hosted item (comments,
-   thread replies, verdicts) is sent, posted under the connected account **without a prefix**,
-   on Linear and GitHub alike.
+2. **Agents' and bots' words:** what an agent or bot writes on a hosted item (thread replies,
+   verdicts) is sent, posted under the connected account **without a prefix**, on GitHub. On
+   Linear (Dec 15, AH-305) a bot is an extension of the operator, so what bots and agents do
+   locally doesn't show there as their own activity: their comments stay in Agent Hub unless the
+   operator asked for one to be posted. `task_comment` takes `for_operator: true` for that; the
+   comment goes to Linear as the operator (the connection's key is theirs), and here it stays the
+   bot's, marked "Posted to Linear for you". Its replies and edits follow its own `remote`. Status,
+   priority, parent and the rest still push as the operator, and a bot assigned to a Linear ticket
+   is its local `delegate` while Linear keeps the operator as assignee (section 5).
 3. **Blocked and In review on a Linear ticket:** local statuses there, unless the team's map names
    a state for them.
 4. **A ticket in a project of another host:** allowed, kept locally and not sent.

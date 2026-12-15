@@ -271,6 +271,7 @@ fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused>
         | Op::ReviewMerged { .. }
         | Op::Continue { .. }
         | Op::Comment { .. }
+        | Op::CommentForOperator { .. }
         | Op::SetWatch { .. }
         | Op::SetWatcher { .. }
         | Op::AddFiles { .. }

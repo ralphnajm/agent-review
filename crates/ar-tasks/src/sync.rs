@@ -1721,7 +1721,7 @@ mod tests {
         let comment = |at: i64, text: String| Entry {
             at,
             actor: Actor::Operator,
-            change: Change::Comment { remote: None, text },
+            change: Change::Comment { remote: None, text, for_operator: false },
         };
         let history: Vec<Entry> = (0..10).map(|n| comment(n, format!("Note {n}: {}", "x".repeat(900)))).collect();
         let text = task_message(&tasks, id, &FileStore::new("/data/tasks"), &history).unwrap();

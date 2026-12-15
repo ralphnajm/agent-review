@@ -47,6 +47,10 @@ pub enum Change {
         /// Its identity on the ticket's host, once it's there.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         remote: Option<crate::remote::RemoteId>,
+        /// A bot's or agent's comment posted to the host as the operator, because
+        /// the operator asked for it. Others by them stay local.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        for_operator: bool,
     },
     /// Someone started or stopped watching it: `party`, or (when none) whoever did it.
     Watching {

@@ -1192,8 +1192,9 @@ impl WorkspaceView {
         let time = relative_time(now(), entry.at);
         let avatar = self.actor_avatar(&entry.actor, cx);
         match &entry.change {
-            Change::Comment { text, .. } => {
+            Change::Comment { text, for_operator, remote } => {
                 let n = row.n;
+                let for_you = *for_operator && remote.is_some();
                 let editing = self.page(host).comment_edit.as_ref().filter(|(editing, _)| *editing == n);
                 let editable = can_edit_comment(task, entry) && self.hosted_edit_reason(task, cx).is_none();
                 let body = if let Some((_, input)) = editing {
@@ -1245,6 +1246,17 @@ impl WorkspaceView {
                                     .text_color(theme.muted_foreground)
                                     .child(SharedString::from(time)),
                             )
+                            .when(for_you, |header| {
+                                header.child(
+                                    div()
+                                        .id(SharedString::from(format!("comment-posted-{n}")))
+                                        .role(gpui::Role::Label)
+                                        .aria_value("Posted to Linear for you")
+                                        .text(Text::Xs, cx)
+                                        .text_color(theme.muted_foreground)
+                                        .child("· Posted to Linear for you"),
+                                )
+                            })
                             .when(editable, |header| {
                                 let text = text.clone();
                                 header.child(div().flex_1()).child(

@@ -701,7 +701,7 @@ fn store_comments(
             if let Some(entry) = known {
                 let accept = host != Host::Linear || apply_comment_body(tx, entry, &comment.body)?;
                 let mut edited = entry.clone();
-                if let Change::Comment { text, remote } = &mut edited.entry.change {
+                if let Change::Comment { text, remote, .. } = &mut edited.entry.change {
                     if accept {
                         text.clone_from(&comment.body);
                     }
@@ -719,6 +719,7 @@ fn store_comments(
                 change: Change::Comment {
                     text: comment.body.clone(),
                     remote: Some(RemoteId { id: Some(comment.id.clone()), url: comment.url.clone() }),
+                    for_operator: false,
                 },
             });
         }

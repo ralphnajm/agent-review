@@ -190,6 +190,13 @@ pub enum Op {
         id: TaskId,
         text: String,
     },
+    /// A comment a bot or agent posts to the ticket's host as the operator, at
+    /// their request. It is a plain [`Op::Comment`] for the operator and for
+    /// tickets with no host.
+    CommentForOperator {
+        id: TaskId,
+        text: String,
+    },
     /// Start or stop the acting bot or thread's subscription.
     SetWatch {
         id: TaskId,
@@ -373,6 +380,7 @@ impl Op {
             | Self::Start { id, .. }
             | Self::StartPlanning { id, .. }
             | Self::Comment { id, .. }
+            | Self::CommentForOperator { id, .. }
             | Self::SetWatch { id, .. }
             | Self::SetWatcher { id, .. }
             | Self::AddFiles { id, .. }
@@ -933,6 +941,12 @@ impl Run<'_> {
                 self.task(id)?;
                 let text = non_empty(&text, "The comment is empty")?;
                 self.comment(id, text);
+                Ok(())
+            }
+            Op::CommentForOperator { id, text } => {
+                self.task(id)?;
+                let text = non_empty(&text, "The comment is empty")?;
+                self.comment_as(id, text, !matches!(self.actor, Actor::Operator));
                 Ok(())
             }
             Op::SetWatch { id, watch } => self.set_watch(id, watch),
@@ -1627,7 +1641,7 @@ impl Run<'_> {
             let outcome = Some(text.clone());
             let from = std::mem::replace(&mut self.task_mut(id).outcome, outcome.clone());
             self.set(id, Field::Outcome, &from, &outcome);
-            self.record(id, Change::Comment { remote: None, text });
+            self.record(id, Change::Comment { remote: None, text, for_operator: false });
         }
         self.move_to(id, Status::Done, Some(cause));
     }
@@ -1921,10 +1935,14 @@ impl Run<'_> {
     /// its owner hears it and moves it on ([`Applied::answered`]); a comment
     /// that isn't an answer but asks someone makes it wait on them again.
     fn comment(&mut self, id: TaskId, text: String) {
+        self.comment_as(id, text, false);
+    }
+
+    fn comment_as(&mut self, id: TaskId, text: String, for_operator: bool) {
         let own = self.actor.party();
         let mentioned = crate::mentions::parties(&text);
         let asks: Vec<Party> = mentioned.iter().filter(|party| Some(*party) != own.as_ref()).cloned().collect();
-        self.record(id, Change::Comment { remote: None, text });
+        self.record(id, Change::Comment { remote: None, text, for_operator });
         let task = self.task_mut(id);
         let responded = own.filter(|party| task.asked.contains(party));
         task.asked.retain(|party| Some(party) != responded.as_ref());

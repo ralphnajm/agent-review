@@ -742,7 +742,7 @@ fn moving_a_hosted_ticket_to_planning_queues_the_teams_planning_state_when_it_ha
 }
 
 #[test]
-fn bot_and_agent_comments_are_unprefixed_and_a_lost_ack_does_not_duplicate_a_comment() {
+fn bot_and_agent_comments_for_the_operator_are_unprefixed_and_a_lost_ack_does_not_duplicate_a_comment() {
     use super::linear_edits::{CommentCreate, LinearEditAction};
     use crate::{Op, Role, TaskAction, ThreadRef};
 
@@ -756,7 +756,7 @@ fn bot_and_agent_comments_are_unprefixed_and_a_lost_ack_does_not_duplicate_a_com
     ];
     for role in roles {
         let actor = crate::data::actor(&role);
-        let post = TaskAction::new(role, Op::Comment { id, text: "Plain comment".into() });
+        let post = TaskAction::new(role, Op::CommentForOperator { id, text: "Plain comment".into() });
         let result = hub.apply(&actor, &post).unwrap();
         let effect = &result.effects[0];
         assert_eq!(effect.kind, "comment.create");
@@ -769,7 +769,8 @@ fn bot_and_agent_comments_are_unprefixed_and_a_lost_ack_does_not_duplicate_a_com
         store(&hub, pulled);
         let row = hub.read(|read| read.get::<HistoryEntry>(&create.entry)).unwrap().unwrap();
         assert!(matches!(row.entry.actor, Actor::Agent { .. } | Actor::Bot { .. }));
-        assert!(matches!(row.entry.change, Change::Comment { remote: Some(ref remote), .. }
+        // Pulled back, it stays the bot's or agent's and keeps its mark.
+        assert!(matches!(row.entry.change, Change::Comment { remote: Some(ref remote), for_operator: true, .. }
             if remote.id.as_deref() == Some(remote_id.to_string().as_str())));
         let change = LinearEditAction::EditComment { task: id, n: row.n, body: "Changed comment".into() };
         let result = hub.apply(&DataActor::Operator, &change).unwrap();
@@ -779,6 +780,77 @@ fn bot_and_agent_comments_are_unprefixed_and_a_lost_ack_does_not_duplicate_a_com
     }
     let task = task_of(&hub, "i-1");
     assert_eq!(history(&hub, &task).iter().filter(|entry| matches!(entry.change, Change::Comment { .. })).count(), 2);
+}
+
+#[test]
+fn bot_and_agent_comments_stay_local_unless_posted_for_the_operator() {
+    use crate::{Op, Role, TaskAction, ThreadRef};
+
+    let hub = hub();
+    enable_team(&hub);
+    store(&hub, page(vec![ticket("i-1", "WW-1", "s-todo")]));
+    let id = task_of(&hub, "i-1").id;
+    let agent = Role::Agent { thread: ThreadRef { id: "test-agent".into(), repo: "/work/demo".into() } };
+    let say = |role: Role, op: Op| {
+        let actor = crate::data::actor(&role);
+        hub.apply(&actor, &TaskAction::new(role, op)).unwrap()
+    };
+    let comment = |text: &str| Op::Comment { id, text: text.into() };
+    let for_operator = |text: &str| Op::CommentForOperator { id, text: text.into() };
+    let bot = || Role::Bot { id: "hubie".into() };
+
+    // Their own comments queue nothing and carry no link.
+    for role in [bot(), agent.clone(), Role::App] {
+        let applied = say(role, comment("Local only"));
+        assert_eq!(applied.effects.len(), 0);
+    }
+    // The operator's go, flag or not; the flag isn't stored for them.
+    assert_eq!(say(Role::Operator, comment("Mine")).effects[0].kind, "comment.create");
+    let own = say(Role::Operator, for_operator("Mine too"));
+    assert_eq!(own.effects[0].kind, "comment.create");
+    // Asked for, theirs go too, as the operator.
+    for role in [bot(), agent] {
+        assert_eq!(say(role, for_operator("Post this")).effects[0].kind, "comment.create");
+    }
+    let task = task_of(&hub, "i-1");
+    let rows: Vec<_> = history(&hub, &task)
+        .into_iter()
+        .filter_map(|entry| match entry.change {
+            Change::Comment { text, for_operator, remote } => Some((entry.actor, text, for_operator, remote.is_some())),
+            _ => None,
+        })
+        .collect();
+    let flags: Vec<_> = rows.iter().map(|(_, text, flag, _)| (text.as_str(), *flag)).collect();
+    assert_eq!(
+        flags,
+        [
+            ("Local only", false),
+            ("Local only", false),
+            ("Local only", false),
+            ("Mine", false),
+            ("Mine too", false),
+            ("Post this", true),
+            ("Post this", true),
+        ]
+    );
+    assert!(matches!(rows[5].0, Actor::Bot { .. }) && matches!(rows[6].0, Actor::Agent { .. }));
+    assert!(rows.iter().all(|(_, _, _, linked)| !linked), "nothing is linked before Linear answers");
+    assert_eq!(hub.pending_effects("linear").unwrap().len(), 4);
+}
+
+#[test]
+fn a_comment_without_the_flag_reads_as_local_and_the_flag_is_written_only_when_set() {
+    let mut json =
+        serde_json::to_value(Change::Comment { text: "Hi".into(), remote: None, for_operator: true }).unwrap();
+    assert_eq!(json["for_operator"], true);
+    json.as_object_mut().unwrap().remove("for_operator");
+    let old: Change = serde_json::from_value(json).unwrap();
+    assert_eq!(old, Change::Comment { text: "Hi".into(), remote: None, for_operator: false });
+    let plain = serde_json::to_string(&old).unwrap();
+    assert!(!plain.contains("for_operator"), "{plain}");
+    let marked =
+        serde_json::to_string(&Change::Comment { text: "Hi".into(), remote: None, for_operator: true }).unwrap();
+    assert!(marked.contains("\"for_operator\":true"), "{marked}");
 }
 
 #[test]

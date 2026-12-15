@@ -14,11 +14,13 @@ notes of its GitHub release.
 - Rename in a chat's right-click menu in Conversations edits its name in place (Enter saves, Escape cancels, an empty name is refused), and agents can rename a chat with the new `thread_rename` tool.
 - Create a ticket in Linear: New ticket has a host chip beside the repo (Local or a Linear team), and `task_create` takes `host: "linear"` and `team`. The ticket shows at once and gets its Linear key when Linear answers; if Linear refuses it, the toast offers Keep as local.
 - Move to Linear… on a local ticket's page or board menu creates it in Linear with its comments; its AH key keeps opening it.
+- `task_comment` takes `for_operator` for a comment you asked an agent or bot to post on a Linear ticket: it goes to Linear as you and shows here as the bot's, marked "Posted to Linear for you".
 - A bot on a Linear ticket works for you as its delegate: Linear keeps you as the assignee and is never told about the bot. The assignee picker groups teammates and bots on Linear tickets.
 - Project updates, as in Linear: a project's page has an Updates section where you post a written update with a health (On track, At risk, Off track), then edit or delete it from its menu (the toast after a delete has Undo). The latest update's health shows on the project's page and in the Projects list. Agents and bots get `project_update_post`, `project_update_edit`, `project_update_list` and `project_update_delete`, and `project_get` includes the latest update and the health.
 
 ### Changed
 
+- Comments by agents and bots on a Linear ticket stay in Agent Hub; only yours go to Linear, unless you asked for one to be posted for you. Moving a local ticket to Linear sends the same.
 - Linear ticket keys and GitHub pull request keys in chats, ticket text and comments now link to their tickets and reviews when Agent Hub has them; other look-alikes such as `ISO-9001` stay plain text.
 - A review says how many commits its branch is behind the target, instead of the local branch being behind its remote, and tells its author once each time the target moves, so they can rebase.
 - Your own comments on a review no longer show as a card in the author's chat; the agent still receives them.

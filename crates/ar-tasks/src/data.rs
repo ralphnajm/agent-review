@@ -284,7 +284,7 @@ impl Action for TaskAction {
             Op::Detach { .. } => "task.detach",
             Op::Start { .. } => "task.start",
             Op::StartPlanning { .. } => "task.start_planning",
-            Op::Comment { .. } => "task.comment",
+            Op::Comment { .. } | Op::CommentForOperator { .. } => "task.comment",
             Op::SetWatch { .. } => "task.set_watch",
             Op::SetWatcher { .. } => "task.set_watcher",
             Op::AddFiles { .. } => "task.add_files",

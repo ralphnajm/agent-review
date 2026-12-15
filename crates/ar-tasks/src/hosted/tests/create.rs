@@ -382,3 +382,21 @@ fn what_isnt_sent_to_linear_is_refused_and_working_on_a_ticket_is_allowed() {
     assert!(run(&hub, Op::SetWatcher { id: one, party: Party::Person { id: "x".into() }, watch: true }).is_err());
     assert!(run(&hub, Op::Complete { id: one, outcome: "Done".into() }).is_ok());
 }
+
+#[test]
+fn moving_a_local_ticket_sends_the_operators_comments_and_those_posted_for_them_only() {
+    let hub = connected();
+    let (id, _) = make(&hub, NewTask { title: "Local one".into(), purpose: "Why".into(), ..NewTask::default() });
+    let bot = Role::Bot { id: "hubie".into() };
+    let say = |role: &Role, op: Op| hub.apply(&crate::data::actor(role), &TaskAction::new(role.clone(), op)).unwrap();
+    say(&Role::Operator, Op::Comment { id, text: "Mine".into() });
+    say(&bot, Op::Comment { id, text: "Bot's own".into() });
+    say(&bot, Op::CommentForOperator { id, text: "Asked for".into() });
+    let moved = hub
+        .apply(&DataActor::Operator, &LinearEditAction::MoveToLinear { task: id, team: "workgenius".into() })
+        .unwrap();
+    assert_eq!(
+        moved.effects[1..].iter().map(|effect| effect.payload["body"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["Mine", "Asked for"]
+    );
+}

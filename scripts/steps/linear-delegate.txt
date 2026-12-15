@@ -33,3 +33,22 @@ sh python3 scripts/mcp-call.py "hello hubie" task_create '{"title": "Made by Hub
 within 60 entity task "title=Made by Hubie" remote.key=WW-77 delegate.id=hubie
 sh grep -q IssueCreate "$XDG/state/linear-mutations.jsonl"
 sql SELECT count(*) FROM outbox WHERE instr(payload, 'hubie') > 0 => 0
+# What the bot says stays in Agent Hub: no comment is queued and none reaches Linear.
+sh python3 scripts/mcp-call.py "hello hubie" task_comment '{"id": "h1", "text": "Bot note stays here"}'
+sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.text') = 'Bot note stays here' AND json_extract(body, '$.actor.type') = 'bot' AND json_extract(body, '$.change.remote') IS NULL => 1
+sql SELECT count(*) FROM outbox WHERE kind = 'comment.create' => 0
+sh ! grep -q CommentCreate "$XDG/state/linear-mutations.jsonl"
+# Asked to post it for the operator, it goes to Linear as them, and stays the bot's here.
+sh python3 scripts/mcp-call.py "hello hubie" task_comment '{"id": "h1", "text": "Posted for you", "for_operator": true}'
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.text') = 'Posted for you' AND json_extract(body, '$.actor.type') = 'bot' AND json_extract(body, '$.change.for_operator') = 1 AND json_extract(body, '$.change.remote.id') IS NOT NULL => 1
+sh test "$(grep -c CommentCreate "$XDG/state/linear-mutations.jsonl")" = 1
+sh grep -q 'Posted for you' "$XDG/state/linear-mutations.jsonl"
+sh ! grep -q 'Bot note stays here' "$XDG/state/linear-mutations.jsonl"
+click Tasks
+click All tickets
+click WW-1 Sync the board
+settled
+scroll 700 500 20
+settled
+shot posted-for-you
+text Posted to Linear for you

@@ -504,8 +504,19 @@ pub(crate) fn resolve_new_host(
     Ok(())
 }
 
+/// Whether a comment goes to Linear: the operator's own do, and so do a bot's or
+/// agent's that the operator asked to have posted. The rest stay local.
+fn sent_to_host(actor: &crate::Actor, for_operator: bool) -> bool {
+    for_operator || matches!(actor, crate::Actor::Operator)
+}
+
 pub(crate) fn queue_comment(tx: &mut Tx<'_>, task: &Task, entry: &HistoryEntry) -> Result<(), Refused> {
-    let (Some(remote), Change::Comment { text, .. }) = (remote(task), &entry.entry.change) else { return Ok(()) };
+    let (Some(remote), Change::Comment { text, for_operator, .. }) = (remote(task), &entry.entry.change) else {
+        return Ok(());
+    };
+    if !sent_to_host(&entry.entry.actor, *for_operator) {
+        return Ok(());
+    }
     require_connection(&tx.read(), task)?;
     let effect = CommentCreate {
         task: task.id,
@@ -697,7 +708,7 @@ fn edit_comment(tx: &mut Tx<'_>, id: TaskId, n: u64, body: &str) -> Result<(), R
         .map_err(invalid)?
         .filter(|entry| can_edit_comment(&task, &entry.entry))
         .ok_or_else(|| Refused::NotAllowed("Only comments posted by this account can be edited".into()))?;
-    let Change::Comment { text, remote: Some(comment) } = &mut entry.entry.change else { return Ok(()) };
+    let Change::Comment { text, remote: Some(comment), .. } = &mut entry.entry.change else { return Ok(()) };
     let value = body.trim().to_owned();
     if value.is_empty() {
         return Err(Refused::Invalid("A comment needs text".into()));

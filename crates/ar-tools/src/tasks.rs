@@ -347,6 +347,8 @@ pub enum Change {
         thread: Option<String>,
     },
     Comment(String),
+    /// A comment to post on the ticket's host as the operator, at their request.
+    CommentForOperator(String),
     Watch(bool),
     Complete(String),
 }
@@ -375,6 +377,7 @@ impl Change {
             Self::Attach { thread: linked, executing } => Op::Attach { id, thread: thread(linked)?, executing },
             Self::Detach { thread: linked } => Op::Detach { id, thread: thread(linked)? },
             Self::Comment(text) => Op::Comment { id, text },
+            Self::CommentForOperator(text) => Op::CommentForOperator { id, text },
             Self::Watch(watch) => Op::SetWatch { id, watch },
             Self::Complete(outcome) => Op::Complete { id, outcome },
         })
@@ -614,6 +617,7 @@ fn answer(
             for change in &changes {
                 let (Change::Edit(Edit { purpose: Some(text), .. })
                 | Change::Comment(text)
+                | Change::CommentForOperator(text)
                 | Change::Status { comment: Some(text), .. }) = change
                 else {
                     uploads.push(None);
@@ -874,6 +878,12 @@ fn apply_change(
         }
         (Change::Comment(_), Some(upload)) if files.is_empty() => Op::Comment { id, text: said(upload) },
         (Change::Comment(_), Some(upload)) => Op::AddFiles { id, files, comment: Some(said(upload)) },
+        (Change::CommentForOperator(_), Some(upload)) => {
+            if !files.is_empty() {
+                base.apply(role, Op::AddFiles { id, files, comment: None })?;
+            }
+            Op::CommentForOperator { id, text: said(upload) }
+        }
         (change, _) => change.op(id, repo, Some(caller)).map_err(|err| format!("{err:#}"))?,
     };
     let blocking = matches!(op, Op::SetStatus { status: Status::Blocked, .. });
@@ -1069,7 +1079,12 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
         }
         "task_comment" => {
             let text = args.text("text").context("text is missing")?.to_owned();
-            Call::Change { id, changes: vec![Change::Comment(text)] }
+            let change = if args.flag("for_operator").unwrap_or(false) {
+                Change::CommentForOperator(text)
+            } else {
+                Change::Comment(text)
+            };
+            Call::Change { id, changes: vec![change] }
         }
         "task_pause" => {
             Call::Pause { id, reason: args.text("reason").map(str::to_owned), until: pause_until(arguments, now())? }
@@ -2075,10 +2090,10 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_comment",
-            "description": "Adds a comment to a task's history for the operator (the person using Agent Hub) to read. Comments are between people and agents: a ticket's agent starts with the comments already on it, and while it works gets those of the operator and of the bot the ticket is assigned to; the agents waiting on the task get the operator's, and the people and bots watching it hear everyone's. Other comments (an agent's, another bot's) reach no agent, so reach another agent with thread_send instead. Use it to tell the operator something about a task: a finding, a question, a change of plan. Mention someone with @ and their name to ask them: @you for the operator, or a bot by its name or id (@hubie); they hear of it, and when the task is blocked waiting on them, their comment answers it: its owner hears the answer and moves it on, unless they move it back themselves when their answer settles it. ".to_owned() + &embeds("the text"),
+            "description": "Adds a comment to a task's history for the operator (the person using Agent Hub) to read. Comments are between people and agents: a ticket's agent starts with the comments already on it, and while it works gets those of the operator and of the bot the ticket is assigned to; the agents waiting on the task get the operator's, and the people and bots watching it hear everyone's. Other comments (an agent's, another bot's) reach no agent, so reach another agent with thread_send instead. Use it to tell the operator something about a task: a finding, a question, a change of plan. Mention someone with @ and their name to ask them: @you for the operator, or a bot by its name or id (@hubie); they hear of it, and when the task is blocked waiting on them, their comment answers it: its owner hears the answer and moves it on, unless they move it back themselves when their answer settles it. On a ticket synced with Linear, your comment stays in Agent Hub: it isn't posted there. Set for_operator to true only when the operator asked you to post the comment on the ticket in Linear; it then appears there as the operator and here as yours with a mark saying so. ".to_owned() + &embeds("the text"),
             "inputSchema": {
                 "type": "object",
-                "properties": { "id": id(own), "text": id("The comment.") },
+                "properties": { "id": id(own), "text": id("The comment."), "for_operator": { "type": "boolean", "description": "Post the comment on the ticket in Linear as the operator. Only when the operator asked for it; otherwise leave it out. No effect on a ticket that isn't in Linear." } },
                 "required": ["text"],
             },
         }),
@@ -2864,6 +2879,13 @@ mod tests {
             call,
             Call::Change { id: None, changes: vec![Change::Block(TaskId(2)), Change::Comment("Needs a key".into())] }
         );
+        let call = parse("task_comment", &json!({"id": "t4", "text": "Post it", "for_operator": true})).unwrap();
+        assert_eq!(
+            call,
+            Call::Change { id: Some(TaskId(4)), changes: vec![Change::CommentForOperator("Post it".into())] }
+        );
+        let call = parse("task_comment", &json!({"id": "t4", "text": "Local"})).unwrap();
+        assert_eq!(call, Call::Change { id: Some(TaskId(4)), changes: vec![Change::Comment("Local".into())] });
         let call = parse("task_complete", &json!({"id": "t4", "outcome": "Done on fix-login"})).unwrap();
         assert_eq!(
             call,
