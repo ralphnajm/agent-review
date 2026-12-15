@@ -163,14 +163,6 @@ fn compare(repo: &Repo, branch: &str, target: Option<&str>) -> Result<Pinned> {
     })
 }
 
-/// How far a review's base branch is behind the remote-tracking branch it follows.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Behind {
-    /// The remote-tracking branch, such as `origin/main`.
-    pub upstream: String,
-    pub commits: usize,
-}
-
 impl Repo {
     /// Local branches to suggest when a new review did not name its target.
     pub fn review_targets(&self) -> Result<Vec<String>> {
@@ -230,23 +222,36 @@ impl Repo {
             .is_ok_and(|status| status.success())
     }
 
-    /// The current committed three-dot comparison of `branch` with the local
-    /// branch the review merges into ([`Repo::review_base_branch`] of `target`).
+    /// The current committed three-dot comparison of `branch` with the newest
+    /// tip of the local branch the review merges into
+    /// ([`Repo::review_base_branch`] of `target`, see [`Repo::review_target`]):
+    /// where the branch left it, and the branch's head.
     pub fn review_range(&self, branch: &str, target: &str) -> Result<(String, String)> {
         let base = self.review_base_branch(Some(target))?;
         let (target_tip, head) = self.review_tips(branch, &base)?;
         Ok((self.merge_base(&target_tip, &head)?, head))
     }
 
-    /// The tips of the local target and head branches, in that order.
+    /// The newest tip of the target and the head branch's, in that order.
     pub fn review_tips(&self, branch: &str, local_target: &str) -> Result<(String, String)> {
-        Ok((self.resolve(&format!("refs/heads/{local_target}"))?, self.resolve(&format!("refs/heads/{branch}"))?))
+        Ok((self.review_target(local_target)?.0, self.resolve(&format!("refs/heads/{branch}"))?))
     }
 
-    /// How far local `branch` is behind its remote-tracking branch (its
-    /// upstream, or else `origin/<branch>`) when it's strictly behind: the
-    /// remote has commits it doesn't, and it has none of its own.
-    pub fn behind(&self, branch: &str) -> Option<Behind> {
+    /// The newest tip of local target branch `local_target` and the ref it's
+    /// read from: its remote-tracking branch when the local one is strictly
+    /// behind it (a fetch moved the remote on), else the local branch itself.
+    /// A review compares with this tip so it shows only its own branch's
+    /// changes; approving still squashes into the local branch.
+    pub fn review_target(&self, local_target: &str) -> Result<(String, String)> {
+        let local = format!("refs/heads/{local_target}");
+        let reference = self.upstream_ahead(local_target).unwrap_or(local);
+        Ok((self.resolve(&reference)?, reference))
+    }
+
+    /// The remote-tracking branch of local `branch` (its upstream, or else
+    /// `origin/<branch>`) when `branch` is strictly behind it: the remote has
+    /// commits it doesn't, and it has none of its own.
+    fn upstream_ahead(&self, branch: &str) -> Option<String> {
         let local = format!("refs/heads/{branch}");
         let upstream = self
             .command()
@@ -261,10 +266,14 @@ impl Repo {
         if self.resolve(&local).ok()? == self.resolve(&upstream).ok()? || !self.is_ancestor(&local, &upstream) {
             return None;
         }
-        let count = self.command().args(["rev-list", "--count", &format!("{local}..{upstream}")]).output().ok()?;
-        let commits = String::from_utf8_lossy(&count.stdout).trim().parse().ok()?;
-        let upstream = upstream.strip_prefix("refs/remotes/").unwrap_or(&upstream).to_owned();
-        Some(Behind { upstream, commits })
+        Some(upstream)
+    }
+
+    /// How many commits `target_tip` has that `head` doesn't; none at 0.
+    pub fn behind_target(&self, head: &str, target_tip: &str) -> Option<usize> {
+        let count = self.command().args(["rev-list", "--count", &format!("{head}..{target_tip}")]).output().ok()?;
+        let commits: usize = String::from_utf8_lossy(&count.stdout).trim().parse().ok()?;
+        (commits > 0).then_some(commits)
     }
 }
 
@@ -597,7 +606,7 @@ mod tests {
         assert_eq!(pin(&info, "origin/HEAD").unwrap(), snapshot);
         let repo = Repo::discover(root).unwrap();
         assert_eq!(repo.review_base_branch(Some("origin/main")).unwrap(), "main");
-        assert_eq!(repo.behind("main"), None, "ahead isn't behind");
+        assert_eq!(repo.review_target("main").unwrap().0, main, "ahead keeps the local tip");
         assert!(pin(&info, "main~0").is_err());
         assert!(pin(&info, "missing").is_err());
 
@@ -611,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    fn a_local_branch_behind_the_remote_is_still_what_reviews_compare_with_and_follow() {
+    fn a_branch_cut_from_the_remote_is_reviewed_as_only_its_own_commits_when_local_main_is_behind() {
         let (dir, old_main, _) = repo();
         let root = dir.path();
         git(root, &["checkout", "-q", "--detach", &old_main]);
@@ -624,29 +633,68 @@ mod tests {
 
         let snapshot = pin(&info, "main").unwrap();
         assert_eq!(snapshot.base_branch.as_deref(), Some("main"));
-        assert_eq!((snapshot.base.as_str(), snapshot.head.as_str()), (old_main.as_str(), first.as_str()));
-        assert_eq!(paths(&snapshot), ["pulled.txt", "upstream.txt", "work.txt"]);
+        assert_eq!((snapshot.base.as_str(), snapshot.head.as_str()), (upstream.as_str(), first.as_str()));
+        assert_eq!(snapshot.target_tip, upstream);
+        assert_eq!(paths(&snapshot), ["work.txt"]);
+        assert_eq!(snapshot.commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["First change"]);
         let repo = Repo::discover(root).unwrap();
-        assert_eq!(repo.behind("main"), Some(Behind { upstream: "origin/main".into(), commits: 2 }));
+        assert_eq!(repo.review_target("main").unwrap(), (upstream.clone(), "refs/remotes/origin/main".into()));
+        assert_eq!(repo.behind_target(&first, &upstream), None);
 
+        // The live range follows, and so do later commits.
         let second = commit(root, "follow-up.txt", "second\n", "Second change");
-        std::fs::write(root.join("upstream.txt"), "uncommitted\n").unwrap();
-        let (base, head) = repo.review_range("review", "origin/main").unwrap();
-        assert_eq!((&base, &head), (&old_main, &second));
-        assert_eq!(snapshot.head, first);
+        assert_eq!(repo.review_range("review", "origin/main").unwrap(), (upstream.clone(), second.clone()));
+        assert_eq!(repo.review_range("review", "main").unwrap(), (upstream.clone(), second));
 
-        // Moving local main up to the first change removes it from the comparison, and main is
-        // no longer behind once it's ahead of the remote.
+        // Local main ahead of the remote, or diverged from it, keeps the local tip; so does no remote.
         git(root, &["update-ref", "refs/heads/main", &first]);
-        let (base, head) = repo.review_range("review", "main").unwrap();
-        assert_eq!(base, first);
-        assert_eq!(changes(root, &base, &head).unwrap().files[0].path, "follow-up.txt");
-        assert!(branch_landed(root, "review", "main", &old_main).is_none());
-        assert_eq!(repo.behind("main"), None);
-        // The remote's work alone doesn't land it: the review follows local main.
-        remote_main(root, &second);
-        assert!(branch_landed(root, "review", "main", &old_main).is_none());
-        assert_eq!(repo.behind("main").map(|behind| behind.commits), Some(1));
+        assert_eq!(repo.review_target("main").unwrap(), (first.clone(), "refs/heads/main".into()));
+        git(root, &["update-ref", "refs/heads/main", &old_main]);
+        let diverged = git(root, &["commit-tree", "-p", &old_main, "-m", "Local only", &format!("{old_main}^{{tree}}")]);
+        git(root, &["update-ref", "refs/heads/main", &diverged]);
+        assert_eq!(repo.review_target("main").unwrap().0, diverged);
+        git(root, &["update-ref", "-d", "refs/remotes/origin/main"]);
+        assert_eq!(repo.review_target("main").unwrap(), (diverged, "refs/heads/main".into()));
+    }
+
+    #[test]
+    fn a_branch_behind_the_target_reports_how_far_and_a_rebase_moves_the_base() {
+        let (dir, old_main, _) = repo();
+        let root = dir.path();
+        git(root, &["checkout", "-q", "-b", "review", &old_main]);
+        let first = commit(root, "work.txt", "first\n", "First change");
+        // The target moves on by two commits.
+        git(root, &["checkout", "-q", "main"]);
+        commit(root, "m1.txt", "m1\n", "Main one");
+        let main = commit(root, "m2.txt", "m2\n", "Main two");
+        git(root, &["checkout", "-q", "review"]);
+        let info = WorkspaceInfo::of(root);
+        let repo = Repo::discover(root).unwrap();
+
+        let snapshot = pin(&info, "main").unwrap();
+        assert_eq!((snapshot.base.as_str(), snapshot.head.as_str()), (old_main.as_str(), first.as_str()));
+        assert_eq!(paths(&snapshot), ["work.txt"]);
+        assert_eq!(snapshot.target_tip, main);
+        assert_eq!(repo.behind_target(&snapshot.head, &snapshot.target_tip), Some(2));
+
+        // After a rebase, the base is the new tip and nothing is behind.
+        git(root, &["rebase", "-q", "main"]);
+        let rebased = git(root, &["rev-parse", "HEAD"]);
+        assert_eq!(repo.review_range("review", "main").unwrap(), (main.clone(), rebased.clone()));
+        let again = pin(&info, "main").unwrap();
+        assert_eq!((again.base.as_str(), paths(&again)), (main.as_str(), vec!["work.txt"]));
+        assert_eq!(repo.behind_target(&rebased, &again.target_tip), None);
+    }
+
+    #[test]
+    fn a_branch_merged_on_the_remote_has_an_empty_range_against_it() {
+        let (dir, old_main, head) = repo();
+        let root = dir.path();
+        remote_main(root, &head);
+        git(root, &["update-ref", "refs/heads/main", &old_main]);
+        let repo = Repo::discover(root).unwrap();
+        let (base, tip) = repo.review_range("work", "main").unwrap();
+        assert_eq!((base, tip), (head.clone(), head));
     }
 
     #[test]

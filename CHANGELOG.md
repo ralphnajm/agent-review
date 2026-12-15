@@ -17,8 +17,13 @@ notes of its GitHub release.
 - Chats name themselves: after a chat's first reply, Agent Hub asks the chat's own agent CLI (Claude Code on Haiku, or Codex at low effort, with no tools and no MCP servers, and nothing saved as a session) for a title of about three to six words in the chat's language. It replaces the first line of your message as the chat's name in Conversations and History, and if the request fails or takes too long the first line stays. It happens once per chat, never after a rename, and not for a ticket's threads.
 - Rename in a chat's right-click menu in Conversations edits its name in place (Enter saves, Escape cancels, an empty name is refused), and agents can rename a chat with the new `thread_rename` tool.
 
+### Changed
+
+- A review says how many commits its branch is behind the target, instead of the local branch being behind its remote, and tells its author once each time the target moves, so they can rebase.
+
 ### Fixed
 
+- A local review compares with the target's newest tip, so it shows only its branch's changes even when your local copy of the target is behind its remote.
 - The updates icon in the status bar is the size of the agent icons beside it and lines up with them.
 - The voice recording strip's waveform runs across the whole width of the message box.
 

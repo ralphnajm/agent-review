@@ -58,7 +58,7 @@ use crate::ui::syntax;
 use ar_data::Entity as _;
 use ar_repo::diff::FileDiff;
 use ar_repo::files::FileChange;
-use ar_repo::pinned::{self, Behind};
+use ar_repo::pinned;
 use ar_store::git_content::{Content, ContentRequest, GitContentAction};
 use ar_store::threads::relative_time;
 use ar_store::ui_state::ReviewLayout;
@@ -257,8 +257,8 @@ struct Lands {
     /// The local branch it merges into.
     base: String,
     head: String,
-    /// How far `base` is behind its remote-tracking branch, while the review follows the branches.
-    behind: Option<Behind>,
+    /// How many commits of `base` the branch lacks, while the review follows the branches.
+    behind: Option<usize>,
     /// The files merging it into `base` would conflict on, as the git connector last found.
     conflicts: Option<Vec<String>>,
 }
@@ -270,7 +270,7 @@ impl Lands {
         let head = snapshot.branch.clone()?;
         let stored = snapshot.base_branch.clone()?;
         let base = git.and_then(|git| git.base.as_ref()).map_or(stored, |tip| tip.branch.clone());
-        let behind = git.and_then(|git| git.behind.clone());
+        let behind = git.and_then(|git| git.behind_target.as_ref().map(|behind| behind.commits));
         let conflicts = git.and_then(|git| git.conflicts.clone());
         Some(Self { base, head, behind, conflicts })
     }
@@ -1405,13 +1405,13 @@ impl ReviewScreen {
         )
     }
 
-    /// That the branch the work lands in is behind its remote-tracking branch:
-    /// the review compares with it as it is.
+    /// That the branch has fallen behind the one the work lands in: the
+    /// review still shows only the branch's own changes, and a rebase catches it up.
     fn render_behind(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let lands = self.lands.as_ref()?;
-        let behind = lands.behind.as_ref()?;
-        let commits = if behind.commits == 1 { "1 commit".to_owned() } else { format!("{} commits", behind.commits) };
-        let text = SharedString::from(format!("{} is {commits} behind {}", lands.base, behind.upstream));
+        let behind = lands.behind?;
+        let commits = if behind == 1 { "1 commit".to_owned() } else { format!("{behind} commits") };
+        let text = SharedString::from(format!("{commits} behind {}", lands.base));
         let theme = cx.theme();
         Some(
             h_flex()

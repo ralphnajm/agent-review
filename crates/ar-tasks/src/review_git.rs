@@ -4,8 +4,8 @@
 //! Review row, hover cards) and the review tools read what it wrote.
 //!
 //! - **What a review shows** ([`ReviewGit`], one per review): its head and
-//!   base branches with their commits, how far the base is behind its
-//!   remote-tracking branch, the range shown (the merge-base and the head of
+//!   base branches with their commits, how far the branch is behind the
+//!   target's newest tip, the range shown (the merge-base and the head of
 //!   an open review, the merged commit of a merged one), the files it changes
 //!   with their stats and versions, its commits, where its threads are now,
 //!   and the commit that landed it on its base branch once there's one. The
@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use ar_data::{Action, Entity, Error, Reader, Refused, Tx};
 use ar_repo::files::{FileChange, WorkspaceInfo};
 use ar_repo::git::{Commit, Repo};
-use ar_repo::pinned::{self, Behind, PinError};
+use ar_repo::pinned::{self, PinError};
 use ar_store::git_content;
 use ar_store::git_data::CONNECTOR;
 
@@ -123,6 +123,25 @@ pub struct Landed {
     pub subject: String,
 }
 
+/// That a review's branch lacks commits its target has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BehindTarget {
+    /// The ref the target's newest tip is read from, such as `refs/remotes/origin/main`.
+    pub reference: String,
+    /// The target's newest tip.
+    pub tip: String,
+    /// The commits of it the branch doesn't have.
+    pub commits: usize,
+}
+
+impl BehindTarget {
+    /// The target as a person names it (`origin/main`, `main`).
+    pub fn target(&self) -> &str {
+        let name = self.reference.strip_prefix("refs/").unwrap_or(&self.reference);
+        name.strip_prefix("heads/").or_else(|| name.strip_prefix("remotes/")).unwrap_or(name)
+    }
+}
+
 /// What the git connector last read of review `review`'s work.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewGit {
@@ -136,9 +155,12 @@ pub struct ReviewGit {
     /// The local branch the work merges into, while the review follows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<Tip>,
-    /// How far `base` is behind its remote-tracking branch.
+    /// How far `head` is behind the target's newest tip, when it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub behind: Option<Behind>,
+    pub behind_target: Option<BehindTarget>,
+    /// The target tip the review's author was last told the branch is behind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind_notified: Option<String>,
     /// The files merging `head` into `base` would conflict on, when it would.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflicts: Option<Vec<String>>,
@@ -180,7 +202,8 @@ impl ReviewGit {
             root: None,
             head: None,
             base: None,
-            behind: None,
+            behind_target: None,
+            behind_notified: None,
             conflicts: None,
             range: None,
             files: Vec::new(),
@@ -473,7 +496,7 @@ impl Action for ReviewGitAction {
                     return Err(only_git());
                 }
                 if crate::data::review(&tx.read(), git.review).map_err(invalid)?.is_none_or(|r| r.remote.is_none()) {
-                    keep(tx, git)?;
+                    keep_and_tell(tx, git)?;
                     retire(tx, git.review, *asked_at)?;
                 }
             }
@@ -498,7 +521,7 @@ impl Action for ReviewGitAction {
                 if !pin_wanted(tx, id, *ask)? {
                     return retire_pin(tx, id, *ask);
                 }
-                keep(tx, git)?;
+                keep_and_tell(tx, git)?;
                 let asked = tx.read().get::<ReviewGitRequest>(&id.key()).map_err(invalid)?;
                 let threads = asked.and_then(|asked| asked.pin).map_or(u64::MAX, |pin| pin.threads);
                 let (snapshot, version) = snapshot.as_ref().clone();
@@ -639,6 +662,43 @@ fn keep(tx: &mut Tx<'_>, git: &ReviewGit) -> Result<(), Refused> {
     Ok(())
 }
 
+/// [`keep`]s `git`, and tells the review's author once each time the target
+/// moves past where its branch is: a read at a target tip the author wasn't
+/// told about yet sends one message, and what's kept says it was. Nothing
+/// is sent for a review that's no longer open, and being up to date again
+/// forgets what was told, so the next move tells again.
+fn keep_and_tell(tx: &mut Tx<'_>, git: &ReviewGit) -> Result<(), Refused> {
+    let kept = of(&tx.read(), git.review).map_err(invalid)?;
+    let told = kept.as_ref().and_then(|kept| kept.behind_notified.clone());
+    let mut git = git.clone();
+    git.behind_notified = told.clone();
+    let behind = git.behind_target.clone();
+    match &behind {
+        None => git.behind_notified = None,
+        Some(behind) if told.as_deref() != Some(behind.tip.as_str()) => {
+            let review = crate::data::review(&tx.read(), git.review).map_err(invalid)?;
+            if let Some(review) = review.filter(|review| review.is_open()) {
+                git.behind_notified = Some(behind.tip.clone());
+                let tasks = crate::data::load(&tx.read()).map_err(invalid)?;
+                if let Some(thread) = tasks.requester(git.review) {
+                    let branch = git.head.as_ref().map_or("The branch", |head| head.branch.as_str());
+                    let (commits, target) = (behind.commits, behind.target());
+                    let short = &behind.tip[..behind.tip.len().min(8)];
+                    let plural = if commits == 1 { "" } else { "s" };
+                    let text = format!(
+                        "Review {}: {branch} is {commits} commit{plural} behind {target} ({short}). Rebase it onto \
+                         {target} and the review will update by itself. Agent Hub doesn't rebase for you.",
+                        review.id
+                    );
+                    crate::review_delivery::deliver(tx, git.review, thread, text)?;
+                }
+            }
+        }
+        Some(_) => {}
+    }
+    keep(tx, &git)
+}
+
 /// Retires review `id`'s request once a read started at `asked_at` answered
 /// it: not one asked again since, nor one asking for a pin.
 fn retire(tx: &mut Tx<'_>, id: ReviewId, asked_at: i64) -> Result<(), Refused> {
@@ -664,7 +724,7 @@ fn retire_pin(tx: &mut Tx<'_>, id: ReviewId, ask: u64) -> Result<(), Refused> {
 // What follows reads git: the git connector's alone.
 
 /// The two commits whose moving makes `review`'s read stale: its branch's
-/// head and its base branch's; none when it isn't followed or they can't be
+/// head and the newest tip of its base branch ([`Repo::review_target`]); none when it isn't followed or they can't be
 /// read. Cheap: two lookups.
 pub fn tips(review: &CodeReview) -> Option<(String, String)> {
     if review.request.hosted.is_some() {
@@ -674,7 +734,7 @@ pub fn tips(review: &CodeReview) -> Option<(String, String)> {
     let (branch, target) = review.request.branches()?;
     let repo = Repo::discover(review.repo.as_deref()?).ok()?;
     let base = repo.review_base_branch(Some(target)).ok()?;
-    Some((repo.resolve(&format!("refs/heads/{branch}")).ok()?, repo.resolve(&format!("refs/heads/{base}")).ok()?))
+    Some((repo.resolve(&format!("refs/heads/{branch}")).ok()?, repo.review_target(&base).ok()?.0))
 }
 
 /// Whether `kept` was read at `tips`: then reading `review` again would say the same.
@@ -727,14 +787,18 @@ fn read_into(
             (Some((branch, target)), None) => {
                 let base = repo.review_base_branch(Some(target)).unwrap_or_else(|_| target.to_owned());
                 let (merge_base, head) = repo.review_range(branch, target)?;
-                let base_tip = repo.resolve(&format!("refs/heads/{base}"))?;
+                let (base_tip, reference) = repo.review_target(&base)?;
                 git.conflicts = repo.merge_conflicts(&base_tip, &head).unwrap_or_else(|err| {
                     tracing::debug!("Couldn't check whether {branch} conflicts with {base}: {err:#}");
                     None
                 });
-                git.base = Some(Tip { commit: base_tip, branch: base.clone() });
+                git.base = Some(Tip { commit: base_tip.clone(), branch: base.clone() });
                 git.head = Some(Tip { branch: branch.to_owned(), commit: head.clone() });
-                git.behind = repo.behind(&base);
+                git.behind_target = repo.behind_target(&head, &base_tip).map(|commits| BehindTarget {
+                    reference,
+                    tip: base_tip.clone(),
+                    commits,
+                });
                 if request.merges().is_some() && (review.is_open() || request.awaits_merge()) {
                     git.landed = pinned::branch_landed(&repo.root, branch, target, &snapshot.base)
                         .map(|commit| Landed { commit: commit.id, subject: commit.subject });

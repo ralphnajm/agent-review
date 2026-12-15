@@ -2,10 +2,10 @@
 # task id, and a review without a snapshot gets the requester's head branch and
 # the local branch of the remote's default branch as its base, through the
 # data migrations, after one backup of the database. Local main is a commit
-# behind origin/main, which has the branch's work: the review still compares
-# with local main, which it merges into, and its header says main is behind.
-# Dirty files aren't part of it.
-# setup: git -C "$REPO" checkout -qb work && printf 'Upstream\n' > "$REPO/upstream.txt" && "$ROOT/scripts/commit-work.sh" "$REPO" "Already on the remote" work && git -C "$REPO" update-ref refs/remotes/origin/main HEAD && git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main && printf '\nDraft\n' >> "$REPO/README.md"
+# behind origin/main, which has the branch's first commit: the review compares
+# with origin/main, the target's newest tip, so it shows only the branch's own
+# commit after that, and the branch isn't behind. Dirty files aren't part of it.
+# setup: git -C "$REPO" checkout -qb work && printf 'Upstream\n' > "$REPO/upstream.txt" && "$ROOT/scripts/commit-work.sh" "$REPO" "Already on the remote" work && git -C "$REPO" update-ref refs/remotes/origin/main HEAD && git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main && printf 'Own\n' > "$REPO/own.txt" && git -C "$REPO" add own.txt && git -C "$REPO" -c user.name=Demo -c user.email=demo@example.com commit -qm "Work after the remote" && printf '\nDraft\n' >> "$REPO/README.md"
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e0000000a-1-0 "Work in the old review"
 # setup: python3 -c 'import json, os, pathlib; p = os.environ["REPO"]; folder = pathlib.Path(os.environ["XDG"], "data", "agent-hub", "tasks"); folder.mkdir(parents=True, exist_ok=True); fields = dict(project=p, created=1796000001, updated=1796000001, assignee={"type":"operator"}, created_by={"type":"operator"}); work = dict(fields, id="t1", title="Legacy task", status="in_review"); review = dict(fields, id="t2", parent="t1", title="Legacy review", status="to_do", kind={"type":"review","summary":"Legacy work"}, threads={"attached":[{"project":p,"id":"19e0000000a-1-0"}]}); (folder / "index.json").write_text(json.dumps(dict(version=2, next=3, tasks=[work,review])))'
 entity review id=r1 on.ticket=t1 request.snapshot.branch=work request.snapshot.base_branch=main
@@ -25,12 +25,13 @@ click AH-1 Legacy task
 text Open review
 click 700 131
 click Files
-text Collapse upstream.txt
+text Collapse own.txt
+notext Collapse upstream.txt
 notext Collapse README.md
 click 102 61                  # Overview
 text main ← work
-text main is 1 commit behind origin/main
-shot behind
+notext commit behind main
+shot overview
 # It isn't closed as merged for being on origin/main: it lands in local main.
 wait 1500                     # the merge check runs at startup; nothing to observe
 entity review id=r1 status=open

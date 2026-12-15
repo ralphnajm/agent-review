@@ -1,0 +1,39 @@
+# A review shows only its branch's own changes, and says when the target has
+# moved on: main gets a commit the branch lacks, the Overview says "1 commit
+# behind main" (the files stay the branch's own), and the author's thread is
+# told once to rebase. After the rebase the notice goes away by itself, the
+# review following the branch, and the files are still the branch's own.
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the demo","summary":"Says more."}' "Review CR-1 is open for the operator on AH-1"
+entity review id=r1 request.snapshot.base_branch=main request.snapshot.branch=work
+click 26 105
+text Search tasks
+click List
+click AH-1 Check the demo
+text Open review
+click 700 131                 # Review row
+click Files
+text Collapse README.md
+click 102 61                  # Overview
+notext commit behind main
+# The target moves on while the branch stays where it was.
+sh cd "$REPO" && git checkout -q main && printf 'Elsewhere\n' > elsewhere.txt && git add elsewhere.txt && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Elsewhere on main"
+within 30 text 1 commit behind main
+item is 1 commit behind main
+click Files
+text Collapse README.md
+notext Collapse elsewhere.txt
+# The author rebases; the review follows and the notice goes.
+sh cd "$REPO" && git -c user.name=Demo -c user.email=demo@example.com rebase -q main work
+click 102 61                  # Overview
+within 30 notext commit behind main
+click Files
+text Collapse README.md
+notext Collapse elsewhere.txt
+sh test "$(git -C "$REPO" merge-base main work)" = "$(git -C "$REPO" rev-parse main)"

@@ -798,3 +798,107 @@ fn an_agents_review_is_in_its_tickets_repo_not_the_folder_it_works_from() {
     let id = apply(&fixture.hub, &role, Op::RequestReview { review: new, texts: Texts::new() }).review.unwrap();
     assert_eq!(fixture.review(id).repo.as_deref(), Some(fixture.main.as_path()));
 }
+
+/// What the connector does for a read of `id` whatever the tips: the messages it sent its author.
+fn read_and_tell(fixture: &Fixture, id: ReviewId) -> Vec<String> {
+    let review = fixture.review(id);
+    let kept = fixture.hub.read(|read| of(read, id)).unwrap();
+    let git = read(&review, kept.as_ref(), fixture.cache.path(), 30);
+    let committed = fixture.hub.apply(&connector(), &ReviewGitAction::Read { git: Box::new(git), asked_at: 30 }).unwrap();
+    committed.effects.iter().map(|effect| effect.payload["text"].as_str().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn a_branch_behind_its_target_says_how_far_and_tells_its_author_once_per_move() {
+    let fixture = Fixture::new();
+    let id = fixture.ask(None);
+    fixture.connector_pins();
+    assert_eq!(fixture.git_of(id).behind_target, None);
+    assert_eq!(read_and_tell(&fixture, id), Vec::<String>::new());
+
+    // The target moves on: the read says how far, and the author is told.
+    let tip = commit(&fixture.main, "b.txt", "b\n", "Elsewhere");
+    let told = read_and_tell(&fixture, id);
+    let read = fixture.git_of(id);
+    let behind = read.behind_target.clone().unwrap();
+    assert_eq!((behind.commits, behind.tip.as_str(), behind.target()), (1, tip.as_str(), "main"));
+    assert_eq!(read.behind_notified.as_deref(), Some(tip.as_str()));
+    // Only the branch's own change is shown.
+    assert_eq!(read.files.iter().map(|file| file.change.path.as_str()).collect::<Vec<_>>(), ["a.txt"]);
+    assert_eq!(told.len(), 1);
+    assert_eq!(
+        told[0],
+        format!(
+            "Review {id}: work is 1 commit behind main ({}). Rebase it onto main and the review will update by \
+             itself. Agent Hub doesn't rebase for you.",
+            &tip[..8]
+        )
+    );
+    // The same tip again: nothing more.
+    assert_eq!(read_and_tell(&fixture, id), Vec::<String>::new());
+    // Moved again: told once more, with the new count.
+    let tip = commit(&fixture.main, "c.txt", "c\n", "Elsewhere again");
+    let told = read_and_tell(&fixture, id);
+    assert_eq!((told.len(), fixture.git_of(id).behind_target.unwrap().commits), (1, 2));
+    assert!(told[0].contains("2 commits behind main"), "{}", told[0]);
+
+    // A rebase: the base moves to the target's tip, and nothing is behind or remembered.
+    git(&fixture.worktree, &["rebase", "-q", "main"]);
+    assert_eq!(read_and_tell(&fixture, id), Vec::<String>::new());
+    let read = fixture.git_of(id);
+    assert_eq!((read.behind_target, read.behind_notified), (None, None));
+    assert_eq!(read.range.unwrap().base, tip);
+    assert_eq!(read.files.len(), 1);
+    // Moving again afterwards tells again.
+    commit(&fixture.main, "d.txt", "d\n", "Once more");
+    assert_eq!(read_and_tell(&fixture, id).len(), 1);
+}
+
+#[test]
+fn a_branch_cut_from_the_remote_is_read_against_it_and_its_moving_alone_is_noticed() {
+    let fixture = Fixture::new();
+    let id = fixture.ask(None);
+    fixture.connector_pins();
+    let start = git(&fixture.main, &["rev-parse", "main"]);
+    // The remote is ahead of local main: the branch was rebased onto it.
+    git(&fixture.main, &["checkout", "-q", "--detach"]);
+    let upstream = commit(&fixture.main, "up.txt", "up\n", "Upstream");
+    git(&fixture.main, &["checkout", "-q", "main"]);
+    git(&fixture.main, &["update-ref", "refs/remotes/origin/main", &upstream]);
+    git(&fixture.worktree, &["rebase", "-q", &upstream]);
+    let review = fixture.review(id);
+    fixture.connector_reads(id);
+    let read = fixture.git_of(id);
+    assert_eq!(read.base.as_ref().unwrap().commit, upstream);
+    assert_eq!(read.range.as_ref().unwrap().base, upstream);
+    assert_eq!(read.files.iter().map(|file| file.change.path.as_str()).collect::<Vec<_>>(), ["a.txt"]);
+    assert_eq!(read.behind_target, None);
+    assert!(current(&read, tips(&review).as_ref()));
+    assert_ne!(start, upstream);
+
+    // A fetch that moves only origin/main makes the read stale, and the branch behind it.
+    git(&fixture.main, &["checkout", "-q", "--detach", &upstream]);
+    let newer = commit(&fixture.main, "newer.txt", "n\n", "Newer");
+    git(&fixture.main, &["checkout", "-q", "main"]);
+    git(&fixture.main, &["update-ref", "refs/remotes/origin/main", &newer]);
+    assert!(!current(&read, tips(&review).as_ref()));
+    fixture.connector_reads(id);
+    let read = fixture.git_of(id);
+    assert_eq!(read.behind_target.unwrap().commits, 1);
+    assert_eq!(read.conflicts, None);
+}
+
+#[test]
+fn a_merged_review_isnt_told_its_branch_is_behind() {
+    let fixture = Fixture::new();
+    let id = fixture.ask(None);
+    fixture.connector_pins();
+    git(&fixture.main, &["merge", "--squash", "-q", "work"]);
+    git(&fixture.main, &["commit", "-qm", "Merge the work"]);
+    fixture.connector_reads(id);
+    let landed = fixture.git_of(id).landed.unwrap();
+    apply(&fixture.hub, &Role::App, Op::ReviewMerged { id, commit: landed.commit, subject: landed.subject });
+    commit(&fixture.main, "b.txt", "b\n", "Elsewhere");
+    assert_eq!(read_and_tell(&fixture, id), Vec::<String>::new());
+    assert_eq!(fixture.git_of(id).behind_target, None);
+}
