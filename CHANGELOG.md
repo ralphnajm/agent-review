@@ -7,6 +7,10 @@ notes of its GitHub release.
 
 ## [Unreleased]
 
+### Added
+
+- Agents and bots can read and change the app's settings and integrations: `settings_get` lists the settings (or finds some by words) with their values and what each allows, and `settings_set` changes one, checked as the Settings page checks it. `integration_list`, `integration_get` and `integration_update` read Linear and GitHub (account, how they're authorized, last sync, error, teams, each team's status map, the pull request scope and each repo's sync switch) and do what Manage does: turn a team on, change the status map in either direction, choose the pull requests, switch a repo, sync now and disconnect. Keys and tokens can't be read or set through them, and the permission mode can't be changed: enabling a service and what agents may do stay yours, in Settings. When an agent changes a setting or an integration, a note says so ("Hubie changed the Linear status map").
+
 ### Fixed
 
 - The updates icon in the status bar is the size of the agent icons beside it and lines up with them.

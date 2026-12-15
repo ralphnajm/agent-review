@@ -640,6 +640,10 @@ impl WorkspaceView {
         if tool.starts_with("process_") {
             return Self::process_tool(thread, &folder, &role, tool, arguments, cx);
         }
+        // Settings and integrations are the app's own, open to every agent.
+        if ar_tools::settings::NAMES.contains(&tool) || ar_tools::integrations::NAMES.contains(&tool) {
+            return self.app_tool(&caller, tool, arguments, cx);
+        }
         // A bot's automations have tools of their own.
         if tool.starts_with("automation_") {
             let bot = self.bot_of_thread(thread).cloned().ok_or("Only bots have automations")?;

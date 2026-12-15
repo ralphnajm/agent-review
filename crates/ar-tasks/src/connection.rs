@@ -420,8 +420,15 @@ impl Action for ConnectionAction {
         if by_connector && !connector {
             return Err(Refused::NotAllowed(format!("Only the {host} connector records what {host} said")));
         }
-        if !by_connector && !matches!(tx.actor(), Actor::Operator | Actor::App) {
-            return Err(Refused::NotAllowed("Only the user changes a connection".into()));
+        // An agent or a bot may change what the Manage dialog changes, through the app's tools. Saving a key
+        // and refreshing are the app's own.
+        let by_agent = matches!(tx.actor(), Actor::Agent { .. } | Actor::Bot { .. });
+        let app_only = matches!(self, Self::TokenSaved { .. } | Self::Refresh { .. });
+        let allowed = matches!(tx.actor(), Actor::Operator | Actor::App) || by_agent && !app_only;
+        if !by_connector && !allowed {
+            return Err(Refused::NotAllowed(
+                "Only the user or the app saves a key or refreshes a connection; agents change its settings".into(),
+            ));
         }
         let existing = connection(&tx.read(), host).map_err(|err| Refused::Invalid(err.to_string()))?;
         let missing = || Refused::NotFound(format!("Not connected to {host}"));
@@ -647,6 +654,66 @@ mod tests {
         assert_eq!(off(&hub).len(), 1);
         hub.apply(&Actor::Operator, &set(&one, true)).unwrap();
         assert!(off(&hub).is_empty());
+    }
+
+    #[test]
+    fn agents_and_bots_make_the_dialogs_choices_but_save_no_key() {
+        let hub = Hub::in_memory().unwrap();
+        let (linear, github) = (Host::Linear, Host::Github);
+        hub.apply(&Actor::App, &ConnectionAction::TokenSaved { host: linear }).unwrap();
+        hub.apply(&connector(linear), &verified(linear)).unwrap();
+        hub.apply(&Actor::App, &ConnectionAction::SyncNow { host: github }).unwrap();
+        let map = StateMap::build(vec![state("todo", "Todo", "unstarted"), state("doing", "In Progress", "started")]);
+        let mut now = hub.read(|read| connection(read, linear)).unwrap().unwrap();
+        now.states.insert("id-WW".into(), map);
+        hub.apply(&Actor::App, &LearnNothing(now)).unwrap();
+
+        let agent = Actor::Agent { thread: "t1".into() };
+        let bot = Actor::Bot { id: "hubie".into() };
+        for actor in [&agent, &bot] {
+            let actions = [
+                ConnectionAction::SetTeam { host: linear, team: "id-WW".into(), on: true },
+                ConnectionAction::SetStateIn { team: "id-WW".into(), state: "todo".into(), status: Status::Backlog },
+                ConnectionAction::SetStateOut { team: "id-WW".into(), status: Status::ToDo, state: None },
+                ConnectionAction::SetPullRequests { host: github, pull_requests: PullRequests::AllOpen },
+                ConnectionAction::SetRepo { repo: "/work/one".into(), on: false },
+                ConnectionAction::SyncNow { host: linear },
+                ConnectionAction::Disconnect { host: linear },
+            ];
+            for action in actions {
+                hub.apply(actor, &action).unwrap_or_else(|err| panic!("{action:?} by {actor:?}: {err}"));
+            }
+            hub.apply(&Actor::App, &ConnectionAction::SyncNow { host: linear }).unwrap();
+        }
+        // A key is saved by the app, which an agent can't claim.
+        for action in [
+            ConnectionAction::TokenSaved { host: linear },
+            ConnectionAction::Refresh { host: linear },
+            verified(linear),
+            ConnectionAction::TokenRejected { host: linear, message: "no".into() },
+        ] {
+            assert!(hub.apply(&agent, &action).is_err(), "{action:?}");
+            assert!(hub.apply(&bot, &action).is_err(), "{action:?}");
+        }
+        assert!(
+            hub.apply(&connector(linear), &ConnectionAction::SetTeam { host: linear, team: "x".into(), on: true })
+                .is_err()
+        );
+    }
+
+    /// Puts a prepared connection in, as the connector would have read it.
+    #[derive(Debug)]
+    struct LearnNothing(Connection);
+
+    impl Action for LearnNothing {
+        fn name(&self) -> &'static str {
+            "test.put_connection"
+        }
+
+        fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+            tx.put(&self.0);
+            Ok(())
+        }
     }
 
     fn state(id: &str, name: &str, kind: &str) -> WorkflowState {

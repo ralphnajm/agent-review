@@ -229,13 +229,19 @@ pub fn clear(host: Host, cx: &mut App) -> Task<Result<()>> {
 /// Stops syncing through `host`: forgets its token, and the GitHub CLI's isn't used
 /// until the user connects again. What was synced stays.
 pub fn disconnect(host: Host, cx: &mut App) -> Task<Result<()>> {
+    disconnect_as(host, &Actor::Operator, cx)
+}
+
+/// [`disconnect`], by `actor`: an agent or a bot through a tool.
+pub fn disconnect_as(host: Host, actor: &Actor, cx: &mut App) -> Task<Result<()>> {
     if host == Host::Github {
         CLI_ALLOWED.store(false, Ordering::Release);
     }
     let cleared = clear(host, cx);
+    let actor = actor.clone();
     cx.spawn(async move |cx| {
         let cleared = cleared.await;
-        cx.update(|cx| crate::data::apply(Actor::Operator, ConnectionAction::Disconnect { host }, cx));
+        cx.update(|cx| crate::data::apply(actor, ConnectionAction::Disconnect { host }, cx));
         cleared
     })
 }
@@ -256,10 +262,15 @@ pub fn forget(host: Host, cx: &mut App) -> Task<Result<()>> {
 
 /// Connects `host` again with what's there (the GitHub CLI's token), and checks it now.
 pub fn sync_now(host: Host, cx: &mut App) {
+    sync_now_as(host, &Actor::Operator, cx);
+}
+
+/// [`sync_now`], by `actor`: an agent or a bot through a tool.
+pub fn sync_now_as(host: Host, actor: &Actor, cx: &mut App) {
     if host == Host::Github {
         CLI_ALLOWED.store(true, Ordering::Release);
     }
-    crate::data::apply(Actor::Operator, ConnectionAction::SyncNow { host }, cx);
+    crate::data::apply(actor.clone(), ConnectionAction::SyncNow { host }, cx);
 }
 
 /// Writes `token` to its file, which only the user can read.

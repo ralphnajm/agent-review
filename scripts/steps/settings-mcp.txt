@@ -1,0 +1,54 @@
+# The agent reads and changes the app's settings and the Linear integration through the tools: a
+# setting it sets shows in Settings at once, the status map it changes is the connection's, and no
+# key is ever read or set. Recorded responses only (scripts/fake-curl.sh): nothing reaches Linear.
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e00000031-1-0 "Settings tools" "" idle "Tidy the settings"
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: AR_TEST_THREAD=19e00000031-1-0
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+window
+settled
+# Linear is on with the team WW, as the user set it up.
+click Enable Linear
+type lin_api_good
+key Return
+within 15 entity connection id=linear viewer.login=ada on=true
+text Done
+click 883 305
+within 15 entity connection id=linear scope.teams.0=3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10
+click Done
+# The settings page is on Appearance: Density says Comfortable until the agent changes it.
+click Appearance settings
+text Comfortable
+shot before
+sh python3 scripts/mcp-call.py "Settings tools" settings_get '{"search":"room around"}' '"id": "appearance.density"'
+sh python3 scripts/mcp-call.py "Settings tools" settings_set '{"id":"appearance.density","value":"compact"}' 'Changed Appearance › Density: comfortable → compact'
+sql SELECT json_extract(body, '$.value.density') FROM entities WHERE kind = 'settings' AND id = 'appearance' => compact
+within 10 text Compact
+shot after
+# A value the setting doesn't take is refused with what it does.
+sh python3 scripts/mcp-call.py "Settings tools" settings_set '{"id":"appearance.density","value":"huge"}' x 2>&1 | grep -q 'one of "comfortable", "compact"'
+# A key can't be read or set, and the value tried isn't kept or repeated.
+sh python3 scripts/mcp-call.py "Settings tools" settings_set '{"id":"voice.openai_key","value":"sk-seeded-key"}' x 2>&1 | grep -q "can't be set through tools"
+sh python3 scripts/mcp-call.py "Settings tools" settings_get '{"id":"voice.openai_key"}' '"kind": "secret"'
+sh ! grep -aq sk-seeded-key "$HUB"*
+sh ! grep -rq sk-seeded-key "$XDG/config" "$XDG/state"
+# The integration as the dialog has it: the team, its states and what each becomes.
+sh python3 scripts/mcp-call.py "Settings tools" integration_get '{"service":"linear"}' '"key": "WW"'
+sh python3 scripts/mcp-call.py "Settings tools" integration_update '{"service":"linear","action":"set_state_in","team":"WW","state":"QA","status":"in_review"}' 'QA becomes In review here'
+sql SELECT json_extract(body, '$.states."3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10".into."ww-state-qa"') FROM entities WHERE kind = 'connection' AND id = 'linear' => in_review
+sh python3 scripts/mcp-call.py "Settings tools" integration_update '{"service":"linear","action":"set_state_out","team":"WW","status":"in_review","state":"QA"}' 'In review is sent as QA'
+sql SELECT count(*) FROM entities, json_each(body, '$.states."3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10".out') WHERE entities.kind = 'connection' AND entities.id = 'linear' AND json_extract(value, '$[0]') = 'in_review' AND json_extract(value, '$[1]') = 'ww-state-qa' => 1
+sh python3 scripts/mcp-call.py "Settings tools" integration_update '{"service":"linear","action":"set_state_out","team":"WW","status":"cancelled","state":null}' 'kept local'
+sql SELECT json_extract(body, '$.states."3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10".local') FROM entities WHERE kind = 'connection' AND id = 'linear' => ["cancelled"]
+sh python3 scripts/mcp-call.py "Settings tools" integration_update '{"service":"linear","action":"set_team","team":"OPS","on":true}' 'is on'
+within 10 entity connection id=linear scope.teams.1=b84e1d7c-62a9-4f30-a1d5-3c7e90f2b684
+# The change is the connection's: the Manage dialog shows the team on.
+shot teams
+# The agent's changes are in the log, by whom, and no key is in the data or the answers.
+sh grep -q 'Changed the Linear status map' "$XDG/state/agent-hub/logs/"* || grep -rq 'Changed the Linear status map' "$XDG/state"
+sh ! grep -aq -e lin_api_good "$HUB"*
+sh ! grep -rq lin_api_good "$XDG/config"
+sh python3 scripts/mcp-call.py "Settings tools" integration_list '{}' '"service": "github"'
+sh ! python3 scripts/mcp-call.py "Settings tools" integration_list '{}' | grep -q lin_api_good

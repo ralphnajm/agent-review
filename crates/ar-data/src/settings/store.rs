@@ -102,9 +102,14 @@ impl Store {
     }
 
     pub fn set(&self, id: &str, value: Value) -> Result<bool, SetError> {
+        self.set_as(&Actor::Operator, id, value)
+    }
+
+    /// Sets the setting `id` as `actor` (the user, or an agent or bot through a tool).
+    pub fn set_as(&self, actor: &Actor, id: &str, value: Value) -> Result<bool, SetError> {
         let def = schema::def(id).ok_or_else(|| SetError::Unknown(id.to_owned()))?;
         let value = check(def, value)?;
-        self.edit_setting(def, "settings.set", |settings, json| {
+        self.edit_setting(actor, def, "settings.set", |settings, json| {
             if let (Some(shortcut), Some(keys)) = (id.strip_prefix("shortcuts."), value.as_str())
                 && let Some(with) = schema::shortcut_with(&settings.shortcuts, shortcut, keys)
             {
@@ -121,7 +126,7 @@ impl Store {
         let shortcut = id.strip_prefix("shortcuts.").ok_or_else(|| SetError::NotStored(id.to_owned()))?;
         let keys = check(def, Value::from(keys))?;
         let mut swapped = None;
-        self.edit_setting(def, "settings.swap_shortcut", |settings, json| {
+        self.edit_setting(&Actor::Operator, def, "settings.swap_shortcut", |settings, json| {
             if let Some(other) = schema::shortcut_with(&settings.shortcuts, shortcut, keys.as_str().unwrap_or_default())
             {
                 let other_id = format!("shortcuts.{other}");
@@ -153,7 +158,7 @@ impl Store {
         if !def.stored() {
             return Err(SetError::NotStored(id.to_owned()));
         }
-        self.edit_setting(def, "settings.reset", |_, json| {
+        self.edit_setting(&Actor::Operator, def, "settings.reset", |_, json| {
             if id.starts_with("shortcuts.") {
                 // An unset shortcut follows the app's default.
                 remove(json, &def.pointer());
@@ -166,12 +171,13 @@ impl Store {
 
     fn edit_setting(
         &self,
+        actor: &Actor,
         def: &Def,
         action: &'static str,
         edit: impl FnOnce(&Settings, &mut Value) -> Result<(), SetError>,
     ) -> Result<bool, SetError> {
         let mut refused = None;
-        let result = sections::edit(&self.hub, &Actor::Operator, action, |settings: &mut Settings| {
+        let result = sections::edit(&self.hub, actor, action, |settings: &mut Settings| {
             let mut json = to_json(settings);
             let result = edit(settings, &mut json).and_then(|()| {
                 *settings = serde_json::from_value(json)
@@ -257,6 +263,13 @@ fn to_json(settings: &Settings) -> Value {
 }
 
 /// `value`, if it fits the setting `def`, as the settings file keeps it.
+///
+/// # Errors
+/// [`SetError::NotStored`] for a setting that isn't kept (a secret too), [`SetError::Invalid`] for a value that doesn't fit.
+pub fn validate(def: &Def, value: Value) -> Result<Value, SetError> {
+    check(def, value)
+}
+
 fn check(def: &Def, value: Value) -> Result<Value, SetError> {
     let invalid = |reason: &str| Err(SetError::Invalid { id: def.id.clone(), reason: reason.to_owned() });
     let optional_text = |value: Value| match value {
@@ -364,6 +377,20 @@ mod tests {
         // Empty text clears an optional setting.
         store.set("general.default_repo", "  ".into()).unwrap();
         assert_eq!(store.get("general.default_repo"), Value::Null);
+    }
+
+    #[test]
+    fn agents_and_bots_set_settings_but_connectors_cannot() {
+        let store = Store::in_memory(Settings::default());
+        let agent = Actor::Agent { thread: "t1".into() };
+        let bot = Actor::Bot { id: "hubie".into() };
+        assert_eq!(store.set_as(&agent, "appearance.theme", "light".into()), Ok(true));
+        assert_eq!(store.set_as(&bot, "appearance.theme", "dark".into()), Ok(true));
+        assert!(matches!(store.set_as(&agent, "appearance.theme", "purple".into()), Err(SetError::Invalid { .. })));
+        // A secret is never stored through the settings.
+        assert!(matches!(store.set_as(&agent, "voice.openai_key", "sk-1".into()), Err(SetError::NotStored(_))));
+        let connector = Actor::Connector { name: "linear".into() };
+        assert!(store.set_as(&connector, "appearance.theme", "light".into()).is_err());
     }
 
     #[test]

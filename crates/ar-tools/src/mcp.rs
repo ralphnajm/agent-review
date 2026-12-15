@@ -22,6 +22,7 @@ use crate::keys::Key;
 use crate::projects;
 use crate::tasks::{self as task_tools, ToolRole};
 use crate::usage;
+use crate::{integrations, settings};
 use ar_agents::mcp::{Server as SessionServer, Transport};
 use ar_agents::{PlanStep, StepStatus};
 use ar_repo::files::{self, WorkspaceInfo};
@@ -33,7 +34,15 @@ pub const TOOLS: [&str; 6] = ["workspace_info", "changed_files", "file_diff", "r
 
 /// Every tool a session of `role` gets, by name: the workspace's and the tasks'.
 pub fn tool_names(role: ToolRole) -> Vec<&'static str> {
-    TOOLS.iter().chain(role.tools()).chain(documents::NAMES).chain(projects::NAMES).copied().collect()
+    TOOLS
+        .iter()
+        .chain(role.tools())
+        .chain(documents::NAMES)
+        .chain(projects::NAMES)
+        .chain(settings::NAMES)
+        .chain(integrations::NAMES)
+        .copied()
+        .collect()
 }
 
 /// How the app shows a call of one of its own tools.
@@ -56,6 +65,11 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
     match tool {
         // `set_plan` is what it was called, in the history of earlier threads.
         "set_steps" | "set_plan" => Some(Described::Hidden),
+        "settings_get" => shown("Read the settings", None),
+        "settings_set" => shown("Changed a setting", None),
+        "integration_list" => shown("Read the integrations", None),
+        "integration_get" => shown("Read an integration", None),
+        "integration_update" => shown("Changed an integration", None),
         "project_list" => shown("Listed projects", None),
         "project_get" => shown("Read a project", None),
         "project_create" => shown("Created a project", None),
@@ -363,6 +377,8 @@ pub fn definitions(role: ToolRole) -> Value {
         list.extend(task_tools::definitions(role));
         list.extend(documents::definitions());
         list.extend(projects::definitions());
+        list.extend(settings::definitions());
+        list.extend(integrations::definitions());
     }
     tools
 }
@@ -447,7 +463,9 @@ impl<H: Host> Server<H> {
             Some(tool)
                 if self.role.tools().contains(&tool)
                     || documents::NAMES.contains(&tool)
-                    || projects::NAMES.contains(&tool) =>
+                    || projects::NAMES.contains(&tool)
+                    || settings::NAMES.contains(&tool)
+                    || integrations::NAMES.contains(&tool) =>
             {
                 self.host.task(tool, arguments.clone())
             }

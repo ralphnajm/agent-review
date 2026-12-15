@@ -434,13 +434,17 @@ mod tests {
     }
 
     #[test]
-    fn only_the_app_and_operator_change_settings() {
+    fn only_the_app_operator_agents_and_bots_change_settings() {
         let hub = Hub::in_memory().unwrap();
-        let refused =
-            sections::edit(&hub, &crate::Actor::Bot { id: "scout".into() }, "settings.update", |s: &mut Settings| {
+        let refused = sections::edit(
+            &hub,
+            &crate::Actor::Connector { name: "linear".into() },
+            "settings.update",
+            |s: &mut Settings| {
                 s.setup_done = true;
                 Ok(())
-            });
+            },
+        );
         assert!(matches!(refused, Err(Error::Refused(crate::Refused::NotAllowed(_)))));
         assert!(!settings(&hub).setup_done);
     }

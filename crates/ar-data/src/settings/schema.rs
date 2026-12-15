@@ -171,6 +171,34 @@ impl Def {
         format!("/{}", self.id.replace('.', "/"))
     }
 
+    /// What a value of this setting may be, in words, for an error that says how to fix a value.
+    pub fn allowed(&self) -> String {
+        let number = |value: f64| if value.fract() == 0. { format!("{value:.0}") } else { value.to_string() };
+        match &self.kind {
+            Kind::Toggle => "true or false".into(),
+            Kind::Choice(options) => {
+                let values: Vec<String> = options.iter().map(|option| option.value.to_string()).collect();
+                format!("one of {}", values.join(", "))
+            }
+            Kind::Pick(Source::Repos) => "the path of one of the open repos, or null for none".into(),
+            Kind::Pick(Source::Themes) => "the name of a theme, or null for the default".into(),
+            Kind::Path { .. } => "a file or folder path, or null for none".into(),
+            Kind::Number { min, max, step, unit } => {
+                let unit = if unit.is_empty() { String::new() } else { format!(" {unit}") };
+                format!("a number from {} to {}{unit}, in steps of {}", number(*min), number(*max), number(*step))
+            }
+            Kind::List => "a list of text".into(),
+            Kind::Shortcut { rebindable: true } => {
+                "keys such as ctrl-shift-k, with a modifier unless a function key".into()
+            }
+            Kind::Shortcut { rebindable: false } => "fixed: it can't be changed".into(),
+            Kind::Action { .. } | Kind::Info | Kind::AgentSwitch(_) | Kind::Integration(_) => {
+                "nothing: it can't be set here".into()
+            }
+            Kind::Secret { .. } => "nothing: only the user enters it, in Settings".into(),
+        }
+    }
+
     /// Whether every word of `query` is in its label, description, group or tab.
     pub fn matches(&self, query: &str) -> bool {
         let text =

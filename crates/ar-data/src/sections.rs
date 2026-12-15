@@ -124,8 +124,12 @@ where
         }
 
         fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
-            if !matches!(tx.actor, Actor::App | Actor::Operator) {
-                return Err(Refused::NotAllowed(format!("{} can only be changed by the app or operator", S::KIND)));
+            // Agents and bots change settings through the app's tools, which check each value first.
+            if !matches!(tx.actor, Actor::App | Actor::Operator | Actor::Agent { .. } | Actor::Bot { .. }) {
+                return Err(Refused::NotAllowed(format!(
+                    "{} can only be changed by the app, the operator, an agent or a bot",
+                    S::KIND
+                )));
             }
             let stored = rows::<S>(&tx.read()).map_err(refuse)?;
             let mut snapshot: S = upgraded(stored.clone()).map_err(refuse)?;
