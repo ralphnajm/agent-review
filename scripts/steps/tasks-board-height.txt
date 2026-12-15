@@ -59,8 +59,8 @@ click 981 151                 # the dialog's close button
 notext Task title
 shot board
 mark
-scroll 516 544 30             # To do, to its end
-changed 386 144 260 750
+scroll 230 544 30             # To do, to its end
+changed 74 144 260 750
 shot column-end
 mark
 drag 600 866 900 866          # the horizontal scrollbar: the board scrolls sideways
