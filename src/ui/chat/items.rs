@@ -304,6 +304,7 @@ pub(super) fn render_item(
                 images.iter().enumerate().filter(|(number, _)| !referenced.contains(&(number + 1))).peekable();
             row.child(
                 v_flex()
+                    .max_w_full()
                     .items_end()
                     .gap_1p5()
                     // Who it's from: the operator's name and face, or the app's, sending for them.
@@ -365,6 +366,7 @@ pub(super) fn render_item(
                         let group = SharedString::from(format!("user-{index}"));
                         this.child(
                             h_flex()
+                                .max_w_full()
                                 .group(group.clone())
                                 .items_start()
                                 .gap_1()
@@ -372,6 +374,7 @@ pub(super) fn render_item(
                                 .child(hover_copy(&group, ("copy-user", index), text, view, cx))
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .max_w(px(600.))
                                         .px_3()
                                         .py_2()

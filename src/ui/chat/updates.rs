@@ -109,7 +109,7 @@ pub(super) fn render(
                 });
             hover_link(("update-source-card", number), target, button).max_w_full().into_any_element()
         } else {
-            label.min_h(gpui::px(28.)).text_color(theme.muted_foreground).into_any_element()
+            label.max_w_full().min_h(gpui::px(28.)).text_color(theme.muted_foreground).into_any_element()
         };
 
         // Keep markdown intact when collapsed, including emphasis around
