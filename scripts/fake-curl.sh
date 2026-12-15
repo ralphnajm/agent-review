@@ -78,7 +78,7 @@ linear() {
         return
     fi
     case "$op" in
-        IssueUpdate | CommentCreate | CommentUpdate | FindComment)
+        IssueUpdate | CommentCreate | CommentUpdate | FindComment | IssueCreate | FindIssue | IssueArchive | IssueUnarchive)
             local mode
             mode=$(cat "$XDG_STATE_HOME/linear-send-mode" 2>/dev/null || true)
             python3 "$root/scripts/fake-linear-mutation.py" "$op" "$mode" "$XDG_STATE_HOME"                 "$root/crates/ar-linear/tests/fixtures" <<< "$config"

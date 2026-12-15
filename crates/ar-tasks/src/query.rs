@@ -65,8 +65,9 @@ pub enum AssigneeFilter {
 
 impl AssigneeFilter {
     fn matches(&self, task: &Task) -> bool {
-        match (self, &task.assignee) {
-            (Self::Unassigned, Assignee::Unassigned) => true,
+        // A hosted ticket handed to a bot is the bot's, not the operator's it shows in the host.
+        match (self, &task.works_for()) {
+            (Self::Unassigned, _) => task.assignee == Assignee::Unassigned,
             (Self::Operator, assignee) => assignee.is_operator(),
             (Self::Bot(want), Assignee::Bot { id }) => want == id,
             (Self::Agent(want), _) => task.agent.as_ref().is_some_and(|agent| agent.kind == *want),
@@ -139,9 +140,9 @@ impl Tasks {
             .filter(|task| task.is_open())
             .filter(|task| {
                 // Theirs, or nobody's: unassigned work comes back to them too.
-                let mine = task.assignee.is_operator() || task.assignee == Assignee::Unassigned;
+                let mine = task.works_for().is_operator() || task.works_for() == Assignee::Unassigned;
                 let at_work = task.status == Status::InDevelopment && task.threads.executing.is_some();
-                let theirs = task.assignee.is_operator()
+                let theirs = task.works_for().is_operator()
                     && !matches!(task.status, Status::Backlog | Status::Planning | Status::InReview | Status::Blocked)
                     && !at_work
                     && (!task.has_agent() || task.idle || task.status == Status::ToDo);
@@ -171,7 +172,7 @@ impl Tasks {
     /// waits on nobody here), or it's their work in review and its agent
     /// asked for no review, which would be what's waiting.
     fn awaits_operator_review(&self, task: &Task) -> bool {
-        let mine = task.assignee.is_operator() || task.assignee == Assignee::Unassigned;
+        let mine = task.works_for().is_operator() || task.works_for() == Assignee::Unassigned;
         match self.open_review_of(task.id) {
             Some(review) => review.awaits_operator(),
             None => task.status == Status::InReview && mine,

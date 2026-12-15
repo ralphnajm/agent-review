@@ -162,7 +162,7 @@ impl WorkspaceView {
             .tasks()
             .executed_by(&thread)
             .or_else(|| self.tasks.tasks().planned_by(&thread))
-            .map(|task| task_party(&task.assignee));
+            .map(|task| task_party(&task.works_for()));
         for request in runner.update(cx, |runner, cx| runner.set_task_party(party, cx)) {
             self.tell_request(runner, &thread, &request, cx);
         }

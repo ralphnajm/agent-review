@@ -164,7 +164,13 @@ pub fn open_remote_ids(read: &Reader<'_>, host: Host) -> Result<Vec<(TaskId, Str
         "json_extract(body, '$.remote.host') = ?2 AND json_extract(body, '$.deleted') IS NOT 1",
         &[&host.key()],
     )?;
-    Ok(found.into_iter().filter_map(|task| Some((task.id, task.remote?.id?))).collect())
+    // A ticket made here that Linear hasn't answered yet has no key: it isn't missing there.
+    Ok(found
+        .into_iter()
+        .filter_map(|task| {
+            task.remote.filter(|remote| remote.key.is_some()).and_then(|remote| Some((task.id, remote.id?)))
+        })
+        .collect())
 }
 
 /// The ids of the open hosted tickets of `host` whose scope (a Linear team) is in `scopes`.
@@ -174,7 +180,10 @@ pub fn open_remote_ids_in(read: &Reader<'_>, host: Host, scopes: &BTreeSet<Strin
         &[&host.key()],
     )?;
     let in_scope = |remote: &Remote| remote.scope.as_ref().is_some_and(|scope| scopes.contains(scope));
-    Ok(found.into_iter().filter_map(|task| task.remote.filter(in_scope)?.id).collect())
+    Ok(found
+        .into_iter()
+        .filter_map(|task| task.remote.filter(in_scope).filter(|remote| remote.key.is_some())?.id)
+        .collect())
 }
 
 /// Changes a connector makes from what its host said, and the asks to read again.
@@ -546,6 +555,9 @@ fn store_ticket(
     if accepts(IssueField::Parent)? {
         task.parent = parent;
     }
+    if accepts(IssueField::Archived)? {
+        task.deleted = ticket.archived;
+    }
     if host == Host::Linear {
         IssueBaseline::store(tx, id, ticket)?;
     }
@@ -558,7 +570,6 @@ fn store_ticket(
             task.aliases.push(key.clone());
         }
     }
-    task.deleted = ticket.archived;
     task.updated = task.updated.max(ticket.updated);
     let synced = existing.as_ref().and_then(|task| task.remote.as_ref()).and_then(|remote| remote.synced);
     task.remote = Some(Remote {
@@ -595,6 +606,7 @@ fn new_task(id: TaskId, created_by: Actor, ticket: &PulledTicket) -> Task {
         repo: None,
         project: None,
         assignee: Assignee::Unassigned,
+        delegate: None,
         agent: None,
         planner: None,
         strongest: false,

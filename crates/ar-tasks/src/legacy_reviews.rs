@@ -511,6 +511,7 @@ fn on(
         purpose: String::new(),
         repo: row.repo.clone(),
         assignee: Assignee::operator(),
+        delegate: None,
         agent: None,
         planner: None,
         strongest: false,

@@ -46,7 +46,7 @@ impl WorkspaceView {
             .tasks
             .tasks()
             .all()
-            .filter(|task| task.assignee == assignee)
+            .filter(|task| task.works_for() == assignee)
             .filter(|task| task.status == Status::InDevelopment && task.threads.executing.is_some())
             .collect();
         tasks.sort_by_key(|task| task.id);
@@ -63,8 +63,8 @@ impl WorkspaceView {
     pub(super) fn thread_bot_id(&self, repo: &std::path::Path, thread: &str) -> Option<&str> {
         let thread_ref = ThreadRef { repo: repo.into(), id: thread.into() };
         if let Some(task) = self.tasks.tasks().executed_by(&thread_ref) {
-            return match &task.assignee {
-                Assignee::Bot { id } => Some(id),
+            return match task.works_for() {
+                Assignee::Bot { id } => self.bots.iter().find(|bot| bot.id == id).map(|bot| bot.id.as_str()),
                 _ => None,
             };
         }

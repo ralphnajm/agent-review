@@ -124,6 +124,10 @@ pub struct Task {
     pub project: Option<crate::projects::ProjectId>,
     #[serde(default)]
     pub assignee: Assignee,
+    /// On a hosted ticket, the local party it's handed to (a bot): never synced, so the host
+    /// keeps showing its assignee ([`Task::works_for`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegate: Option<Party>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentSpec>,
     /// The agent and model that plan it, instead of the planner Settings names.
@@ -225,7 +229,7 @@ impl Task {
     /// Whether its stalled agent is the operator's to look at: a bot's task is
     /// the bot's to follow, so it isn't marked for the operator.
     pub fn idle_for_operator(&self) -> bool {
-        self.idle && !matches!(self.assignee, Assignee::Bot { .. })
+        self.idle && !matches!(self.works_for(), Assignee::Bot { .. })
     }
 
     /// Whether `thread` works on it, executing it or attached.
@@ -242,9 +246,27 @@ impl Task {
             || (self.status == Status::Blocked && self.unblocks_to == Some(Status::Planning))
     }
 
-    /// Who owns it, and so decides its plan: its assignee, or the operator when it has none.
+    /// Who owns it, and so decides its plan: the party it works for, or the operator when it has none.
     pub fn owner(&self) -> Party {
-        self.assignee.party().unwrap_or_else(Party::operator)
+        self.works_for().party().unwrap_or_else(Party::operator)
+    }
+
+    /// Who has it as it's shown and picked here: the bot it's delegated to, else its assignee.
+    pub fn handler(&self) -> Assignee {
+        self.delegate.clone().map_or_else(|| self.assignee.clone(), Assignee::from)
+    }
+
+    /// The party it works for, which routing reads instead of the assignee: on a hosted ticket
+    /// its delegate if set, else the operator (a teammate who doesn't run this app can't be
+    /// waited on); on a local one its assignee.
+    pub fn works_for(&self) -> Assignee {
+        if let Some(delegate) = &self.delegate {
+            Assignee::from(delegate.clone())
+        } else if self.remote.is_some() {
+            Assignee::operator()
+        } else {
+            self.assignee.clone()
+        }
     }
 
     /// Who it waits on while it's blocked: the parties asked, in the order
@@ -269,10 +291,10 @@ impl Task {
         self.agent.is_some() || self.threads.executing.is_some()
     }
 
-    /// Whether its finished work waits in review on its assignee: an agent
+    /// Whether its finished work waits in review on the party it works for: an agent
     /// does it on someone's behalf. Other work is done once it's completed.
     pub fn goes_to_assignee(&self) -> bool {
-        self.has_agent() && self.assignee != Assignee::Unassigned
+        self.has_agent() && self.works_for() != Assignee::Unassigned
     }
 }
 

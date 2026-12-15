@@ -8,7 +8,7 @@ use ar_data::sync::{Context, Outcome, SyncError};
 use ar_http::pace::{Paced, Pacer};
 use ar_http::{Http, Request, Response};
 use ar_tasks::hosted::linear_edits::{
-    CommentCreate, CommentEdit, IssueEdit, IssueField, LinearEditAction, connection_on,
+    CommentCreate, CommentEdit, IssueCreate, IssueEdit, IssueField, LinearEditAction, connection_on,
 };
 use ar_tasks::{RemoteId, Task, TaskId};
 use serde::de::DeserializeOwned;
@@ -26,10 +26,17 @@ const CREATE: &str = "mutation CommentCreate($input: CommentCreateInput!) {
 const UPDATE: &str = "mutation CommentUpdate($id: String!, $input: CommentUpdateInput!) {
   commentUpdate(id: $id, input: $input) { success }
 }";
+const ISSUE_CREATE: &str = "mutation IssueCreate($input: IssueCreateInput!) {
+  issueCreate(input: $input) { success issue { id identifier url team { id } state { id name type color } createdAt updatedAt } }
+}";
+const ARCHIVE: &str = "mutation IssueArchive($id: String!) { issueArchive(id: $id) { success } }";
+const UNARCHIVE: &str = "mutation IssueUnarchive($id: String!) { issueUnarchive(id: $id) { success } }";
+const FIND_ISSUE: &str = "query FindIssue($id: String!) { issue(id: $id) { id identifier url team { id } state { id name type color } createdAt updatedAt } }";
 const COMMENT: &str = "query FindComment($id: String!) { comment(id: $id) { id url issue { id } } }";
 
 enum Edit {
     Issue(IssueEdit),
+    New(IssueCreate),
     Create(CommentCreate),
     Comment(CommentEdit),
 }
@@ -41,6 +48,7 @@ impl Edit {
         }
         match effect.kind.as_str() {
             "issue.update" => payload(effect).map(Self::Issue),
+            "issue.create" => payload(effect).map(Self::New),
             "comment.create" => payload(effect).map(Self::Create),
             "comment.update" => payload(effect).map(Self::Comment),
             _ => None,
@@ -50,6 +58,7 @@ impl Edit {
     fn ticket(&self) -> (TaskId, &str) {
         match self {
             Self::Issue(edit) => (edit.task, &edit.issue),
+            Self::New(edit) => (edit.task, &edit.id),
             Self::Create(edit) => (edit.task, &edit.issue),
             Self::Comment(edit) => (edit.task, &edit.issue),
         }
@@ -95,6 +104,8 @@ fn input(field: IssueField) -> &'static str {
         IssueField::Priority => "priority",
         IssueField::Assignee => "assigneeId",
         IssueField::Parent => "parentId",
+        // Archiving is its own mutation, not a field of the update.
+        IssueField::Archived => "archived",
     }
 }
 
@@ -102,7 +113,9 @@ fn allow_send(ctx: &Context<'_>, edit: &Edit) -> Result<bool, SyncError> {
     let (id, issue) = edit.ticket();
     Ok(ctx.read(|read| {
         let Some(task) = read.get::<Task>(&id.key())? else { return Ok(false) };
-        if task.deleted || task.remote.as_ref().and_then(|remote| remote.id.as_deref()) != Some(issue) {
+        // Deleting is what an archive sends, and a ticket deleted before its creation went out still is.
+        let archiving = matches!(edit, Edit::New(_) | Edit::Issue(IssueEdit { field: IssueField::Archived, .. }));
+        if (task.deleted && !archiving) || task.remote.as_ref().and_then(|remote| remote.id.as_deref()) != Some(issue) {
             return Ok(false);
         }
         connection_on(read, &task)
@@ -123,6 +136,14 @@ pub(super) fn send(
         return Ok(Outcome::Rejected { message: "This ticket no longer syncs through this Linear connection".into() });
     }
     let (operation, query, variables, result) = match &edit {
+        Edit::Issue(edit) if edit.field == IssueField::Archived => {
+            if edit.value.as_bool() == Some(true) {
+                ("IssueArchive", ARCHIVE, json!({"id": edit.issue}), "issueArchive")
+            } else {
+                ("IssueUnarchive", UNARCHIVE, json!({"id": edit.issue}), "issueUnarchive")
+            }
+        }
+        Edit::New(create) => ("IssueCreate", ISSUE_CREATE, json!({"input": create_input(create)}), "issueCreate"),
         Edit::Issue(edit) => {
             ("IssueUpdate", ISSUE, json!({"id": edit.issue, "input": {input(edit.field): edit.value}}), "issueUpdate")
         }
@@ -147,6 +168,10 @@ pub(super) fn send(
     let result = &data["data"][result];
     if !response.ok() || result["success"] != true {
         let outcome = failure(&response, key)?;
+        if let (Edit::New(create), Outcome::Rejected { .. }) = (&edit, &outcome) {
+            // The same for an issue: look for the id we gave it.
+            return verify_issue(http, pacer, key, ctx, effect, create, outcome);
+        }
         if let (Edit::Create(create), Outcome::Rejected { .. }) = (&edit, &outcome) {
             // A create can have committed before its response was lost. Look up
             // our UUID even if the provider did not name the duplicate error.
@@ -155,6 +180,12 @@ pub(super) fn send(
         return Ok(outcome);
     }
     let action = match edit {
+        Edit::New(create) => {
+            let Some(issue) = crate::wire::issue(&result["issue"]) else {
+                return Err(SyncError::Failed("Linear's answer to the new issue was not understood".into()));
+            };
+            LinearEditAction::IssueCreated { create, issue }
+        }
         Edit::Issue(edit) => LinearEditAction::IssueSent { id: effect.id.clone(), edit },
         Edit::Comment(edit) => LinearEditAction::CommentSent { id: effect.id.clone(), edit },
         Edit::Create(create) => {
@@ -165,6 +196,49 @@ pub(super) fn send(
     };
     ctx.apply_effect(effect, &action)?;
     Ok(Outcome::Done)
+}
+
+/// The fields of a new issue, those it has none of left out. Its id is ours.
+fn create_input(create: &IssueCreate) -> Value {
+    let mut input = json!({
+        "id": create.id, "teamId": create.team, "title": create.title,
+        "description": create.description, "priority": create.priority,
+    });
+    for (name, value) in [("stateId", &create.state), ("assigneeId", &create.assignee), ("parentId", &create.parent)] {
+        if let Some(value) = value {
+            input[name] = json!(value);
+        }
+    }
+    input
+}
+
+/// A create can have committed before its response was lost, or be sent twice: the issue we
+/// named is there then, and the ticket takes its answer.
+fn verify_issue(
+    http: &Http,
+    pacer: &Pacer,
+    key: &str,
+    ctx: &Context<'_>,
+    effect: &Effect,
+    create: &IssueCreate,
+    rejected: Outcome,
+) -> Result<Outcome, SyncError> {
+    let answer = send_http(http, pacer, &request("FindIssue", FIND_ISSUE, &json!({"id": create.id}), key), key)?;
+    let data = answer.json().unwrap_or_default();
+    if answer.ok()
+        && data["data"]["issue"]["id"] == create.id
+        && let Some(issue) = crate::wire::issue(&data["data"]["issue"])
+    {
+        ctx.apply_effect(effect, &LinearEditAction::IssueCreated { create: create.clone(), issue })?;
+        Ok(Outcome::AlreadyApplied)
+    } else if answer.ok() {
+        Ok(rejected)
+    } else {
+        match failure(&answer, key)? {
+            Outcome::Rejected { .. } => Ok(rejected),
+            retry => Ok(retry),
+        }
+    }
 }
 
 fn identity(id: String, comment: &Value) -> RemoteId {
@@ -221,5 +295,24 @@ mod tests {
         assert!(matches!(failure(&response, "key"), Ok(Outcome::Rejected { .. })));
         response.status = 503;
         assert!(matches!(failure(&response, "key"), Err(SyncError::Failed(_))));
+    }
+
+    #[test]
+    fn a_duplicate_create_is_a_refusal_the_verify_lookup_settles() {
+        let response = Response::new(400, include_str!("../tests/fixtures/issue_create_duplicate.json"));
+        assert!(matches!(failure(&response, "key"), Ok(Outcome::Rejected { .. })));
+    }
+
+    #[test]
+    fn what_linear_answers_to_a_create_or_a_lookup_is_the_ticket() {
+        for fixture in
+            [include_str!("../tests/fixtures/issue_create.json"), include_str!("../tests/fixtures/issue_by_id.json")]
+        {
+            let data: Value = serde_json::from_str(fixture).unwrap();
+            let node = data["data"].as_object().and_then(|data| data.values().next()).unwrap();
+            let node = if node.get("issue").is_some() { &node["issue"] } else { &data["data"]["issue"] };
+            let ticket = crate::wire::issue(node).unwrap();
+            assert!(ticket.key.starts_with("WW-"));
+        }
     }
 }

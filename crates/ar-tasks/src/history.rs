@@ -115,6 +115,8 @@ pub enum Field {
     /// The project it's part of, by id (`p3`).
     Project,
     Assignee,
+    /// The local party a hosted ticket is handed to: a bot, kept here only.
+    Delegate,
     Agent,
     /// The agent and model that plan it.
     Planner,

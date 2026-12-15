@@ -33,7 +33,7 @@ impl WorkspaceView {
         let assignee = Assignee::Bot { id: bot.id.clone() };
         let mut threads: Vec<ThreadRef> = Vec::new();
         for task in self.tasks.tasks().all() {
-            if task.assignee == assignee
+            if task.works_for() == assignee
                 && task.status == Status::InDevelopment
                 && let Some(thread) = &task.threads.executing
                 && !threads.contains(thread)

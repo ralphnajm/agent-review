@@ -398,13 +398,13 @@ impl WorkspaceView {
     fn tells_bot_about_turn(&self, thread: &ThreadRef, id: &str, cx: &Context<Self>) -> bool {
         let Some(task) = self.worker_ticket(thread) else { return true };
         let party = ar_tasks::Assignee::Bot { id: id.to_owned() };
-        (task.is_open() && task.assignee == party)
+        (task.is_open() && task.works_for() == party)
             || (task.is_open()
                 && self
                     .tasks
                     .tasks()
                     .all()
-                    .any(|other| other.is_open() && other.assignee == party && other.blocked_by.contains(&task.id)))
+                    .any(|other| other.is_open() && other.works_for() == party && other.blocked_by.contains(&task.id)))
             || self.worker_completed(thread, cx)
             || self
                 .runners

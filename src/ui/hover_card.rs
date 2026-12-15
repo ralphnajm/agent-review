@@ -551,6 +551,9 @@ pub fn ticket_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, now: i64) -> Ca
     }
     let mut facts =
         vec![fact("Priority", priority_name(task.priority)), fact("Assignee", (names.assignee)(&task.assignee))];
+    if let Some(delegate) = &task.delegate {
+        facts.push(fact("Delegate", (names.assignee)(&Assignee::from(delegate.clone()))));
+    }
     if let Some(agent) = &task.agent {
         facts.push(fact("Agent", (names.agent)(agent)));
     }

@@ -417,7 +417,7 @@ impl WorkspaceView {
             .tasks
             .tasks()
             .all()
-            .filter(|task| task.created_by == actor || task.assignee == assignee)
+            .filter(|task| task.created_by == actor || task.works_for() == assignee)
             .cloned()
             .collect();
         tasks.sort_by_key(|task| (!task.is_open(), std::cmp::Reverse(task.updated)));

@@ -31,10 +31,13 @@ pub enum IssueField {
     Priority,
     Assignee,
     Parent,
+    /// Deleted here, archived there.
+    Archived,
 }
 
 impl IssueField {
-    const ALL: [Self; 6] = [Self::Title, Self::Description, Self::State, Self::Priority, Self::Assignee, Self::Parent];
+    const ALL: [Self; 7] =
+        [Self::Title, Self::Description, Self::State, Self::Priority, Self::Assignee, Self::Parent, Self::Archived];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -44,6 +47,7 @@ impl IssueField {
             Self::Priority => "Priority",
             Self::Assignee => "Assignee",
             Self::Parent => "Parent",
+            Self::Archived => "Archive",
         }
     }
 
@@ -55,6 +59,7 @@ impl IssueField {
             Self::Priority => "priority",
             Self::Assignee => "assignee",
             Self::Parent => "parent",
+            Self::Archived => "deleted",
         };
         RemoteField::new::<Task>(task.key(), field)
     }
@@ -67,6 +72,7 @@ impl IssueField {
             Self::Priority => json!(task.priority),
             Self::Assignee => json!(task.assignee),
             Self::Parent => json!(task.parent),
+            Self::Archived => json!(task.deleted),
         }
     }
 
@@ -103,6 +109,7 @@ impl IssueField {
             Self::Priority => task.priority = decode(previous)?,
             Self::Assignee => task.assignee = decode(previous)?,
             Self::Parent => task.parent = decode(previous)?,
+            Self::Archived => task.deleted = decode(previous)?,
         }
         Ok(())
     }
@@ -114,7 +121,15 @@ impl IssueField {
                 json!(state)
             }
             Self::Priority => json!(priority(task.priority)),
-            Self::Assignee => json!(assignee(read, &task.assignee)?),
+            Self::Assignee => {
+                // The operator before their account is known: what a bot is delegated stays here.
+                let unknown = matches!(&task.assignee, Assignee::Person { id } if task.delegate.is_some()
+                    && linear_account(read, id).map_err(invalid)?.is_none());
+                if unknown {
+                    return Ok(None);
+                }
+                json!(assignee(read, &task.assignee)?)
+            }
             Self::Parent => {
                 let parent = remote_parent(read, task).map_err(invalid)?;
                 if task.parent.is_some() && parent.is_none() {
@@ -122,7 +137,7 @@ impl IssueField {
                 }
                 json!(parent)
             }
-            Self::Title | Self::Description => self.local(task),
+            Self::Title | Self::Description | Self::Archived => self.local(task),
         }))
     }
 
@@ -146,7 +161,7 @@ impl IssueField {
                 Some(baseline) => json!(baseline.parent),
                 None => json!(remote_parent(read, task).map_err(invalid)?),
             },
-            Self::Title | Self::Description => self.local(task),
+            Self::Title | Self::Description | Self::Archived => self.local(task),
         })
     }
 
@@ -158,6 +173,7 @@ impl IssueField {
             Self::Priority => json!(ticket.priority),
             Self::Assignee => json!(ticket.assignee),
             Self::Parent => json!(ticket.parent),
+            Self::Archived => json!(ticket.archived),
         }
     }
 }
@@ -231,6 +247,25 @@ impl CommentCreate {
         let hash = uuid::Uuid::new_v5(&self.namespace, effect.id.as_bytes());
         uuid::Builder::from_random_bytes(*hash.as_bytes()).into_uuid()
     }
+}
+
+/// A ticket made here for Linear: sent with the id it already has, so a second send is a
+/// duplicate Linear names and a pull that finds it first lands on the same row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueCreate {
+    pub task: TaskId,
+    /// Its id there: the client's UUID, also in the ticket's `remote.id`.
+    pub id: String,
+    pub team: String,
+    pub title: String,
+    pub description: String,
+    /// None for a status Linear has no state for (Planning, Blocked): the team's first state.
+    pub state: Option<String>,
+    pub priority: u8,
+    /// An account id.
+    pub assignee: Option<String>,
+    /// The parent's id there, when it's in Linear too.
+    pub parent: Option<String>,
 }
 
 /// Matches a create that reached Linear but whose acknowledgement was interrupted.
@@ -314,7 +349,14 @@ fn priority(priority: Priority) -> u8 {
 
 pub(crate) fn queue_issue(tx: &mut Tx<'_>, before: &Task, task: &Task) -> Result<(), Refused> {
     let Some(remote) = remote(task) else { return Ok(()) };
-    let mut changed = IssueField::ALL.into_iter().filter(|field| field.local(before) != field.local(task)).peekable();
+    // Deleting or restoring sends only that; what else changed with it (subtasks let go of their parent)
+    // goes with the archived ticket.
+    let archiving = before.deleted != task.deleted;
+    let mut changed = IssueField::ALL
+        .into_iter()
+        .filter(|field| (*field == IssueField::Archived) == archiving)
+        .filter(|field| field.local(before) != field.local(task))
+        .peekable();
     if changed.peek().is_none() {
         return Ok(());
     }
@@ -347,6 +389,118 @@ pub(crate) fn queue_issue(tx: &mut Tx<'_>, before: &Task, task: &Task) -> Result
         };
         tx.sync_field_effect(LINEAR, "issue.update", json!(edit), target, value);
     }
+    Ok(())
+}
+
+/// Queues `issue.create` for `task`, which carries the remote the create gives it.
+pub(crate) fn queue_create(tx: &mut Tx<'_>, task: &Task) -> Result<(), Refused> {
+    let Some(remote) = remote(task) else { return Ok(()) };
+    let conn = require_connection(&tx.read(), task)?;
+    let team = remote.scope.clone().unwrap_or_default();
+    let state = conn.states.get(&team).and_then(|map| map.outgoing(task.status)).map(str::to_owned);
+    let read = tx.read();
+    let account = match &task.assignee {
+        // The operator before their account is known: nothing to send, as when a bot is delegated.
+        Assignee::Person { id }
+            if task.assignee.is_operator() && linear_account(&read, id).map_err(invalid)?.is_none() =>
+        {
+            None
+        }
+        other => assignee(&read, other)?,
+    };
+    let create = IssueCreate {
+        task: task.id,
+        id: remote.id.clone().unwrap_or_default(),
+        team,
+        title: task.title.clone(),
+        description: task.purpose.clone(),
+        state,
+        priority: priority(task.priority),
+        assignee: account,
+        parent: remote_parent(&read, task).map_err(invalid)?,
+    };
+    if task.parent.is_some() && create.parent.is_none() {
+        return Err(Refused::Invalid("Its parent must be in Linear too".into()));
+    }
+    tx.effect(LINEAR, "issue.create", json!(create));
+    Ok(())
+}
+
+/// A team's id, key or name (any case) among those the connection has on.
+fn resolve_team<'a>(conn: &'a Connection, text: &str) -> Result<&'a crate::connection::Team, Refused> {
+    let on = || conn.teams.iter().filter(|team| conn.scope.teams.contains(&team.id));
+    let text = text.trim();
+    if text.is_empty() {
+        let mut teams = on();
+        return match (teams.next(), teams.next()) {
+            (Some(only), None) => Ok(only),
+            (None, _) => Err(Refused::NotAllowed("Turn on a Linear team in Settings → Integrations".into())),
+            _ => Err(Refused::Invalid(format!(
+                "Name the Linear team: {}",
+                on().map(|team| team.key.as_str()).collect::<Vec<_>>().join(", ")
+            ))),
+        };
+    }
+    on().find(|team| team.id == text || team.key.eq_ignore_ascii_case(text) || team.name.eq_ignore_ascii_case(text))
+        .ok_or_else(|| {
+            let names: Vec<&str> = on().map(|team| team.key.as_str()).collect();
+            if names.is_empty() {
+                Refused::NotAllowed("Turn on a Linear team in Settings → Integrations".into())
+            } else {
+                Refused::Invalid(format!("{text} isn't a Linear team that's on: {}", names.join(", ")))
+            }
+        })
+}
+
+fn connected(read: &Reader<'_>) -> Result<Connection, Refused> {
+    connection(read, Host::Linear)
+        .map_err(invalid)?
+        .filter(|conn| conn.on)
+        .ok_or_else(|| Refused::NotAllowed("Connect Linear in Settings → Integrations".into()))
+}
+
+/// The people a ticket on Linear can be assigned: a teammate needs an account there.
+fn assignable(read: &Reader<'_>, assignee: &Assignee) -> Result<(), Refused> {
+    match assignee {
+        Assignee::Person { id } if id != crate::model::OPERATOR => linear_account(read, id)
+            .map_err(invalid)?
+            .map(|_| ())
+            .ok_or_else(|| Refused::Invalid("Choose a teammate with a Linear account".into())),
+        _ => Ok(()),
+    }
+}
+
+/// Fills in where a new ticket made for a host goes (its connection, team and the id it has
+/// there), or refuses with what to do about it.
+pub(crate) fn resolve_new_host(
+    read: &Reader<'_>,
+    tasks: &crate::Tasks,
+    new: &mut crate::NewTask,
+) -> Result<(), crate::tasks::Refused> {
+    use crate::tasks::Refused as Rejected;
+    let Some(target) = new.host.as_mut() else { return Ok(()) };
+    let refuse = |refused: Refused| match refused {
+        Refused::NotAllowed(why) => Rejected::NotAllowed(why),
+        other => Rejected::Invalid(other.to_string()),
+    };
+    if target.host != Some(Host::Linear) {
+        return Err(Rejected::Invalid("Only Linear tickets can be created on a host so far".into()));
+    }
+    let conn = connected(read).map_err(refuse)?;
+    let team = resolve_team(&conn, &target.team).map_err(refuse)?;
+    assignable(read, &new.assignee).map_err(refuse)?;
+    if let Some(parent) = new.parent {
+        let same = tasks
+            .get(parent)
+            .and_then(|task| task.remote.as_ref())
+            .is_some_and(|remote| remote.host == Host::Linear && remote.connection == conn.id && remote.id.is_some());
+        if !same {
+            return Err(Rejected::Invalid("Its parent must be in Linear too".into()));
+        }
+    }
+    target.team.clone_from(&team.id);
+    target.connection.clone_from(&conn.id);
+    target.id = uuid::Uuid::new_v4().to_string();
     Ok(())
 }
 
@@ -444,14 +598,47 @@ pub fn can_edit_comment(task: &Task, entry: &crate::history::Entry) -> bool {
 }
 
 /// Actions for local edits and acknowledgements outside the ticket operation itself.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum LinearEditAction {
-    EditComment { task: TaskId, n: u64, body: String },
-    Retry { id: String },
-    Discard { id: String },
-    IssueSent { id: String, edit: IssueEdit },
-    CommentCreated { create: CommentCreate, remote: RemoteId },
-    CommentSent { id: String, edit: CommentEdit },
+    EditComment {
+        task: TaskId,
+        n: u64,
+        body: String,
+    },
+    Retry {
+        id: String,
+    },
+    Discard {
+        id: String,
+    },
+    IssueSent {
+        id: String,
+        edit: IssueEdit,
+    },
+    CommentCreated {
+        create: CommentCreate,
+        remote: RemoteId,
+    },
+    CommentSent {
+        id: String,
+        edit: CommentEdit,
+    },
+    /// Linear made the ticket: the connector's answer to `issue.create`.
+    IssueCreated {
+        create: IssueCreate,
+        issue: PulledTicket,
+    },
+    /// Gives up on creating the ticket in Linear: it stays here, local, and what waited
+    /// behind its creation is dropped.
+    KeepLocal {
+        id: String,
+    },
+    /// Moves a local ticket to Linear, to `team` (an id, key or name).
+    MoveToLinear {
+        task: TaskId,
+        team: String,
+    },
 }
 
 impl Action for LinearEditAction {
@@ -460,12 +647,20 @@ impl Action for LinearEditAction {
             Self::EditComment { .. } => "linear.comment_edit",
             Self::Retry { .. } => "linear.retry",
             Self::Discard { .. } => "linear.discard",
-            Self::IssueSent { .. } | Self::CommentCreated { .. } | Self::CommentSent { .. } => "linear.sent",
+            Self::IssueSent { .. }
+            | Self::CommentCreated { .. }
+            | Self::CommentSent { .. }
+            | Self::IssueCreated { .. } => "linear.sent",
+            Self::KeepLocal { .. } => "linear.keep_local",
+            Self::MoveToLinear { .. } => "linear.move",
         }
     }
 
     fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
-        let is_ack = matches!(self, Self::IssueSent { .. } | Self::CommentCreated { .. } | Self::CommentSent { .. });
+        let is_ack = matches!(
+            self,
+            Self::IssueSent { .. } | Self::CommentCreated { .. } | Self::CommentSent { .. } | Self::IssueCreated { .. }
+        );
         let allowed = if is_ack {
             matches!(tx.actor(), Actor::Connector { name } if name == LINEAR)
         } else {
@@ -481,6 +676,9 @@ impl Action for LinearEditAction {
             Self::IssueSent { id, edit } => issue_sent(tx, id, edit),
             Self::CommentCreated { create, remote } => comment_created(tx, create, remote),
             Self::CommentSent { id, edit } => tx.supersede_field_edits(&comment_target(&edit.entry), id),
+            Self::IssueCreated { create, issue } => issue_created(tx, create, issue),
+            Self::KeepLocal { id } => keep_local(tx, id),
+            Self::MoveToLinear { task, team } => move_to_linear(tx, *task, team),
         }
     }
 }
@@ -546,6 +744,108 @@ fn issue_sent(tx: &mut Tx<'_>, id: &str, edit: &IssueEdit) -> Result<(), Refused
             _ => return Ok(()),
         }
         tx.put(&baseline);
+    }
+    Ok(())
+}
+
+fn issue_created(tx: &mut Tx<'_>, create: &IssueCreate, issue: &PulledTicket) -> Result<(), Refused> {
+    let Some(mut task) = tx.read().get::<Task>(&create.task.key()).map_err(invalid)? else { return Ok(()) };
+    let Some(remote) = task.remote.as_mut().filter(|remote| remote.id.as_deref() == Some(&create.id)) else {
+        return Ok(());
+    };
+    remote.key = Some(issue.key.clone());
+    remote.url.clone_from(&issue.url);
+    remote.remote_updated = Some(issue.updated);
+    remote.synced = Some(tx.now());
+    // The state it was made in; its status stays what it is here (Planning and Blocked have no state).
+    task.remote_state = issue.state.as_ref().map(|state| RemoteState {
+        id: state.id.clone(),
+        name: state.name.clone(),
+        color: state.color.clone(),
+    });
+    tx.put(&task);
+    tx.put(&IssueBaseline {
+        task: task.id,
+        priority: create.priority,
+        assignee: create.assignee.clone(),
+        parent: create.parent.clone(),
+    });
+    Ok(())
+}
+
+/// Every unsent effect of Linear that is about `task`.
+fn unsent_of(read: &Reader<'_>, task: TaskId) -> Result<Vec<ar_data::sync::Unsent>, Refused> {
+    Ok(read
+        .unsent(LINEAR)
+        .map_err(invalid)?
+        .into_iter()
+        .filter(|row| serde_json::from_value::<TaskId>(row.effect.payload["task"].clone()).ok() == Some(task))
+        .collect())
+}
+
+fn keep_local(tx: &mut Tx<'_>, id: &str) -> Result<(), Refused> {
+    let unsent = tx
+        .read()
+        .unsent_effect(LINEAR, id)
+        .map_err(invalid)?
+        .filter(|row| row.effect.kind == "issue.create")
+        .ok_or_else(|| Refused::NotFound("This ticket is no longer waiting to be created".into()))?;
+    let create: IssueCreate = decode(unsent.effect.payload)?;
+    let rows = unsent_of(&tx.read(), create.task)?;
+    if rows.iter().any(|row| row.running) {
+        return Err(Refused::NotAllowed("A change to this ticket is being sent. Try again once it finishes".into()));
+    }
+    for row in rows {
+        tx.discard_unsent(LINEAR, &row.effect.id)?;
+    }
+    let mut task = ticket(&tx.read(), create.task)?;
+    task.remote = None;
+    task.remote_state = None;
+    let own = task.id.to_string();
+    task.aliases.retain(|alias| *alias != own);
+    // A bot's delegate is its assignee again where nothing is shared with a host.
+    if let Some(Party::Bot { id }) = task.delegate.take() {
+        task.assignee = Assignee::Bot { id };
+    }
+    task.updated = tx.now();
+    tx.put(&task);
+    tx.delete::<IssueBaseline>(&task.id.key());
+    Ok(())
+}
+
+fn move_to_linear(tx: &mut Tx<'_>, id: TaskId, team: &str) -> Result<(), Refused> {
+    let mut task = ticket(&tx.read(), id)?;
+    if let Some(remote) = &task.remote {
+        return Err(Refused::NotAllowed(format!("{} is already on {}", task.key(), remote.host)));
+    }
+    if task.deleted {
+        return Err(Refused::NotAllowed(format!("{} is deleted: restore it first", task.id)));
+    }
+    let conn = connected(&tx.read())?;
+    let team = resolve_team(&conn, team)?.id.clone();
+    assignable(&tx.read(), &task.assignee)?;
+    task.aliases.push(task.id.to_string());
+    task.remote = Some(Remote {
+        id: Some(uuid::Uuid::new_v4().to_string()),
+        scope: Some(team),
+        ..Remote::new(Host::Linear, &conn.id)
+    });
+    // A bot is handed the ticket here and Linear shows the operator, as for a ticket made there.
+    if let Assignee::Bot { id } = task.assignee.clone() {
+        task.assignee = Assignee::operator();
+        task.delegate = Some(Party::Bot { id });
+    }
+    task.updated = tx.now();
+    tx.put(&task);
+    queue_create(tx, &task)?;
+    // What was said here comes with it, in order.
+    let rows: Vec<HistoryEntry> =
+        tx.read().filter("json_extract(body, '$.task') = ?2", &[&task.id.key()]).map_err(invalid)?;
+    let mut comments: Vec<&HistoryEntry> =
+        rows.iter().filter(|row| matches!(row.entry.change, Change::Comment { remote: None, .. })).collect();
+    comments.sort_by_key(|row| row.n);
+    for row in comments {
+        queue_comment(tx, &task, row)?;
     }
     Ok(())
 }
@@ -616,6 +916,8 @@ fn discard(tx: &mut Tx<'_>, id: &str) -> Result<(), Refused> {
         }
         // Preserve the comment in local history when the user gives up sending it.
         "comment.create" => {}
+        // Giving up on creating it is keeping it here.
+        "issue.create" => return keep_local(tx, id),
         _ => return Err(Refused::Invalid("Unknown Linear change".into())),
     }
     tx.discard_unsent(LINEAR, id)

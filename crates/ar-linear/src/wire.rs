@@ -159,6 +159,11 @@ fn ticket(node: &Value) -> Option<PulledTicket> {
     })
 }
 
+/// An issue as a mutation or a lookup answers with it.
+pub fn issue(node: &Value) -> Option<PulledTicket> {
+    ticket(node)
+}
+
 pub fn issues(data: &Value) -> Issues {
     let connection = &data["issues"];
     let mut page = Issues::default();

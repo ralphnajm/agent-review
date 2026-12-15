@@ -512,7 +512,7 @@ impl WorkspaceView {
         let assignee = Assignee::Bot { id: bot.id.clone() };
         self.bot_tasks(bot)
             .into_iter()
-            .filter(|task| task.is_open() && task.assignee == assignee)
+            .filter(|task| task.is_open() && task.works_for() == assignee)
             .filter_map(|task| {
                 let thread = task.threads.executing.clone()?;
                 if !seen.insert((thread.repo.clone(), thread.id.clone())) {

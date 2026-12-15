@@ -49,6 +49,31 @@ elif operation == "CommentCreate":
             print("curl: (28) The fixture lost the acknowledgement", file=sys.stderr)
             sys.exit(28)
         reply({"data": {"commentCreate": {"success": True, "comment": node}}})
+elif operation == "IssueCreate":
+    fields = variables["input"]
+    issue = fields["id"]
+    assert uuid.UUID(issue).version == 4
+    marker = state / f"linear-issue-{issue}"
+    node = json.loads((fixtures / "issue_create.json").read_text())["data"]["issueCreate"]["issue"]
+    node["id"] = issue
+    node["identifier"] = f"WW-{77 + len(list(state.glob('linear-issue-*')))}"
+    node["url"] = f"https://linear.app/example/issue/{node['identifier']}"
+    node["team"] = {"id": fields["teamId"]}
+    if marker.exists():
+        fixture("issue_create_duplicate.json", 400)
+    else:
+        marker.write_text(json.dumps(node))
+        if mode == "lose-ack":
+            print("curl: (28) The fixture lost the acknowledgement", file=sys.stderr)
+            sys.exit(28)
+        reply({"data": {"issueCreate": {"success": True, "issue": node}}})
+elif operation == "FindIssue":
+    marker = state / f"linear-issue-{uuid.UUID(variables['id'])}"
+    reply({"data": {"issue": json.loads(marker.read_text())}})
+elif operation == "IssueArchive":
+    fixture("issue_archive.json")
+elif operation == "IssueUnarchive":
+    fixture("issue_unarchive.json")
 elif operation == "FindComment":
     marker = state / f"linear-comment-{uuid.UUID(variables['id'])}"
     reply({"data": {"comment": json.loads(marker.read_text())}})

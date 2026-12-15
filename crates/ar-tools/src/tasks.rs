@@ -24,8 +24,8 @@ use ar_tasks::model::{
 use ar_tasks::plan::{PlanState, PlanVersion};
 use ar_tasks::query::{AssigneeFilter, Filter};
 use ar_tasks::{
-    Actor, AgentChange, AgentSpec, Applied, Assignee, CodeReview, Edit, FileStore, NewReview, NewTask, Op, Party,
-    Priority, Project, ProjectId, ReviewOn, ReviewRef, Role, Status, Task, TaskId, Tasks, ThreadRef,
+    Actor, AgentChange, AgentSpec, Applied, Assignee, CodeReview, Edit, FileStore, Host, NewHost, NewReview, NewTask,
+    Op, Party, Priority, Project, ProjectId, ReviewOn, ReviewRef, Role, Status, Task, TaskId, Tasks, ThreadRef,
 };
 
 /// Who the tool server serves, for which tools it lists.
@@ -581,11 +581,23 @@ fn answer(
             };
             keep(&store, &upload, id);
             let task = base.tasks().get(id).ok_or("The task wasn't made")?;
-            Ok(format!("Made {}", line(task)))
+            let hosted = match &task.remote {
+                Some(remote) => format!(
+                    "\nIt is in {} (a team issue): it shows here now and gets its key there once {} answers. \
+                     Its repo, agent and plan stay here.",
+                    remote.host, remote.host
+                ),
+                None => String::new(),
+            };
+            Ok(format!("Made {}{hosted}", line(task)))
         }
         Call::Delete { id, with_subtasks } => {
+            let on_host = base.tasks().get(id).and_then(|task| task.remote.as_ref()).map(|remote| remote.host);
             base.apply(role, Op::Delete { id, with_subtasks })?;
-            Ok(format!("Deleted {id}"))
+            Ok(match on_host {
+                Some(host) => format!("Deleted {id}; it is archived in {host} too"),
+                None => format!("Deleted {id}"),
+            })
         }
         Call::Restore { id, with_subtasks } => {
             let applied = base.apply(role, Op::Restore { id, with_subtasks })?;
@@ -615,6 +627,9 @@ fn answer(
                     }
                 }
             }
+            let assigned = changes
+                .iter()
+                .any(|change| matches!(change, Change::Assign { assignee: Some(Assignee::Bot { .. }), .. }));
             let mut pending: std::collections::VecDeque<_> = changes.into_iter().zip(uploads).collect();
             while let Some((change, upload)) = pending.pop_front() {
                 if let Err(err) = apply_change(base, role, caller, &repo, id, change, upload.as_ref()) {
@@ -627,7 +642,7 @@ fn answer(
                 }
             }
             let task = base.tasks().get(id).ok_or(format!("There's no task {id}"))?;
-            Ok(line(task))
+            Ok(line(task) + &delegation_note(task, assigned))
         }
         Call::Review { .. } | Call::ReviewMerged { .. } | Call::WorkMerged { .. } => {
             Err("Only the app opens reviews and verifies merges".into())
@@ -989,6 +1004,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 ready: args.flag("ready").unwrap_or(true),
                 watch: args.watch()?.unwrap_or(false),
                 plan: arguments.get("plan").and_then(Value::as_str).map(str::to_owned),
+                host: new_host(&args)?,
                 ..NewTask::default()
             };
             Call::Create { new, project: args.project() }
@@ -1460,6 +1476,36 @@ fn assignment(args: &Args<'_>) -> Result<(Option<Assignee>, AgentChange)> {
     Ok((assignee, agent))
 }
 
+/// Where `task_create` makes the ticket: here, or on a host with its team.
+fn new_host(args: &Args<'_>) -> Result<Option<Box<NewHost>>> {
+    match args.text("host") {
+        None | Some("local") => {
+            if args.text("team").is_some() {
+                bail!("team goes with host linear: a local ticket has no team");
+            }
+            Ok(None)
+        }
+        Some("linear") => Ok(Some(Box::new(NewHost {
+            host: Some(Host::Linear),
+            team: args.text("team").unwrap_or_default().to_owned(),
+            ..NewHost::default()
+        }))),
+        Some(other) => bail!("host is local or linear, not {other}"),
+    }
+}
+
+/// What `task_assign` adds when a bot was given a ticket on a host.
+fn delegation_note(task: &Task, assigned: bool) -> String {
+    match (&task.delegate, &task.remote) {
+        (Some(bot), Some(remote)) if assigned => format!(
+            "\nStored as the delegate ({}): {} shows the operator as the assignee.",
+            party_name(bot),
+            remote.host
+        ),
+        _ => String::new(),
+    }
+}
+
 /// The `planner` of a create or update: none when it isn't mentioned, `Some(None)` for null
 /// (the planner Settings names), or the agent with its `planner_model`.
 #[allow(clippy::option_option)]
@@ -1510,6 +1556,9 @@ pub fn line(task: &Task) -> String {
     // Its agent stopped without completing it, with nothing running.
     let idle = if task.idle { ", agent idle" } else { "" };
     let mut assignment = assignee_name(&task.assignee);
+    if let Some(delegate) = &task.delegate {
+        let _ = write!(assignment, ", delegated to {}", party_name(delegate));
+    }
     if let Some(spec) = &task.agent {
         let _ = write!(assignment, " · {}", spec.kind.name());
         for part in [&spec.model, &spec.effort].into_iter().flatten() {
@@ -1716,8 +1765,24 @@ fn full_in(tasks: &Tasks, task: &Task, project: Option<&Project>, history: &[Ent
     if !task.watchers.is_empty() {
         let _ = write!(text, "\nWatched by: {}", task.watchers.iter().map(party_name).collect::<Vec<_>>().join(", "));
     }
+    if let Some(remote) = &task.remote {
+        let key = remote.key.as_deref().map_or_else(|| "waiting for its key".to_owned(), str::to_owned);
+        let _ = write!(text, "\nHost: {} ({key})", remote.host);
+    }
+    if let Some(delegate) = &task.delegate {
+        let _ = write!(
+            text,
+            "\nDelegate: {} (kept here: its host shows the operator as the assignee)",
+            party_name(delegate)
+        );
+    }
     if task.goes_to_assignee() {
-        let _ = write!(text, "\nFinished work waits in review on: {} (the assignee)", assignee_name(&task.assignee));
+        let _ = write!(
+            text,
+            "\nFinished work waits in review on: {} ({})",
+            assignee_name(&task.works_for()),
+            if task.remote.is_some() { "the party it works for" } else { "the assignee" }
+        );
     }
     if task.agent.is_none() {
         text.push_str("\nAgent: default agent at start");
@@ -1962,6 +2027,8 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     }),
                     "project": id("The project it's part of, by its name or id (P-3); project_list shows them. A project is not a repo: give a repo's folder as repo."),
                     "review": id("Deprecated: an agent's finished work goes to the task's assignee, waiting in review on them. A party given here (operator or bot:<name>) is added as a watcher instead; none adds nobody."),
+                    "host": { "type": "string", "enum": ["local", "linear"], "default": "local", "description": "Where the ticket lives: local (default), or linear to make it a Linear issue, which replaces creating it through the Linear MCP: it appears here at once and gets its key (WW-9514) when Linear answers. It needs Linear connected in Settings → Integrations; its repo, agent and plan stay local. Its parent must be a Linear ticket too. A bot given as assignee is kept here as the delegate, and Linear shows the operator." },
+                    "team": id("With host linear: the Linear team's key (WW), name or id; it may be left out when only one team is on."),
                     "plan": id("The ticket's Plan (markdown), when you already know how the work should go: the approach and its steps. Written by the ticket's assignee (or the operator) it's approved at once, and its agent builds it when the ticket moves to in_development; anyone else's waits on the assignee's approval. Leave it out to plan later (move the ticket to planning) or to have the agent build from the purpose."),
                 },
                 "required": ["title"],
@@ -2234,7 +2301,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     tools.extend(crate::processes::definitions());
     tools.push(json!({
         "name": "task_assign",
-        "description": "Use it to change the assignee or the agent working for them. Omit a field to keep its current value. Name claude or codex, or set agent to null to use the default agent at start. A model or effort you give is used as it is.",
+        "description": "Use it to change the assignee or the agent working for them. On a Linear ticket the assignee is who has it in Linear (a teammate, or the operator); a bot given there is stored as the ticket's delegate, kept here, while Linear shows the operator as the assignee. Omit a field to keep its current value. Name claude or codex, or set agent to null to use the default agent at start. A model or effort you give is used as it is.",
         "inputSchema": {
             "type": "object",
             "properties": { "id": id("The task's id."), "assignee": id(assignee), "agent": agent, "model": model, "effort": effort },
@@ -2743,6 +2810,40 @@ mod tests {
         assert_eq!(merged.unwrap(), Call::ReviewMerged { review: review.into(), commit: "abc1234".into() });
         assert!(parse("review_answer", &json!({"review": review, "verdict": "merged"})).is_err());
         assert!(parse("review_answer", &json!({"review": review, "verdict": "lgtm"})).is_err());
+    }
+
+    #[test]
+    fn a_ticket_is_made_on_linear_with_host_and_team() {
+        let made = |fields: Value| match parse("task_create", &fields).unwrap() {
+            Call::Create { new, .. } => new,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(made(json!({"title": "x"})).host, None);
+        assert_eq!(made(json!({"title": "x", "host": "local"})).host, None);
+        let on = made(json!({"title": "x", "host": "linear", "team": "WW"})).host.unwrap();
+        assert_eq!((on.host, on.team.as_str()), (Some(Host::Linear), "WW"));
+        // The team may be left out: the data layer takes the only team that's on.
+        assert_eq!(made(json!({"title": "x", "host": "linear"})).host.unwrap().team, "");
+        assert!(parse("task_create", &json!({"title": "x", "host": "jira"})).is_err());
+        assert!(parse("task_create", &json!({"title": "x", "team": "WW"})).is_err());
+    }
+
+    #[test]
+    fn a_hosted_ticket_shows_its_host_its_delegate_and_who_its_work_waits_on() {
+        let mut task: Task = serde_json::from_value(json!({
+            "id": "t1", "title": "Fix", "created_by": {"type": "operator"}, "created": 1, "updated": 1,
+            "assignee": {"type": "person", "id": "operator"},
+            "delegate": {"type": "bot", "id": "hubie"},
+            "agent": {"kind": "claude"},
+            "remote": {"host": "linear", "connection": "linear", "id": "i-1", "key": "WW-9"},
+        }))
+        .unwrap();
+        task.id = TaskId(1);
+        let text = full_in(&Tasks::default(), &task, None, &[], &FileStore::new(PathBuf::from("/nonexistent")));
+        assert!(text.starts_with("WW-9 ["), "{text}");
+        assert!(text.contains("delegated to bot:hubie"), "{text}");
+        assert!(text.contains("Host: Linear (WW-9)\nDelegate: bot:hubie"), "{text}");
+        assert!(text.contains("Finished work waits in review on: bot:hubie (the party it works for)"), "{text}");
     }
 
     #[test]

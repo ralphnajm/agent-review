@@ -80,4 +80,4 @@ pub use projects::{NewProject, Project, ProjectAction, ProjectEdit, ProjectId, P
 pub use query::{ReviewInbox, review_activity};
 pub use remote::{Account, Host, Remote, RemoteId};
 pub use review::{CodeReview, NewReview, ReviewId, ReviewOn, ReviewRef, ReviewStatus, Reviewer};
-pub use tasks::{AgentChange, Applied, Edit, NewTask, Op, Refused, Tasks};
+pub use tasks::{AgentChange, Applied, Edit, NewHost, NewTask, Op, Refused, Tasks};

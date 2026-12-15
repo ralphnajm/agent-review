@@ -238,7 +238,7 @@ pub fn pending(read: &ar_data::Reader<'_>) -> Result<Vec<(StoredThread, Particip
             let party = tickets
                 .get(&(thread.meta.id.as_str(), thread.repo_key.clone()))
                 .filter(|_| !homes.contains(&thread.meta.id))
-                .map(|task| task_party(&task.assignee))
+                .map(|task| task_party(&task.works_for()))
                 .or_else(|| thread.meta.participants.is_empty().then_some(Participant::Operator));
             let party = party?;
             (thread.meta.participants.starter() != Some(&party)).then(|| (thread, Participants::started_by(party)))

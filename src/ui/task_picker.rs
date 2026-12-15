@@ -41,6 +41,8 @@ pub enum Field {
     Blocking,
     /// The people and bots who watch a task (on its page only).
     Watchers,
+    /// Where a new ticket is made: here, or on Linear in a team (in its dialog only).
+    Host,
 }
 
 impl Field {
@@ -51,6 +53,7 @@ impl Field {
             Self::BlockedBy | Self::Blocking | Self::Watchers => {
                 Some(format!("Make this change on {}", remote.host.label()).into())
             }
+            Self::Host => Some("Move to Linear… is in the ticket's menu".into()),
             Self::Status | Self::Priority | Self::Assignee => view.hosted_edit_reason(task, cx),
         }
     }
@@ -68,6 +71,7 @@ impl Field {
             Self::BlockedBy => "Blocked by…",
             Self::Blocking => "Blocking…",
             Self::Watchers => "Change watchers…",
+            Self::Host => "Create in…",
         }
     }
 
@@ -123,6 +127,8 @@ pub struct Props {
     pub in_project: Option<ProjectId>,
     pub blocked_by: Vec<TaskId>,
     pub parent: Option<TaskId>,
+    /// A Linear team's id when it's made in Linear; none is local. Not remembered after a create.
+    pub linear_team: Option<String>,
 }
 
 impl Default for Props {
@@ -138,6 +144,7 @@ impl Default for Props {
             in_project: None,
             blocked_by: Vec::new(),
             parent: None,
+            linear_team: None,
         }
     }
 }
@@ -163,6 +170,8 @@ enum Pick {
     Blocking(TaskId),
     /// Starts or stops `party` watching.
     Watcher(Party),
+    /// Where a new ticket is made: a Linear team's id, or here.
+    Host(Option<String>),
 }
 
 /// What an entry shows before its label.
@@ -170,6 +179,7 @@ enum Mark {
     Icon(IconName, Hsla),
     Agent(AgentKind),
     Operator,
+    Host(ar_tasks::Host),
 }
 
 /// An entry of a picker.
@@ -247,7 +257,7 @@ impl WorkspaceView {
                 Some(Props {
                     status: task.status,
                     priority: task.priority,
-                    assignee: task.assignee.clone(),
+                    assignee: task.handler(),
                     agent: task.agent.clone(),
                     planner: task.planner.clone(),
                     strongest: task.strongest,
@@ -255,6 +265,7 @@ impl WorkspaceView {
                     in_project: task.project,
                     blocked_by: task.blocked_by.clone(),
                     parent: task.parent,
+                    linear_team: None,
                 })
             }
             Target::Draft => self.board.new_task.as_ref().map(|form| form.props.clone()),
@@ -363,7 +374,7 @@ impl WorkspaceView {
 
     /// How many open tasks each assignee has.
     fn open_count(&self, assignee: &Assignee) -> usize {
-        self.tasks.tasks().all().filter(|task| task.is_open() && task.assignee == *assignee).count()
+        self.tasks.tasks().all().filter(|task| task.is_open() && task.handler() == *assignee).count()
     }
 
     pub(super) fn hosted_edit_reason(&self, task: &Task, cx: &App) -> Option<SharedString> {
@@ -458,9 +469,15 @@ impl WorkspaceView {
                 })
                 .collect(),
             Field::Assignee => {
-                let linear = matches!(picker.target, Target::Task(id)
-                    if self.tasks.tasks().get(id).and_then(|task| task.remote.as_ref())
-                        .is_some_and(|remote| remote.host == ar_tasks::Host::Linear));
+                let linear = match picker.target {
+                    Target::Task(id) => self
+                        .tasks
+                        .tasks()
+                        .get(id)
+                        .and_then(|task| task.remote.as_ref())
+                        .is_some_and(|remote| remote.host == ar_tasks::Host::Linear),
+                    Target::Draft => props.linear_team.is_some(),
+                };
                 self.assignee_choices(&props.assignee, linear, cx)
             }
             Field::Agent => match picker.agent {
@@ -508,6 +525,7 @@ impl WorkspaceView {
                     }),
             )
             .collect(),
+            Field::Host => self.host_choices(&props, cx),
             Field::BlockedBy | Field::Blocking => self.relation_choices(picker, &props, cx),
             Field::Watchers => match picker.target {
                 Target::Task(id) => self.watcher_choices(id, cx),
@@ -542,12 +560,14 @@ impl WorkspaceView {
             )
             .count(self.open_count(&Assignee::Unassigned)),
         ];
+        // On a Linear ticket the teammates are who has it there; the bots are kept here, as its delegate.
         let parties = if linear {
             self.tasks
                 .people()
                 .iter()
                 .filter(|person| person.accounts.contains_key(&ar_tasks::Host::Linear))
                 .map(ar_tasks::people::Person::party)
+                .chain(self.bots.iter().map(|bot| Party::Bot { id: bot.id.clone() }))
                 .collect()
         } else {
             self.people_and_bots()
@@ -563,8 +583,40 @@ impl WorkspaceView {
             .count(self.open_count(&assignee));
             choices.push(match party {
                 Party::Bot { .. } => choice.group("Bots"),
+                Party::Person { .. } if linear => choice.group("Teammates"),
                 Party::Person { .. } => choice,
             });
+        }
+        choices
+    }
+
+    /// The Linear teams that are on, as the places a new ticket can be made besides here.
+    pub(super) fn linear_teams(&self, cx: &App) -> Vec<ar_tasks::connection::Team> {
+        let connection = self.linear_connection.read(cx).get();
+        let Some(conn) = connection.as_ref().filter(|conn| conn.on) else { return Vec::new() };
+        conn.teams.iter().filter(|team| conn.scope.teams.contains(&team.id)).cloned().collect()
+    }
+
+    /// A team's key (`WW`) by its id; the id itself when it isn't known.
+    pub(super) fn linear_team_key(&self, id: &str, cx: &App) -> String {
+        self.linear_teams(cx).into_iter().find(|team| team.id == id).map_or_else(|| id.to_owned(), |team| team.key)
+    }
+
+    /// Here, then each team of Linear that's on.
+    fn host_choices(&self, props: &Props, cx: &App) -> Vec<Choice> {
+        let mut choices = vec![Choice::new(
+            "Local",
+            Mark::Icon(IconName::Folder, cx.theme().muted_foreground),
+            props.linear_team.is_none(),
+            Pick::Host(None),
+        )];
+        for team in self.linear_teams(cx) {
+            choices.push(Choice::new(
+                format!("Linear · {} {}", team.key, team.name),
+                Mark::Host(ar_tasks::Host::Linear),
+                props.linear_team.as_deref() == Some(team.id.as_str()),
+                Pick::Host(Some(team.id)),
+            ));
         }
         choices
     }
@@ -858,6 +910,11 @@ impl WorkspaceView {
                         Pick::Status(status) => form.props.status = status,
                         Pick::Priority(priority) => form.props.priority = priority,
                         Pick::Repo(repo) => form.props.repo = repo,
+                        Pick::Host(team) => {
+                            form.props.linear_team = team;
+                            // A teammate or bot is a choice of the other place: start over.
+                            form.props.assignee = Assignee::Unassigned;
+                        }
                         Pick::Project(project) => form.props.in_project = project,
                         Pick::BlockedBy(by) => {
                             if let Some(at) = form.props.blocked_by.iter().position(|known| *known == by) {
@@ -980,6 +1037,7 @@ impl WorkspaceView {
                     Mark::Icon(glyph, color) => icon(glyph, IconSize::Md).text_color(color).into_any_element(),
                     Mark::Agent(kind) => agent_icon(kind).size(IconSize::Md.px()).into_any_element(),
                     Mark::Operator => self.operator_face(IconSize::Md, cx),
+                    Mark::Host(host) => crate::ui::assets::host_icon(host).size(IconSize::Md.px()).into_any_element(),
                 };
                 let (hover, chosen) = (view.clone(), view.clone());
                 let pick = choice.pick.clone();
@@ -1121,6 +1179,7 @@ mod tests {
             in_project: Some(ProjectId(2)),
             blocked_by: vec![TaskId(3)],
             parent: Some(TaskId(1)),
+            linear_team: Some("team-ww".into()),
         };
         let saved = serde_json::to_value(&props).unwrap();
         assert_eq!(serde_json::from_value::<Props>(saved).unwrap(), props);

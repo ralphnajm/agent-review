@@ -24,7 +24,7 @@ use super::workspace::WorkspaceView;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::ui_state::NewTaskDraft;
-use ar_tasks::{Assignee, FileStore, NewTask, Op, Priority, Status};
+use ar_tasks::{Assignee, FileStore, Host, NewHost, NewTask, Op, Priority, Status};
 
 /// The dialog's width when it floats.
 const WIDTH: f32 = 720.;
@@ -214,6 +214,10 @@ impl WorkspaceView {
             priority: props.priority,
             parent: props.parent,
             blocked_by: props.blocked_by.clone(),
+            host: props
+                .linear_team
+                .clone()
+                .map(|team| Box::new(NewHost { host: Some(Host::Linear), team, ..NewHost::default() })),
             ready: props.status != Status::Backlog,
             ..NewTask::default()
         };
@@ -223,6 +227,10 @@ impl WorkspaceView {
             self.move_task(id, props.status, window, cx);
         }
         if create_more {
+            if let Some(form) = &mut self.board.new_task {
+                // Where it's made isn't remembered: the next one is local again.
+                form.props.linear_team = None;
+            }
             if let Some(form) = &self.board.new_task {
                 form.title.update(cx, |input, cx| input.set_value("", window, cx));
                 form.description.update(cx, |input, cx| input.set_value("", window, cx));
@@ -366,6 +374,25 @@ impl WorkspaceView {
                 cx,
             ),
         ];
+        let mut chips = chips;
+        // Beside the repo, where Linear is connected with a team on.
+        if props.linear_team.is_some() || !self.linear_teams(cx).is_empty() {
+            let host = chip(
+                self,
+                Field::Host,
+                match &props.linear_team {
+                    Some(_) => crate::ui::assets::host_icon(Host::Linear).size(IconSize::Sm.px()).into_any_element(),
+                    None => icon(IconName::Folder, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
+                },
+                match &props.linear_team {
+                    Some(team) => format!("Linear · {}", self.linear_team_key(team, cx)),
+                    None => "Local".to_owned(),
+                },
+                props.linear_team.is_none(),
+                cx,
+            );
+            chips.insert(5, host);
+        }
         let create_more = form.create_more;
         v_flex()
             .id("new-task-card")

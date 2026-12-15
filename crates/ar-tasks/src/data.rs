@@ -191,7 +191,9 @@ pub fn select(read: &Reader<'_>, filter: &Filter) -> Result<Vec<Task>, Error> {
         };
         if let Some(kind) = kind {
             let at = place(kind.to_owned(), &mut values);
-            conditions.push(format!("json_extract(body, '$.assignee.type') = {at}"));
+            // A hosted ticket handed to a bot has its delegate there.
+            let delegated = if kind == "bot" { " OR json_extract(body, '$.delegate.type') = 'bot'" } else { "" };
+            conditions.push(format!("(json_extract(body, '$.assignee.type') = {at}{delegated})"));
         }
     }
     let values: Vec<&dyn ar_data::ToSql> = values.iter().map(|value| value as &dyn ar_data::ToSql).collect();
@@ -358,6 +360,12 @@ fn applied_as(
     {
         return Ok(Err(refused));
     }
+    // A ticket made for a host is checked against its connection, and takes its id there.
+    if let Op::Create(new) = &mut op
+        && let Err(refused) = crate::hosted::linear_edits::resolve_new_host(&tx.read(), &tasks, new)
+    {
+        return Ok(Err(refused));
+    }
     let applied = tasks.apply_with_threads(role, op.clone(), tx.now(), default_agent, |thread| {
         Ok(tx
             .read()
@@ -424,24 +432,30 @@ fn write(
         if previous != Some(task) {
             if let Some(previous) = previous {
                 crate::hosted::linear_edits::queue_issue(tx, previous, task)?;
+            } else {
+                crate::hosted::linear_edits::queue_create(tx, task)?;
             }
             tx.put(task);
             if let Some(thread) = &task.threads.executing
                 && task.is_open()
                 && previous.is_none_or(|old| {
-                    !old.is_open() || old.threads.executing.as_ref() != Some(thread) || old.assignee != task.assignee
+                    !old.is_open()
+                        || old.threads.executing.as_ref() != Some(thread)
+                        || old.works_for() != task.works_for()
                 })
             {
-                crate::participants::write_task_party(tx, thread, &task.assignee)?;
+                crate::participants::write_task_party(tx, thread, &task.works_for())?;
             }
             // Its planner works for its owner as its worker does.
             if let Some(thread) = &task.threads.planner
                 && task.is_open()
                 && previous.is_none_or(|old| {
-                    !old.is_open() || old.threads.planner.as_ref() != Some(thread) || old.assignee != task.assignee
+                    !old.is_open()
+                        || old.threads.planner.as_ref() != Some(thread)
+                        || old.works_for() != task.works_for()
                 })
             {
-                crate::participants::write_task_party(tx, thread, &task.assignee)?;
+                crate::participants::write_task_party(tx, thread, &task.works_for())?;
             }
         }
     }

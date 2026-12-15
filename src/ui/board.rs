@@ -323,7 +323,7 @@ impl WorkspaceView {
     }
 
     fn assignment_label(&self, task: &Task, cx: &App) -> String {
-        let party = self.assignee_name(&task.assignee);
+        let party = self.assignee_name(&task.handler());
         task.agent
             .as_ref()
             .map_or_else(|| party.clone(), |spec| format!("{party} · {}", self.agent_spec_name(spec, cx)))
@@ -546,9 +546,36 @@ impl WorkspaceView {
         cx: &Context<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
         let view = cx.weak_entity();
-        move |menu, _, _| {
+        move |menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>| {
             let view = view.clone();
             let label = if deleted { "Delete forever" } else { "Delete" };
+            // Moving to Linear: one entry for the team that's on, or one for each.
+            let moves = view
+                .read_with(cx, |this, cx| {
+                    let task = this.tasks.tasks().get(id).filter(|_| !deleted)?;
+                    Some((this.move_to_linear_reason(task, cx), this.linear_teams(cx)))
+                })
+                .ok()
+                .flatten();
+            let mut menu = menu;
+            if let Some((None, teams)) = moves {
+                let several = teams.len() > 1;
+                for team in teams {
+                    let (view, team_id) = (view.clone(), team.id.clone());
+                    let label = if several {
+                        format!("Move to Linear · {}…", team.key)
+                    } else {
+                        "Move to Linear…".to_owned()
+                    };
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .icon(crate::ui::assets::host_icon(ar_tasks::Host::Linear).size(IconSize::Sm.px()))
+                            .on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |this, cx| this.move_to_linear(id, &team_id, cx));
+                            }),
+                    );
+                }
+            }
             menu.item(PopupMenuItem::new(label).icon(icon(IconName::Trash, IconSize::Sm)).danger().on_click(
                 move |_, window, cx| {
                     // Let the menu dismiss and restore focus before opening the dialog.
@@ -1308,7 +1335,7 @@ impl WorkspaceView {
                         this.child(agent_icon(spec.kind).size(IconSize::Sm.px()))
                     })
                     .children(
-                        assignee_mark(&task.assignee, task.repo.as_deref(), cx)
+                        assignee_mark(&task.handler(), task.repo.as_deref(), cx)
                             .map(|mark| div().flex_none().text_color(theme.muted_foreground).child(mark)),
                     ),
             )
@@ -1335,7 +1362,7 @@ impl WorkspaceView {
                                 .child(SharedString::from(format!("{done}/{total}"))),
                         )
                     })
-                    .when(task.assignee != Assignee::Unassigned, |this| {
+                    .when(task.handler() != Assignee::Unassigned, |this| {
                         this.child(div().min_w_0().truncate().child(self.assignment_label(task, cx)))
                     })
                     .child(div().flex_1())
@@ -1443,7 +1470,7 @@ impl WorkspaceView {
                     .flex_none()
                     .gap_1p5()
                     .text_color(theme.muted_foreground)
-                    .children(assignee_mark(&task.assignee, task.repo.as_deref(), cx))
+                    .children(assignee_mark(&task.handler(), task.repo.as_deref(), cx))
                     .child(div().min_w_0().truncate().child(self.assignment_label(task, cx))),
             )
             .child(

@@ -601,14 +601,23 @@ local again, as Ralph asked.
 Creating on a host is local first: the item exists at once with `remote { host, id: None }` and an
 `issue.create` effect. Until the provider answers it has no key and shows its host chip in the
 loading state in the key's place; the ack fills `id`, `key` and `url`. If the create is rejected,
-the toast offers Keep as local, which clears `remote`.
+the toast offers Keep as local, which drops the unsent effects and clears `remote`.
+
+*Built (ticket 6).* The client picks the issue's id (a UUID v4) and puts it in `remote.id` at create,
+so `issueCreate` is idempotent: a lost answer is retried with the same id, and a duplicate answer is
+settled by asking Linear for that id. The ack (`LinearEditAction::IssueCreated`) fills `key`, `url`
+and the baseline. A pull that finds a ticket without a key doesn't count it as gone. The host control
+(New ticket) is a chip beside Repo; `task_create` takes `host: "linear"` and `team` (id, key or name),
+for bots and agents too. The create sends the title, description, status, priority, assignee and
+parent; labels follow with ticket 7.
 
 **Local → host, later: yes, one way.**
 
 - **Move to Linear…** in a ticket's menu (team picker). Sets `remote`, queues `issue.create` with
   the title, description, status, priority and labels, then `comment.create` for the operator's
-  comments. The row moves to a hosted id; `AH-155` stays as an alias, so every link, branch name
-  and bot memory that says `AH-155` still opens it. Its history, plan, files and threads stay as
+  comments. `AH-155` stays as an alias, so every link, branch name and bot memory that says
+  `AH-155` still opens it. (Built: the row keeps its id and gains `remote` and the alias, which
+  keeps every reference valid without a rename pass; Keep as local doesn't write a history entry.) Its history, plan, files and threads stay as
   they are, locally.
 - **Publish as pull request** on a local review's page. Queues `pr.create` (base, head, title,
   summary). The branch has to be on the remote first: the git connector pushes the head branch to
@@ -805,6 +814,9 @@ detail is.
   the delegate. Deleting a hosted ticket archives it in Linear after a confirm.
 - **Depends on.** 5.
 - **Size.** M.
+- **Built.** A bot on a Linear ticket is its `delegate` and Linear sees the operator as the
+  assignee (`Task::works_for`); the delegate is never pushed. Still refused on a Linear ticket:
+  blocked-by relations, a person as a watcher, and a local subtask under a Linear parent.
 
 ### 7. Labels
 

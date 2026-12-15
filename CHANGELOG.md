@@ -12,12 +12,16 @@ notes of its GitHub release.
 - Agents and bots can read and change the app's settings and integrations: `settings_get` lists the settings (or finds some by words) with their values and what each allows, and `settings_set` changes one, checked as the Settings page checks it. `integration_list`, `integration_get` and `integration_update` read Linear and GitHub (account, how they're authorized, last sync, error, teams, each team's status map, the pull request scope and each repo's sync switch) and do what Manage does: turn a team on, change the status map in either direction, choose the pull requests, switch a repo, sync now and disconnect. Keys and tokens can't be read or set through them, and the permission mode can't be changed: enabling a service and what agents may do stay yours, in Settings. When an agent changes a setting or an integration, a note says so ("Hubie changed the Linear status map").
 - Chats name themselves: after a chat's first reply, Agent Hub asks the chat's own agent CLI (Claude Code on Haiku, or Codex at low effort, with no tools and no MCP servers, and nothing saved as a session) for a title of about three to six words in the chat's language. It replaces the first line of your message as the chat's name in Conversations and History, and if the request fails or takes too long the first line stays. It happens once per chat, never after a rename, and not for a ticket's threads.
 - Rename in a chat's right-click menu in Conversations edits its name in place (Enter saves, Escape cancels, an empty name is refused), and agents can rename a chat with the new `thread_rename` tool.
+- Create a ticket in Linear: New ticket has a host chip beside the repo (Local or a Linear team), and `task_create` takes `host: "linear"` and `team`. The ticket shows at once and gets its Linear key when Linear answers; if Linear refuses it, the toast offers Keep as local.
+- Move to Linear… on a local ticket's page or board menu creates it in Linear with its comments; its AH key keeps opening it.
+- A bot on a Linear ticket works for you as its delegate: Linear keeps you as the assignee and is never told about the bot. The assignee picker groups teammates and bots on Linear tickets.
 
 ### Changed
 
 - Linear ticket keys and GitHub pull request keys in chats, ticket text and comments now link to their tickets and reviews when Agent Hub has them; other look-alikes such as `ISO-9001` stay plain text.
 - A review says how many commits its branch is behind the target, instead of the local branch being behind its remote, and tells its author once each time the target moves, so they can rebase.
 - Your own comments on a review no longer show as a card in the author's chat; the agent still receives them.
+- Linear tickets can be deleted. The confirm says it archives the ticket in Linear too, and restoring it unarchives it.
 
 ### Fixed
 

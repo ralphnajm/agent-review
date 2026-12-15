@@ -43,7 +43,7 @@ click All tickets
 text WW-1 Sync the board
 shot board
 click WW-1 Sync the board
-disabled Delete task
+enabled Delete task
 disabled Add subtask
 shot ticket
 # While it's on screen it follows Linear: WW-1 moves to QA there, and a comment comes in.

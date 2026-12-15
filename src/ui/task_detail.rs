@@ -67,6 +67,8 @@ impl WorkspaceView {
             (SharedString::from("Delete task?"), SharedString::from(task.title.clone()), "Delete")
         };
         let has_subtasks = !forever && tasks.children(id).next().is_some();
+        // A ticket in Linear is archived there too, and restoring it unarchives it.
+        let archived_on = task.remote.as_ref().filter(|_| !forever).map(|remote| remote.host.label());
         let include_subtasks = Rc::new(Cell::new(false));
         let error = Rc::new(RefCell::new(None::<SharedString>));
         let view = cx.weak_entity();
@@ -123,11 +125,13 @@ impl WorkspaceView {
                                 .child(title.clone()),
                         )
                         .when(!forever, |body| {
-                            body.child(
-                                div()
-                                    .text_color(theme.muted_foreground)
-                                    .child("You can restore it from Tasks › Recently deleted."),
-                            )
+                            body.child(div().text_color(theme.muted_foreground).child(match archived_on {
+                                Some(host) => format!(
+                                    "It will also be archived in {host}. You can restore it from Tasks › \
+                                         Recently deleted, which unarchives it."
+                                ),
+                                None => "You can restore it from Tasks › Recently deleted.".to_owned(),
+                            }))
                             .child(div().text_color(theme.muted_foreground).child(
                                 "Linked threads are kept and unlinked from deleted tasks. Running threads continue.",
                             ))
@@ -1469,9 +1473,9 @@ impl WorkspaceView {
         let assignee = chip(
             self,
             Field::Assignee,
-            self.assignee_avatar(&task.assignee, IconSize::Md, cx),
-            self.assignee_name(&task.assignee),
-            task.assignee == Assignee::Unassigned,
+            self.assignee_avatar(&task.handler(), IconSize::Md, cx),
+            self.assignee_name(&task.handler()),
+            task.handler() == Assignee::Unassigned,
             cx,
         );
         let agent = chip(
@@ -1592,15 +1596,16 @@ impl WorkspaceView {
                     ))),
             )
             .child(
-                div().mt_auto().child(
+                v_flex().mt_auto().child(self.move_to_linear_button(task, cx)).child(
                     Button::new("delete-task")
                         .small()
                         .w_full()
                         .h_8()
                         .px_2()
                         .accessibility_label("Delete task")
-                        .disabled(task.remote.is_some())
-                        .when(task.remote.is_some(), |button| button.tooltip("Delete this ticket on its host"))
+                        .when_some(task.remote.as_ref(), |button, remote| {
+                            button.tooltip(format!("Delete this ticket here and archive it in {}", remote.host.label()))
+                        })
                         .custom(
                             ButtonCustomVariant::new(cx)
                                 .foreground(theme.muted_foreground)
@@ -1792,6 +1797,10 @@ fn describe_with(change: &Change, shown: &dyn Fn(&str) -> String) -> String {
                 _ => "removed the assignee".into(),
             },
             (Field::Assignee, _) => "changed the assignee".into(),
+            (Field::Delegate, Value::Object(map)) => {
+                format!("delegated it to {}", map.get("id").and_then(Value::as_str).unwrap_or("a bot"))
+            }
+            (Field::Delegate, _) => "took back the delegation".into(),
         },
         Change::Status { to, .. } => format!("moved it to {}", to.label()),
         Change::LegacyBlocked { .. } => "marked it blocked".into(),

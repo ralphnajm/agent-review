@@ -782,7 +782,7 @@ fn bot_and_agent_comments_are_unprefixed_and_a_lost_ack_does_not_duplicate_a_com
 }
 
 #[test]
-fn hosted_edits_refuse_disconnected_teams_and_workflow_operations_without_a_delegate() {
+fn hosted_edits_refuse_disconnected_teams_and_what_linear_isnt_sent() {
     use crate::tasks::{AgentChange, Edit, Op};
     use crate::{AgentSpec, Role, TaskAction};
     let hub = hub();
@@ -796,8 +796,13 @@ fn hosted_edits_refuse_disconnected_teams_and_workflow_operations_without_a_dele
     assert!(run(Op::Assign { id, assignee: None, agent: AgentChange::Set(Some(claude)) }).is_ok());
     enable_team(&hub);
     assert!(run(rename).is_ok());
-    assert!(run(Op::Delete { id, with_subtasks: false }).is_err());
+    // What isn't sent to Linear yet (a blocking relation) is refused; a bot is handed the ticket here.
+    crate::participants::store_bot(&hub, "hubie", "Hubie");
+    let other = task_of(&hub, "i-1").id;
+    assert!(run(Op::Block { id, by: other }).is_err());
     assert!(
-        run(Op::Assign { id, assignee: Some(Assignee::Bot { id: "hubie".into() }), agent: AgentChange::Keep }).is_err()
+        run(Op::Assign { id, assignee: Some(Assignee::Bot { id: "hubie".into() }), agent: AgentChange::Keep }).is_ok()
     );
 }
+
+mod create;

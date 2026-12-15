@@ -40,6 +40,7 @@ use crate::model::{
 use crate::permissions::{self, Role};
 use crate::plan::Plan;
 use crate::projects::ProjectId;
+use crate::remote::{Host, Remote};
 use crate::review::{CodeReview, NewReview, ReviewId, ReviewNews, ReviewOn, ReviewRef, ReviewStatus, Reviewer};
 use crate::review_threads::{self, Texts};
 
@@ -72,6 +73,21 @@ pub struct NewTask {
     pub files: Vec<TaskFile>,
     /// Its Plan's first version (Markdown), if it comes with one ([`crate::plan`]).
     pub plan: Option<String>,
+    /// The host it's created on, instead of here.
+    pub host: Option<Box<NewHost>>,
+}
+
+/// Where a new ticket is created when it isn't local: the host and its team as the caller
+/// names them. The data layer resolves the connection and team and picks the host's id
+/// ([`crate::data`]); a ticket made without them is refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewHost {
+    pub host: Option<Host>,
+    /// A team's id, key or name; its id once resolved.
+    pub team: String,
+    pub connection: String,
+    /// The id the ticket has on the host, chosen here so work on it queues behind its creation.
+    pub id: String,
 }
 
 /// Changes to a task's own fields; `None` leaves a field as it is.
@@ -662,8 +678,8 @@ impl Tasks {
     /// The bot `thread` works for: its ticket's assignee, when it's a bot's
     /// ticket the thread executes. Such an agent doesn't ask for review; it
     /// completes, and the bot opens the review.
-    pub fn works_for_bot(&self, thread: &ThreadRef) -> Option<&str> {
-        match &self.executed_by(thread)?.assignee {
+    pub fn works_for_bot(&self, thread: &ThreadRef) -> Option<String> {
+        match self.executed_by(thread)?.works_for() {
             Assignee::Bot { id } => Some(id),
             _ => None,
         }
@@ -796,10 +812,14 @@ impl Tasks {
     pub fn unassigning_bot(&self, bot: &str) -> Vec<Op> {
         let assignee = Assignee::Bot { id: bot.to_owned() };
         self.all()
-            .filter(|task| task.is_open() && task.assignee == assignee)
+            .filter(|task| task.is_open() && task.works_for() == assignee)
             .map(|task| Op::Assign {
                 id: task.id,
-                assignee: Some(if task.has_agent() { Assignee::operator() } else { Assignee::Unassigned }),
+                assignee: Some(if task.has_agent() || task.remote.is_some() {
+                    Assignee::operator()
+                } else {
+                    Assignee::Unassigned
+                }),
                 agent: AgentChange::Keep,
             })
             .collect()
@@ -966,7 +986,7 @@ impl Run<'_> {
     fn write_plan(&mut self, id: TaskId, text: &str, note: Option<String>) -> Result<(), Refused> {
         let text = non_empty(text, "The plan is empty")?;
         let task = &self.tasks.tasks[&id];
-        let approved = self.actor == Actor::Operator || task.assignee.is(&self.actor);
+        let approved = self.actor == Actor::Operator || task.works_for().is(&self.actor);
         let in_flow = task.in_plan_flow();
         let by_planner =
             matches!(&self.actor, Actor::Agent { thread } if task.threads.planner.as_ref() == Some(thread));
@@ -1108,10 +1128,10 @@ impl Run<'_> {
     /// The party the caller is working for. A worker acts on its task's behalf.
     fn caller_party(&self) -> Assignee {
         if let Actor::Agent { thread } = &self.actor
-            && let Some(party) = self.tasks.executed_by(thread).map(|task| &task.assignee)
-            && *party != Assignee::Unassigned
+            && let Some(party) = self.tasks.executed_by(thread).map(Task::works_for)
+            && party != Assignee::Unassigned
         {
-            return party.clone();
+            return party;
         }
         Assignee::from_actor(&self.actor)
     }
@@ -1130,7 +1150,12 @@ impl Run<'_> {
 
     fn assign(&mut self, id: TaskId, assignee: Option<Assignee>, agent: AgentChange) -> Result<(), Refused> {
         let task = self.task(id)?;
-        let mut party = assignee.unwrap_or_else(|| task.assignee.clone());
+        // On a host the operator is the assignee it shows, and a bot is who it's handed to here.
+        let (mut party, delegate) = match assignee {
+            Some(given) if task.remote.is_some() => hosted_party(given),
+            Some(given) => (given, task.delegate.clone()),
+            None => (task.assignee.clone(), task.delegate.clone()),
+        };
         let setting_agent = matches!(agent, AgentChange::Set(Some(_)));
         let mut agent = match agent {
             AgentChange::Keep => task.agent.clone(),
@@ -1145,6 +1170,8 @@ impl Run<'_> {
             agent = None;
         }
         self.set_assignment(id, &party, agent.as_ref());
+        let from = std::mem::replace(&mut self.task_mut(id).delegate, delegate.clone());
+        self.set_if_changed(id, Field::Delegate, &from, &delegate);
         Ok(())
     }
 
@@ -1221,6 +1248,18 @@ impl Run<'_> {
         if new.agent.is_some() {
             new.assignee = self.party_for_agent(new.assignee);
         }
+        let remote = match &new.host {
+            Some(target) if target.host.is_some() && !target.connection.is_empty() && !target.id.is_empty() => {
+                let NewHost { host: Some(host), team, connection, id } = &**target else { unreachable!() };
+                Some(Remote { id: Some(id.clone()), scope: Some(team.clone()), ..Remote::new(*host, connection) })
+            }
+            Some(_) => return Err(Refused::Invalid("A ticket on a host is made through the app's data".into())),
+            None => None,
+        };
+        let mut delegate = None;
+        if remote.is_some() {
+            (new.assignee, delegate) = hosted_party(new.assignee);
+        }
         self.tasks.next += 1;
         let watchers = self.new_watchers(&new, watching.as_ref());
         let mut blocked_by = new.blocked_by;
@@ -1232,6 +1271,7 @@ impl Run<'_> {
             repo: new.repo,
             project: new.project,
             assignee: new.assignee,
+            delegate,
             agent: new.agent,
             planner: new.planner,
             strongest: new.strongest,
@@ -1250,7 +1290,7 @@ impl Run<'_> {
             unblocks_to: None,
             answered: Vec::new(),
             threads: TaskThreads::default(),
-            remote: None,
+            remote,
             aliases: Vec::new(),
             remote_state: None,
             files: self.files_added(Vec::new(), new.files),
@@ -1382,7 +1422,7 @@ impl Run<'_> {
         thread: Option<&ThreadRef>,
         thread_meta: &impl Fn(&ThreadRef) -> Result<Option<ThreadMeta>, Refused>,
     ) -> Result<Party, Refused> {
-        let assignee = ticket.and_then(|ticket| self.tasks.get(ticket)?.assignee.party());
+        let assignee = ticket.and_then(|ticket| self.tasks.get(ticket)?.works_for().party());
         let starter = match (assignee.is_none(), thread) {
             (true, Some(thread)) => thread_meta(thread)?.and_then(|meta| {
                 meta.participants.starter().map(|starter| match starter {
@@ -2036,7 +2076,7 @@ impl Run<'_> {
         }
         // An agent's work waits on whoever it was done for, unless they complete it
         // themselves. That's where it goes, not who may finish it: anyone may move it to done.
-        let reviewed_elsewhere = task.goes_to_assignee() && !task.assignee.is(&self.actor) && !self.is_operator();
+        let reviewed_elsewhere = task.goes_to_assignee() && !task.works_for().is(&self.actor) && !self.is_operator();
         let outcome = Some(outcome.trim().to_owned()).filter(|o| !o.is_empty());
         if outcome.is_some() {
             let from = std::mem::replace(&mut self.task_mut(id).outcome, outcome.clone());
@@ -2280,6 +2320,15 @@ impl Run<'_> {
         if from != to {
             self.set(id, field, from, to);
         }
+    }
+}
+
+/// A party as a hosted ticket keeps it: a bot is its delegate and the host's assignee is the
+/// operator; anyone else is the assignee, with no delegate.
+fn hosted_party(party: Assignee) -> (Assignee, Option<Party>) {
+    match party {
+        Assignee::Bot { id } => (Assignee::operator(), Some(Party::Bot { id })),
+        other => (other, None),
     }
 }
 

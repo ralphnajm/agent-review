@@ -174,7 +174,7 @@ pub fn thread_notices(
         if !stalls(task, event) {
             return Vec::new();
         }
-        let to = task.assignee.actor().unwrap_or(Actor::Operator);
+        let to = task.works_for().actor().unwrap_or(Actor::Operator);
         if already_replied_to(&to) {
             return Vec::new();
         }
@@ -276,7 +276,7 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                 let from_operator = entry.actor == Actor::Operator;
                 // The bot a ticket is for runs its worker, as the operator runs theirs.
                 let from_owner =
-                    from_operator || matches!(entry.actor, Actor::Bot { .. }) && task.assignee.is(&entry.actor);
+                    from_operator || matches!(entry.actor, Actor::Bot { .. }) && task.works_for().is(&entry.actor);
                 // While its plan is being made, its planner hears them, not a worker.
                 let heard_by = if task.in_plan_flow() { task.threads.planner.clone() } else { executing };
                 if let Some(thread) = heard_by.filter(|_| from_owner) {
@@ -550,7 +550,7 @@ fn commented(
         });
     }
     let ticket = review.ticket().and_then(|ticket| tasks.get(ticket));
-    let assignee = ticket.and_then(|ticket| ticket.assignee.actor());
+    let assignee = ticket.and_then(|ticket| ticket.works_for().actor());
     let watching = ticket.map_or_default(|ticket| watchers(tasks, ticket, actor));
     let mut told: Vec<Actor> = author.into_iter().collect();
     for to in review.reviewer_actors().into_iter().chain(assignee).chain(watching) {
@@ -573,7 +573,7 @@ fn answered(applied: &Applied, id: TaskId, actor: &Actor) -> bool {
 /// Whose `task` is: its assignee, or the operator when it has none. Its
 /// status is theirs (or the agent's working on it for them) to change.
 fn owner(task: &Task) -> Actor {
-    task.assignee.actor().unwrap_or(Actor::Operator)
+    task.works_for().actor().unwrap_or(Actor::Operator)
 }
 
 /// Who hears the answer `said` by `actor` to `task`, which stays blocked
@@ -710,7 +710,7 @@ fn watchers(tasks: &Tasks, task: &Task, actor: &Actor) -> Vec<Actor> {
 /// and the bot it's for; but not `actor`.
 fn party_watchers(task: &Task, actor: &Actor) -> Vec<Actor> {
     let mut watchers: Vec<Actor> = Vec::new();
-    let bot = task.assignee.actor().filter(|assignee| matches!(assignee, Actor::Bot { .. }));
+    let bot = task.works_for().actor().filter(|assignee| matches!(assignee, Actor::Bot { .. }));
     for watcher in task.watchers.iter().filter_map(crate::model::Party::actor).chain(bot) {
         if watcher != *actor && !watchers.contains(&watcher) {
             watchers.push(watcher);
@@ -728,8 +728,8 @@ pub fn bot_assignments(tasks: &Tasks) -> BTreeMap<TaskId, String> {
     tasks
         .all()
         .filter(|task| task.is_open() && !task.deleted)
-        .filter_map(|task| match &task.assignee {
-            Assignee::Bot { id } => Some((task.id, id.clone())),
+        .filter_map(|task| match task.works_for() {
+            Assignee::Bot { id } => Some((task.id, id)),
             _ => None,
         })
         .collect()
@@ -743,7 +743,7 @@ pub fn assigner(history: &[Entry]) -> Option<&Actor> {
         .rev()
         .find(|entry| {
             matches!(entry.change, Change::Created | Change::Restored)
-                || matches!(entry.change, Change::Set { field: Field::Assignee, .. })
+                || matches!(entry.change, Change::Set { field: Field::Assignee | Field::Delegate, .. })
         })
         .filter(|entry| !matches!(entry.change, Change::Restored))
         .map(|entry| &entry.actor)
