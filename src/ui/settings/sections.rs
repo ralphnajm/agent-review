@@ -222,7 +222,6 @@ pub(super) fn row(label: &str, description: &str, control: AnyElement, cx: &App)
                         div()
                             .text(Text::Xs, cx)
                             .text_color(theme.muted_foreground)
-                            .truncate()
                             .child(SharedString::from(description.to_owned())),
                     )
                 }),
