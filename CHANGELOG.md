@@ -25,6 +25,7 @@ notes of its GitHub release.
 
 ### Changed
 
+- The board and the task list put To do before Backlog, as Linear's lists do: what's planned comes first.
 - The GitHub token needs write access to pull requests (Pull requests: Read and write).
 - Comments by agents and bots on a Linear ticket stay in Agent Hub; only yours go to Linear, unless you asked for one to be posted for you. Moving a local ticket to Linear sends the same.
 - Linear ticket keys and GitHub pull request keys in chats, ticket text and comments now link to their tickets and reviews when Agent Hub has them; other look-alikes such as `ISO-9001` stay plain text.

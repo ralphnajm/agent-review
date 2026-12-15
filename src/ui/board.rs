@@ -36,8 +36,18 @@ use ar_store::ui_state::TASKS_BOARD;
 use ar_tasks::query::Filter;
 use ar_tasks::{Assignee, CodeReview, NewTask, Op, Priority, ReviewRef, Role, Status, Task, TaskId, ThreadRef};
 
-/// The board's columns, in order; Cancelled shows only when asked for.
-const COLUMNS: [Status; 8] = Status::ALL;
+/// The board's columns and the list's groups, in order; Cancelled shows only when asked for.
+/// To do comes before Backlog, as in Linear's lists: what's ready first.
+const COLUMNS: [Status; 8] = [
+    Status::ToDo,
+    Status::Backlog,
+    Status::Planning,
+    Status::InDevelopment,
+    Status::Blocked,
+    Status::InReview,
+    Status::Done,
+    Status::Cancelled,
+];
 const COLUMN_WIDTH: f32 = 272.;
 /// Cards are raised surfaces (DESIGN.md).
 const CARD_RADIUS: f32 = 10.;
