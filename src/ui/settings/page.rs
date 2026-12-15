@@ -27,7 +27,6 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
 use ar_agents::{AgentKind, DetectedAgent, Readiness};
 use ar_store::settings::schema::{self, Def, Kind, Tab};
-use ar_tasks::Host;
 use gpui_component::notification::Notification;
 
 /// The widest the settings read.
@@ -36,8 +35,8 @@ pub(super) const COLUMN: f32 = 720.;
 /// The group of General the user's profile shows under, after its settings.
 const PROFILE: &str = "Profile";
 
-/// The groups that draw something after their settings: the profile, and each integration's connection.
-const EXTRAS: [&str; 3] = [PROFILE, "Linear", "GitHub"];
+/// The groups that draw something after their settings: the profile.
+const EXTRAS: [&str; 1] = [PROFILE];
 
 /// A text field of a text or path setting.
 pub(super) enum Field {
@@ -85,8 +84,6 @@ pub struct SettingsPage {
     pub(super) profiles_asked: std::collections::HashSet<PathBuf>,
     /// The connections and the connectors' states, in the Integrations tab.
     pub(super) connections: Entity<crate::data::Live<super::sections::Integrations>>,
-    pub(super) linear_status_maps: std::collections::BTreeSet<String>,
-    pub(super) linear_unsent_open: bool,
     /// The MCP servers every session gets, in the Agents tab.
     pub(super) servers_view: Option<Entity<crate::ui::mcp_servers::McpServersView>>,
     search: Entity<InputState>,
@@ -205,8 +202,6 @@ impl SettingsPage {
         Self {
             profiles_asked: std::collections::HashSet::new(),
             connections,
-            linear_status_maps: std::collections::BTreeSet::new(),
-            linear_unsent_open: false,
             servers_view: None,
             tab: crate::ui::places::store().read(|state| state.settings_tab),
             search,
@@ -286,10 +281,7 @@ impl SettingsPage {
         }
         let save = match def.id.as_str() {
             "voice.openai_key" => crate::voice::save(&typed, cx),
-            id => match crate::integrations::host_of(id) {
-                Some(host) => crate::integrations::save(host, &typed, cx),
-                None => return,
-            },
+            _ => return,
         };
         cx.spawn_in(window, async move |this, cx| {
             let saved = save.await;
@@ -312,10 +304,7 @@ impl SettingsPage {
     pub(super) fn clear_secret(def: &'static Def, cx: &mut Context<Self>) {
         let clear = match def.id.as_str() {
             "voice.openai_key" => crate::voice::clear(cx),
-            id => match crate::integrations::host_of(id) {
-                Some(host) => crate::integrations::forget(host, cx),
-                None => return,
-            },
+            _ => return,
         };
         cx.spawn(async move |this, cx| {
             let cleared = clear.await;
@@ -677,8 +666,6 @@ impl SettingsPage {
     fn render_group_extras(&mut self, group: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         match group {
             PROFILE => Some(self.render_profile(cx)),
-            "Linear" => Some(self.render_connection(Host::Linear, cx)),
-            "GitHub" => Some(self.render_connection(Host::Github, cx)),
             _ => None,
         }
     }

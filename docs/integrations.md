@@ -622,37 +622,54 @@ after a confirm that names the host.
 
 ## 7. Auth and settings
 
-Settings → Integrations becomes visible: `Tab::Integrations` gets its `Def`s and a render arm in
-[`sections.rs`](../src/ui/settings/sections.rs). The MCP servers stay under Agents, where sessions
-are configured; Integrations is for what syncs into the store.
+Settings → Integrations is a list of services, one row each (`Kind::Integration` settings in
+[`schema.rs`](../crates/ar-data/src/settings/schema.rs), so search finds them): the service's logo
+(bundled SVGs, `ui::assets::host_icon`), its name and what it does. A service that isn't enabled has
+an Enable button; an enabled one (`Connection.on`) says how it's doing in one muted line in place of
+the description ("Synced just now · ada · GitHub CLI", "Needs sign-in", "Offline", or the error) and
+has a Manage button. Both open the same dialog,
+[`IntegrationDialog`](../src/ui/settings/integrations.rs), which follows the `Connection` and the
+connector's state through a `Live` query and so only reads local data: it asks for the credentials
+until the connector has verified them (the `Connection` has its `viewer`), then shows the service's
+options by itself. Outcomes are toasts ("Connected to Linear", the host's refusal, "Disconnected
+from GitHub"), and progress is a button's loading state: nothing on the page changes size. The MCP
+servers stay under Agents, where sessions are configured; Integrations is for what syncs into the
+store.
+
+A new service is a `Host`, a `Kind::Integration` row in the schema, and its two parts of the dialog
+(`credentials` and `options`, keyed by the host); the connector is the same provider model as
+before.
 
 **Linear**
 
-- API key: a `Kind::Secret` setting, kept as a keyring item (`kind: "linear-api-key"`), with the
-  mode-0600 file fallback the MCP secrets have where there's no keyring. Saving it reads the
-  viewer and the teams; a bad key is a field error under the field.
+- API key: asked in the dialog, kept as a keyring item (`kind: "linear-api-key"`), with the
+  mode-0600 file fallback the MCP secrets have where there's no keyring. Connecting reads the
+  viewer and the teams; a bad key is a toast and the dialog stays on the key. Manage has Change key.
 - Teams: a checklist of the workspace's teams. None are on until picked, so connecting doesn't
   start importing a whole company.
-- Statuses: per chosen team, the `StateMap` as rows of pickers, behind a disclosure.
+- Statuses: per chosen team, the `StateMap` as rows of pickers, behind a disclosure; and the
+  changes that couldn't be sent, with Retry and Discard.
 - OAuth is later; a personal key is the user's own access and needs no app registration.
 
 **GitHub**
 
-- Account: the token from `gh auth token` when `gh` is installed and signed in, read by the
-  connector when it starts and again after a `401`, never stored. The section shows the login it
-  resolved to, as the profile rows do today (`ar_profiles::GithubStatus`).
-- Otherwise a token field (`Kind::Secret`, keyring `kind: "github-token"`), with the scopes it
-  needs named in its placeholder.
-- Repos: the folders in Repos whose `origin` is on github.com (`ar_profiles::github::repository`
-  already parses that), each with a switch, on by default.
+- How to authorize, chosen in the dialog: the GitHub CLI (the token from `gh auth token` when `gh`
+  is installed and signed in, read by the connector when it starts and again after a `401`, never
+  stored), or a personal access token (keyring `kind: "github-token"`, with the scopes it needs
+  named). A saved token wins over the CLI's; choosing the CLI forgets it. The method in use is
+  `Connection.from_cli`, so nothing more is stored; Manage can switch either way.
 - Pull requests: "Involving me" or "All open", per connection. Involving me is the default: those
   the viewer wrote, is asked to review, is assigned or is mentioned in. Closed ones are kept once
   seen and not searched for.
+- Repos are not in Integrations: each repo's own settings (Repos → the repo → Settings) has a
+  "Sync pull requests from GitHub" switch when its `origin` is on github.com. It's a `RepoSync`
+  entity (`repo_sync`, the repo's folder as its id; no row means on) that `ConnectionAction::SetRepo`
+  writes, and the GitHub pull and the review store read, so it outlasts a connection. Where GitHub
+  isn't enabled, the repo's settings point to Settings → Integrations instead.
 
-**Both** show the connection's status as the section's own data (Synced 2 min ago, Syncing,
-Offline, Needs sign-in, or the error), a Sync now button, and the changes that couldn't be sent
-with Retry and Discard. Disconnect keeps the items already synced, marked as no longer syncing
-(the chip dims; edits are refused with a tooltip saying why), until the user removes them.
+**Both** show Sync now and Disconnect in the dialog. Disconnect keeps the items already synced,
+marked as no longer syncing (the chip dims; edits are refused with a tooltip saying why), until the
+user removes them, and keeps what was chosen.
 
 A token is never in an entity, an action, an effect's payload or a log line, per AGENTS.md.
 
@@ -732,12 +749,13 @@ detail is.
 
 - **Purpose.** Let the user connect Linear and GitHub, without syncing items yet (sections 2
   "Connections" and "HTTP", and 7). Add the `connection` entity and its actions, and make
-  `Tab::Integrations` visible with a Linear and a GitHub section: the Linear API key and the
-  GitHub token as `Kind::Secret` settings in keyring items, the `gh auth token` lookup first for
-  GitHub, the team checklist, the repo switches (Repos with a github.com origin), the pull request
-  scope, the status row, Sync now and Disconnect. Add the shared `curl` helper that takes the
-  request and its `Authorization` header on standard input. Saving a token reads the viewer and
-  the teams or repos and reports a bad one under the field. Register a `linear` and a `github`
+  `Tab::Integrations` visible with a row per service (logo, name, description, Enable or Manage)
+  and the dialog that sets each up and manages it: the Linear API key and the GitHub token in
+  keyring items (GitHub also signs in with `gh auth token`, a choice in the dialog), the team
+  checklist, the pull request scope, Sync now and Disconnect, and the per-repo switch in the
+  repo's own settings (a `repo_sync` entity). Add the shared `curl` helper that takes the
+  request and its `Authorization` header on standard input. Connecting reads the viewer and
+  the teams or repos and reports a bad key or token as a toast. Register a `linear` and a `github`
   connector that only report their status.
 - **Depends on.** 2.
 - **Size.** M.
@@ -770,7 +788,7 @@ detail is.
   (creates with a UUID derived from the effect id), returns `Rejected` for what can't succeed and
   `RetryAfter` at a rate limit. The pull applies the three-case rule with the new `Tx` read of
   unsent edits. In the UI: the toast for an overridden edit, the toast with Retry for a failed
-  one, the unsent changes in Settings → Integrations with Retry and Discard, and the per-team
+  one, the unsent changes in Manage Linear with Retry and Discard, and the per-team
   status map editor. Statuses the map sends nowhere stay local.
 - **Depends on.** 4.
 - **Size.** L.

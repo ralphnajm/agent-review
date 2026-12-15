@@ -10,12 +10,13 @@
 window
 # A good key reads who it is; the team isn't imported until it's picked.
 settled
-click 930 234
+click Enable Linear
 type lin_api_good
 key Return
 within 15 entity connection id=linear viewer.login=ada on=true
+text Done
 sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.remote.host') = 'linear' => 0
-click 1142 441
+click 883 305
 within 15 entity connection id=linear scope.teams.0=3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10
 # Every issue of the team comes in, hosted: their keys are Linear's, the numbers their own.
 within 30 entity task remote.key=WW-4 deleted=true status=done
@@ -36,6 +37,7 @@ sql SELECT count(*) FROM entities WHERE kind = 'person' => 3
 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.type') = 'comment' => 2
 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.remote.id') = 'cm-1' AND json_extract(body, '$.actor.type') = 'person' => 1
 # On the board and ticket page they carry Linear's mark.
+click Done
 click Tasks
 click All tickets
 text WW-1 Sync the board

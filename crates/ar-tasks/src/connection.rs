@@ -183,9 +183,6 @@ pub struct Scope {
     /// Linear: the teams on. None are until picked, so connecting doesn't import a company.
     #[serde(default)]
     pub teams: BTreeSet<String>,
-    /// GitHub: the repos switched off, by `owner/name`; the others are on.
-    #[serde(default)]
-    pub repos_off: BTreeSet<String>,
     #[serde(default)]
     pub pull_requests: PullRequests,
 }
@@ -289,11 +286,27 @@ impl Connection {
             refresh: 0,
         }
     }
+}
 
-    /// Whether the repo `name` (`owner/name`) syncs.
-    pub fn repo_on(&self, name: &str) -> bool {
-        !self.scope.repos_off.contains(name)
+/// Whether a repo's pull requests sync from GitHub: the repo's own setting, kept apart from
+/// the connection so it stays with the repo. A repo without a row syncs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoSync {
+    /// The repo's folder.
+    pub repo: PathBuf,
+    pub github_pulls: bool,
+}
+
+impl Entity for RepoSync {
+    const KIND: &'static str = "repo_sync";
+    fn id(&self) -> String {
+        self.repo.display().to_string()
     }
+}
+
+/// The repos whose pull requests are switched off.
+pub fn repo_sync_off(read: &Reader<'_>) -> Result<BTreeSet<PathBuf>, Error> {
+    Ok(read.all::<RepoSync>()?.into_iter().filter(|sync| !sync.github_pulls).map(|sync| sync.repo).collect())
 }
 
 /// The connection to `host`, if the user has one.
@@ -342,10 +355,9 @@ pub enum ConnectionAction {
         status: Status,
         state: Option<String>,
     },
-    /// Turns a GitHub repo on or off, by `owner/name`.
+    /// Turns the sync of a repo's pull requests from GitHub on or off.
     SetRepo {
-        host: Host,
-        repo: String,
+        repo: PathBuf,
         on: bool,
     },
     SetPullRequests {
@@ -375,11 +387,11 @@ impl ConnectionAction {
             | Self::Disconnect { host }
             | Self::Refresh { host }
             | Self::SetTeam { host, .. }
-            | Self::SetRepo { host, .. }
             | Self::SetPullRequests { host, .. }
             | Self::Verified { host, .. }
             | Self::TokenRejected { host, .. } => *host,
             Self::SetStateIn { .. } | Self::SetStateOut { .. } => Host::Linear,
+            Self::SetRepo { .. } => Host::Github,
         }
     }
 }
@@ -479,12 +491,12 @@ impl Action for ConnectionAction {
                     map.local.push(*status);
                 }
             }
-            Self::SetRepo { repo, on, .. } => {
-                let now = changed.as_mut().ok_or_else(missing)?;
-                if *on {
-                    now.scope.repos_off.remove(repo);
-                } else {
-                    now.scope.repos_off.insert(repo.clone());
+            Self::SetRepo { repo, on } => {
+                // The repo's own setting: it needs no connection, and outlasts one.
+                let sync = RepoSync { repo: repo.clone(), github_pulls: *on };
+                let was = tx.read().get::<RepoSync>(&sync.id()).map_err(|err| Refused::Invalid(err.to_string()))?;
+                if was.as_ref() != Some(&sync) {
+                    tx.put(&sync);
                 }
             }
             Self::SetPullRequests { pull_requests, .. } => {
@@ -610,17 +622,31 @@ mod tests {
     fn choices_need_a_connection_and_repeat_harmlessly() {
         let hub = Hub::in_memory().unwrap();
         let github = Host::Github;
-        let off = ConnectionAction::SetRepo { host: github, repo: "o/n".into(), on: false };
-        assert!(hub.apply(&Actor::Operator, &off).is_err());
-        hub.apply(&Actor::App, &ConnectionAction::SyncNow { host: github }).unwrap();
-        hub.apply(&Actor::Operator, &off).unwrap();
-        hub.apply(&Actor::Operator, &off).unwrap();
-        let scope = |hub: &Hub| hub.read(|read| connection(read, github)).unwrap().unwrap();
-        assert!(!scope(&hub).repo_on("o/n") && scope(&hub).repo_on("o/other"));
         let all = ConnectionAction::SetPullRequests { host: github, pull_requests: PullRequests::AllOpen };
+        assert!(hub.apply(&Actor::Operator, &all).is_err());
+        hub.apply(&Actor::App, &ConnectionAction::SyncNow { host: github }).unwrap();
+        let scope = |hub: &Hub| hub.read(|read| connection(read, github)).unwrap().unwrap();
         hub.apply(&Actor::Operator, &all).unwrap();
         assert_eq!(scope(&hub).scope.pull_requests, PullRequests::AllOpen);
         assert_eq!(hub.read(connections).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_repo_syncs_until_its_own_setting_says_not() {
+        let hub = Hub::in_memory().unwrap();
+        let (one, other) = (PathBuf::from("/work/one"), PathBuf::from("/work/other"));
+        let off = |hub: &Hub| hub.read(repo_sync_off).unwrap();
+        assert!(off(&hub).is_empty());
+        let set = |repo: &PathBuf, on| ConnectionAction::SetRepo { repo: repo.clone(), on };
+        // The setting is the repo's: no connection is needed, and a connector can't make it.
+        assert!(hub.apply(&connector(Host::Github), &set(&one, false)).is_err());
+        hub.apply(&Actor::Operator, &set(&one, false)).unwrap();
+        hub.apply(&Actor::Operator, &set(&one, false)).unwrap();
+        assert_eq!(off(&hub), BTreeSet::from([one.clone()]));
+        hub.apply(&Actor::Operator, &set(&other, true)).unwrap();
+        assert_eq!(off(&hub).len(), 1);
+        hub.apply(&Actor::Operator, &set(&one, true)).unwrap();
+        assert!(off(&hub).is_empty());
     }
 
     fn state(id: &str, name: &str, kind: &str) -> WorkflowState {

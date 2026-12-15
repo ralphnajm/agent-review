@@ -1,6 +1,7 @@
-# Settings › Integrations: GitHub connects with the GitHub CLI's sign-in (a fake `gh` on the PATH),
-# a repo with a github.com origin gets its switch, a bad Linear key is said under its field, a good
-# one reads the viewer and the teams (none on until picked), and Disconnect keeps the choices.
+# Settings › Integrations: a list of services, each set up and managed in a dialog. GitHub connects
+# with the GitHub CLI's sign-in (a fake `gh` on the PATH), so its row says Manage; a repo with a
+# github.com origin gets its own switch in the repo's settings. A bad Linear key is a toast and the
+# dialog stays on the key; a good one reads the viewer and the teams (none on until picked).
 # Recorded responses only (scripts/fake-curl.sh): nothing reaches Linear or GitHub, and the
 # tokens are kept in files, never in the operator's keyring.
 # setup: git -C "$REPO" remote add origin https://github.com/fixture/demo.git
@@ -12,38 +13,73 @@
 sh test "$AGENT_HUB_SECRETS" = file
 sh test "$(readlink -f "$(command -v gh)")" = "$(readlink -f "$REPO/../bin/gh")"
 window
-# GitHub, signed in with the CLI: who it is, and the repo's switch on.
+# The list: each service with its description; GitHub is on through the CLI, Linear isn't.
 within 15 entity connection id=github viewer.login=ada from_cli=true on=true
-enabled Sync now
-sql SELECT json_extract(body, '$.repos[0].name') || ' ' || json_extract(body, '$.repos[0].reachable') FROM entities WHERE kind = 'connection' AND id = 'github' => fixture/demo 1
+text Manage GitHub
+text Enable Linear
+shot list
+# Manage GitHub: the sign-in it uses and which pull requests, no repos.
+click Manage GitHub
 text Involving me
-shot github
-# A key Linear refuses is said under its field.
-click 930 234
+sql SELECT json_extract(body, '$.repos[0].name') || ' ' || json_extract(body, '$.repos[0].reachable') FROM entities WHERE kind = 'connection' AND id = 'github' => fixture/demo 1
+shot github-manage
+# Another way to sign in: a personal access token, kept in the keyring (a file here).
+click Personal access token
+type ghp_bad
+click Save token
+# GitHub refuses it: a toast, and the dialog asks again.
+within 15 noentity connection id=github viewer.login=ada
+within 15 text Connect
+type ghp_good
+click Connect
+within 15 entity connection id=github viewer.login=ada from_cli=false on=true
+text Save token
+sh grep -q ghp_good "$XDG/data/agent-hub/github-token"
+# Back to the GitHub CLI: the saved token is forgotten.
+click GitHub CLI
+click Use GitHub CLI
+within 15 entity connection id=github viewer.login=ada from_cli=true on=true
+sh test ! -e "$XDG/data/agent-hub/github-token"
+# Disconnect closes the dialog and the row offers Enable again; the choices are kept.
+click Disconnect GitHub
+entity connection id=github on=false
+text Enable GitHub
+notext Disconnect GitHub
+# Enable GitHub again, with the CLI.
+click Enable GitHub
+shot github-setup
+click Connect
+within 15 entity connection id=github viewer.login=ada from_cli=true on=true
+text Involving me
+click Done
+text Manage GitHub
+# The toast covers the rows' buttons until it hides after 5 s; its text isn't in the accessibility tree.
+wait 6000
+# A key Linear refuses is a toast, and the dialog stays on the key.
+click Enable Linear
 type lin_api_bad
+shot linear-setup
 key Return
 within 15 entity connection id=linear token_error="Linear didn't accept this key: Authentication required, not authenticated"
-shot linear-refused
-# Clearing it disconnects; a good key reads the viewer and the teams, none of them on.
-click Clear
-within 15 noentity connection id=linear token_error="Linear didn't accept this key: Authentication required, not authenticated"
-entity connection id=linear on=false
-disabled Connect
-click 930 234
+text Connect
+# A good key reads the viewer and the teams, none of them on; the dialog moves on to the teams.
+click Cancel
+# Same: the refusal's toast.
+wait 6000
+click Manage Linear
 type lin_api_good
 key Return
 within 15 entity connection id=linear viewer.login=ada on=true
-enabled Sync now
+text Done
 sql SELECT json_array_length(json_extract(body, '$.scope.teams')) FROM entities WHERE kind = 'connection' AND id = 'linear' => 0
 shot linear-teams
-# Picking a team is saved, and Disconnect keeps the choice and forgets who it was.
-click 1142 441
-entity connection id=linear scope.teams.0=3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10
-click Disconnect GitHub
-entity connection id=github on=false
-shot disconnected
+# Picking a team is saved.
+click Done
+click Manage Linear
+click 883 305
+within 15 entity connection id=linear scope.teams.0=3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10
 # No token is in the data layer, the settings or the requests' arguments (the fake curl refuses those).
-sh ! grep -aq -e lin_api_good -e lin_api_bad -e ghp_fixture "$HUB"*
-sh ! grep -rq -e lin_api_good -e ghp_fixture "$XDG/config"
+sh ! grep -aq -e lin_api_good -e lin_api_bad -e ghp_fixture -e ghp_good "$HUB"*
+sh ! grep -rq -e lin_api_good -e ghp_fixture -e ghp_good "$XDG/config"
 sh grep -q '^https://api.linear.app/graphql$' "$XDG/state/fake-curl.log"
 sh test "$(grep -vc -e '^https://api.linear.app/graphql$' -e '^https://api.github.com/' "$XDG/state/fake-curl.log")" = 0

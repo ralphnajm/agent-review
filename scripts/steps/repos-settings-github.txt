@@ -1,0 +1,24 @@
+# A repo with a github.com origin has its own switch for syncing pull requests from GitHub, in the
+# repo's settings (not in Settings › Integrations). It's the repo's: a `repo_sync` entity, and the
+# repo with it off isn't pulled. GitHub signs in through a fake `gh`; the responses are recorded
+# (scripts/fake-curl.sh), so nothing reaches GitHub.
+# setup: git -C "$REPO" remote add origin https://github.com/fixture/demo.git
+# setup: printf '#!/bin/sh\n[ "$1 $2" = "auth token" ] && { echo ghp_fixture; exit 0; }\nexit 1\n' > "$XDG/../bin/gh"
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+window
+within 15 entity connection id=github viewer.login=ada on=true
+noentity repo_sync github_pulls=false
+click Repos
+rclick 124 96
+click Settings
+text Clean up now
+shot switch
+# Off is the repo's own row, and nothing of it is on the connection.
+click 933 318
+within 10 entity repo_sync github_pulls=false
+sql SELECT json_array_length(json_extract(body, '$.scope.repos_off')) FROM entities WHERE kind = 'connection' AND id = 'github' => 
+shot off
+click 933 318
+within 10 entity repo_sync github_pulls=true

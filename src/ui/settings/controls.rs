@@ -16,6 +16,7 @@ use gpui_component::{
 };
 use serde_json::Value;
 
+use super::integrations;
 use super::page::{Conflict, Field, SettingsPage, size_label};
 use super::{prefs, store};
 use crate::ui::icons::{IconName, icon};
@@ -34,19 +35,36 @@ impl SettingsPage {
         let compact = prefs(cx).compact();
         let highlighted = self.highlight == Some(def.id.as_str());
         let wide = matches!(def.kind, Kind::List);
+        // An integration that's on says how it's doing where its description was.
+        let host = integrations::host_of(&def.kind);
+        let description =
+            host.and_then(|host| self.integration_line(host, cx)).unwrap_or_else(|| def.description.clone());
         let text = v_flex()
             .flex_1()
             .min_w_0()
             .gap_0p5()
             .child(div().font_weight(FontWeight::MEDIUM).child(SharedString::from(def.label.clone())))
-            .when(!def.description.is_empty(), |this| {
+            .when(!description.is_empty(), |this| {
                 this.child(
                     div()
                         .text(Text::Xs, cx)
                         .text_color(theme.muted_foreground)
-                        .child(SharedString::from(def.description.clone())),
+                        // An integration's state stays one line, so the row doesn't change size.
+                        .when(host.is_some(), gpui::Styled::truncate)
+                        .child(SharedString::from(description)),
                 )
             });
+        // Its logo leads the row.
+        let text = match host {
+            Some(host) => h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_3()
+                .child(crate::ui::assets::host_icon(host).size(IconSize::Lg.px()).text_color(theme.foreground))
+                .child(text)
+                .into_any_element(),
+            None => text.into_any_element(),
+        };
         let control = self.render_control(def, window, cx);
         let reset = (def.stored() && !store().is_default(&def.id)).then(|| {
             Button::new(SharedString::from(format!("reset-{}", def.id)))
@@ -115,21 +133,6 @@ impl SettingsPage {
                                 cx.notify();
                             })),
                     )
-                    .into_any_element(),
-            );
-        }
-        if let Some(host) = crate::integrations::host_of(&def.id)
-            && let Some(error) = self.connection(host, cx).and_then(|connection| connection.token_error)
-        {
-            // Under the field, while the token is invalid.
-            return Some(
-                h_flex()
-                    .pt_2()
-                    .gap_1p5()
-                    .text(Text::Xs, cx)
-                    .text_color(theme.danger)
-                    .child(icon(IconName::TriangleAlert, IconSize::Sm))
-                    .child(SharedString::from(error))
                     .into_any_element(),
             );
         }
@@ -281,6 +284,10 @@ impl SettingsPage {
                     .into_any_element()
             }
             Kind::Secret { .. } => self.render_secret(def, cx),
+            Kind::Integration(_) => match integrations::host_of(&def.kind) {
+                Some(host) => self.render_integration_control(host, cx),
+                None => div().into_any_element(),
+            },
             Kind::Info => div()
                 .max_w(px(360.))
                 .truncate()
@@ -332,7 +339,7 @@ impl SettingsPage {
                 crate::voice::read_soon(cx);
                 crate::voice::has_key()
             }
-            id => crate::integrations::host_of(id).and_then(crate::integrations::has_token),
+            _ => None,
         };
         match saved {
             // The keyring hasn't answered yet.
@@ -550,13 +557,15 @@ impl SettingsPage {
                 .map(|text| text.lines().next().unwrap_or_default().to_owned()),
             Kind::List => value.as_array().map(|items| format!("{}", items.len())),
             Kind::Info => self.info(&def.id, cx),
-            Kind::Secret { .. } => match crate::integrations::host_of(&def.id)
-                .map_or_else(crate::voice::has_key, crate::integrations::has_token)
-            {
+            Kind::Secret { .. } => match crate::voice::has_key() {
                 Some(true) => Some("Saved".to_owned()),
                 Some(false) => Some("Not set".to_owned()),
                 None => None,
             },
+            Kind::Integration(_) => integrations::host_of(&def.kind).map(|host| {
+                let on = self.connection(host, cx).is_some_and(|connection| connection.on);
+                if on { "Enabled" } else { "Not enabled" }.to_owned()
+            }),
             Kind::Action { .. } => None,
             Kind::AgentSwitch(kind) => {
                 Some(if store().read(|settings| settings.agent_enabled(*kind)) { "On" } else { "Off" }.to_owned())

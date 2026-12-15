@@ -110,14 +110,6 @@ fn file_only() -> bool {
     std::env::var_os(crate::mcp::KEEP_IN).is_some_and(|keep| keep == "file")
 }
 
-/// Whether `host` has a token saved, once it's been read.
-pub fn has_token(host: Host) -> Option<bool> {
-    match state().get(&host).map(|slot| &slot.token) {
-        None | Some(Known::Unread | Known::Reading) => None,
-        Some(Known::Read(token)) => Some(token.is_some()),
-    }
-}
-
 /// The token saved for `host`, as read; none until it has been. Any thread.
 pub fn token(host: Host) -> Option<String> {
     match state().get(&host).map(|slot| &slot.token) {
@@ -260,15 +252,6 @@ pub fn forget(host: Host, cx: &mut App) -> Task<Result<()>> {
         cx.update(|cx| sync_now(host, cx));
         cleared
     })
-}
-
-/// The host whose token the setting `id` holds.
-pub fn host_of(id: &str) -> Option<Host> {
-    match id {
-        "integrations.linear_key" => Some(Host::Linear),
-        "integrations.github_token" => Some(Host::Github),
-        _ => None,
-    }
 }
 
 /// Connects `host` again with what's there (the GitHub CLI's token), and checks it now.

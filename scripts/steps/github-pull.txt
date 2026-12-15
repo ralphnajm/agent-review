@@ -28,13 +28,14 @@ entity person id=operator accounts.github.login=ada
 entity person accounts.github.login=grace name="Grace Hopper"
 sql SELECT json_extract(body, '$.request.threads[0].resolved') || ' ' || json_array_length(json_extract(body, '$.request.threads[0].comments')) FROM entities WHERE kind = 'review' AND json_extract(body, '$.remote.key') = 'demo#17' => 1 2
 sql SELECT count(*) FROM entities, json_each(body, '$.request.timeline') WHERE kind = 'review' AND json_extract(body, '$.remote.key') = 'demo#17' AND json_extract(value, '$.event') IN ('submitted', 'comment') => 2
-# Sync now uses the ETag and does not reread any of the unchanged pull requests.
-click Sync now
+# Sync now (in Manage GitHub) uses the ETag and does not reread any of the unchanged pull requests.
+click Manage GitHub
+click Sync GitHub now
 file state/fake-github.ops 304
 sh test "$(grep -c '^17$' "$XDG/state/fake-github.ops")" = 1
 # One changed pull request causes one full read and updates its checks and conversation.
 sh printf updated > "$XDG/state/github-stage"
-click Sync now
+click Sync GitHub now
 within 30 entity review remote.key=demo#17 request.hosted.checks=passing
 sh test "$(grep -c '^17$' "$XDG/state/fake-github.ops")" = 2
 sh test "$(grep -c '^18$' "$XDG/state/fake-github.ops")" = 1
@@ -42,6 +43,7 @@ click Involving me
 click All open
 within 30 entity review remote.key=demo#18 request.hosted.draft=true
 noentity review remote.key=demo#20
+click Done
 # Prepare an unrelated local ticket, then link it from the review.
 click Conversations
 click 835 444

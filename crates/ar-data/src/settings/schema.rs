@@ -108,6 +108,9 @@ pub enum Kind {
     /// A secret, such as an API key: kept in the system's keyring by the
     /// app, never in the settings file, and never shown once saved.
     Secret { placeholder: &'static str },
+    /// A service the app syncs with (the host's key: `linear`): a row with Enable or Manage,
+    /// which opens its setup. Nothing of it is a setting in the file.
+    Integration(&'static str),
     /// Whether the agent is on: in the enabled agents' list, which the app
     /// changes as a whole, so it's no field of its own.
     AgentSwitch(AgentKind),
@@ -153,8 +156,10 @@ impl Def {
 
     /// Whether the settings file keeps it, rather than the app working it out.
     pub fn stored(&self) -> bool {
-        !matches!(self.kind, Kind::Action { .. } | Kind::Info | Kind::AgentSwitch(_) | Kind::Secret { .. })
-            && !self.fixed_shortcut()
+        !matches!(
+            self.kind,
+            Kind::Action { .. } | Kind::Info | Kind::AgentSwitch(_) | Kind::Secret { .. } | Kind::Integration(_)
+        ) && !self.fixed_shortcut()
     }
 
     fn fixed_shortcut(&self) -> bool {
@@ -419,17 +424,10 @@ fn build() -> Vec<Def> {
         );
     }
     defs.extend([
-        Def::new("integrations.linear_key", Integrations, "API key", Kind::Secret { placeholder: "lin_api_…" })
-            .describe("A personal API key, from Linear's settings under Security and access. Kept in the system keyring")
-            .group("Linear"),
-        Def::new(
-            "integrations.github_token",
-            Integrations,
-            "Token",
-            Kind::Secret { placeholder: "ghp_… or github_pat_…" },
-        )
-        .describe("Used before the GitHub CLI's sign-in. Needs read access to the repos' pull requests. Kept in the system keyring")
-        .group("GitHub"),
+        Def::new("integrations.linear", Integrations, "Linear", Kind::Integration("linear"))
+            .describe("Sync tickets and projects with your Linear workspace"),
+        Def::new("integrations.github", Integrations, "GitHub", Kind::Integration("github"))
+            .describe("Pull requests and reviews from your GitHub repos"),
     ]);
     for (id, label, keys) in shortcuts() {
         let rebindable = !id.starts_with("fixed.");
@@ -550,13 +548,19 @@ mod tests {
     }
 
     #[test]
-    fn the_integration_tokens_are_secrets_never_in_the_settings_file() {
-        for id in ["integrations.linear_key", "integrations.github_token"] {
-            let token = def(id).unwrap();
-            assert!(matches!(token.kind, Kind::Secret { .. }) && !token.stored(), "{id}");
-            assert_eq!(token.tab, Tab::Integrations);
+    fn the_integrations_are_rows_with_nothing_in_the_settings_file() {
+        for (id, key) in [("integrations.linear", "linear"), ("integrations.github", "github")] {
+            let integration = def(id).unwrap();
+            assert_eq!(integration.kind, Kind::Integration(key));
+            assert!(!integration.stored(), "{id}: the tokens are the keyring's, the choices the data layer's");
+            assert_eq!(integration.tab, Tab::Integrations);
+            assert_ne!(integration.description, "");
         }
-        assert_eq!(search("linear key").len(), 1);
+        assert_eq!(
+            search("linear").into_iter().map(|def| def.id.as_str()).collect::<Vec<_>>(),
+            ["integrations.linear"]
+        );
+        assert_eq!(search("pull requests").len(), 1);
     }
 
     #[test]

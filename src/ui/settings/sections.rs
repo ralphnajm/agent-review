@@ -8,10 +8,8 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, FontWeight, IntoElement, ParentElement as _, SharedString, Styled as _,
     div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::Button;
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 
 use super::page::{PageEvent, SettingsPage};
@@ -19,16 +17,15 @@ use super::store;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::mcp_servers::McpServersView;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_data::Entity as _;
 use ar_data::sync::{ConnectorState, ConnectorStatus, Unsent};
-use ar_data::{Actor, Entity as _};
 use ar_profiles::{Avatar, GithubStatus, Profile};
 use ar_store::bots::BotStore;
 use ar_store::settings::schema::Tab;
 use ar_store::settings::{bots_dir, bots_trash_dir};
 use ar_store::threads::relative_time;
-use ar_tasks::connection::{PullRequests, StateMap, connections};
-use ar_tasks::hosted::linear_edits::LinearEditAction;
-use ar_tasks::{Connection, ConnectionAction, Host, Status};
+use ar_tasks::connection::connections;
+use ar_tasks::{Connection, Host};
 
 /// The widest the rows read, as the declared settings.
 const COLUMN: f32 = 720.;
@@ -171,10 +168,10 @@ impl SettingsPage {
 }
 
 /// A menu item's label, whether it's checked, and what it does.
-type Action = Box<dyn Fn(&mut App)>;
+pub(super) type Action = Box<dyn Fn(&mut App)>;
 
 /// A button naming the current choice, opening the choices.
-fn menu<I: Into<gpui::ElementId>>(
+pub(super) fn menu<I: Into<gpui::ElementId>>(
     id: I,
     current: String,
     items: Vec<(String, bool, Action)>,
@@ -182,7 +179,7 @@ fn menu<I: Into<gpui::ElementId>>(
     picker_menu(id, current, items, None)
 }
 
-fn picker_menu<I: Into<gpui::ElementId>>(
+pub(super) fn picker_menu<I: Into<gpui::ElementId>>(
     id: I,
     current: String,
     items: Vec<(String, bool, Action)>,
@@ -208,7 +205,7 @@ fn picker_menu<I: Into<gpui::ElementId>>(
 }
 
 /// A labeled row, as the declared settings draw theirs.
-fn row(label: &str, description: &str, control: AnyElement, cx: &App) -> impl IntoElement {
+pub(super) fn row(label: &str, description: &str, control: AnyElement, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     h_flex()
         .gap_4()
@@ -320,8 +317,11 @@ pub(super) fn watch_connections(cx: &mut App) -> gpui::Entity<crate::data::Live<
 }
 
 /// How a connection is doing, in words: the status row's text.
-fn status_text(connection: Option<&Connection>, state: Option<&ConnectorState>, now: i64) -> String {
+pub(super) fn status_text(connection: Option<&Connection>, state: Option<&ConnectorState>, now: i64) -> String {
     let Some(connection) = connection.filter(|connection| connection.on) else { return "Not connected".to_owned() };
+    if let Some(error) = &connection.token_error {
+        return error.clone();
+    }
     let mut text = match state.map(|state| &state.status) {
         None | Some(ConnectorStatus::Syncing | ConnectorStatus::Synced { at: 0 }) => "Checking…".to_owned(),
         Some(ConnectorStatus::Synced { at }) => match relative_time(now, *at).as_str() {
@@ -336,7 +336,7 @@ fn status_text(connection: Option<&Connection>, state: Option<&ConnectorState>, 
         text.push_str(" · ");
         text.push_str(login);
         if connection.from_cli {
-            text.push_str(" · from the GitHub CLI");
+            text.push_str(" · GitHub CLI");
         }
     }
     text
@@ -347,272 +347,6 @@ impl SettingsPage {
     pub(super) fn connection(&self, host: Host, cx: &App) -> Option<Connection> {
         self.connections.read(cx).get().0.iter().find(|connection| connection.host == host).cloned()
     }
-
-    /// What follows a host's token field: its status with Sync now and Disconnect, and what it syncs.
-    /// One element, so a search's jump counts it as one.
-    pub(super) fn render_connection(&mut self, host: Host, cx: &mut Context<Self>) -> AnyElement {
-        let connection = self.connection(host, cx);
-        let state = self.connections.read(cx).get().1.iter().find(|state| state.name == host.key()).cloned();
-        let connected = connection.as_ref().is_some_and(|connection| connection.on);
-        let description = status_text(connection.as_ref(), state.as_ref(), crate::clock::now());
-        // GitHub can connect with the GitHub CLI's sign-in, so it can always be asked; Linear needs its key.
-        let can_check = connected || host == Host::Github || crate::integrations::has_token(host) == Some(true);
-        let sync_label = if connected { "Sync now" } else { "Connect" };
-        let name = host.label();
-        let sync = Button::new(SharedString::from(format!("sync-{}", host.key())))
-            .label(sync_label)
-            .small()
-            .outline()
-            .disabled(!can_check)
-            .when(!can_check, |this| this.tooltip(format!("Save a {name} API key first")))
-            .on_click(move |_, _, cx| crate::integrations::sync_now(host, cx));
-        let disconnect = Button::new(SharedString::from(format!("disconnect-{}", host.key())))
-            .label("Disconnect")
-            .accessibility_label(format!("Disconnect {name}"))
-            .small()
-            .outline()
-            .disabled(!connected)
-            .when(!connected, |this| this.tooltip(format!("Not connected to {name}")))
-            .on_click(move |_, _, cx| {
-                let disconnected = crate::integrations::disconnect(host, cx);
-                cx.spawn(async move |cx| {
-                    let result = disconnected.await;
-                    cx.update(|cx| match result {
-                        Ok(()) => crate::ui::notifications::toast(
-                            gpui_component::notification::Notification::success(format!("Disconnected from {name}")),
-                            cx,
-                        ),
-                        Err(err) => super::page::report(Some(format!("Could not disconnect: {err:#}")), cx),
-                    });
-                })
-                .detach();
-            });
-        let mut rows: Vec<AnyElement> = vec![
-            row("Status", &description, h_flex().gap_1().child(sync).child(disconnect).into_any_element(), cx)
-                .into_any_element(),
-        ];
-        if connected {
-            rows.extend(match host {
-                Host::Linear => self.render_teams(connection.as_ref(), cx),
-                Host::Github => Self::render_github_repos(connection.as_ref(), cx),
-            });
-        }
-        if host == Host::Linear {
-            rows.push(self.render_unsent(cx));
-        }
-        column(v_flex().children(rows)).into_any_element()
-    }
-
-    /// The Linear workspace's teams, each with a switch: none are on until picked.
-    fn render_teams(&self, connection: Option<&Connection>, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(connection) = connection.filter(|connection| !connection.teams.is_empty()) else {
-            return vec![muted("Teams appear once the key is checked.", cx).into_any_element()];
-        };
-        let mut rows = vec![
-            row("Teams", "Only the teams switched on sync. None are on until you pick", div().into_any_element(), cx)
-                .into_any_element(),
-        ];
-        for team in &connection.teams {
-            let (id, on) = (team.id.clone(), connection.scope.teams.contains(&team.id));
-            let switch = Switch::new(SharedString::from(format!("team-{}", team.key))).checked(on).on_click(
-                move |on: &bool, _, cx| {
-                    let action = ConnectionAction::SetTeam { host: Host::Linear, team: id.clone(), on: *on };
-                    crate::data::apply(Actor::Operator, action, cx);
-                },
-            );
-            let map = connection.states.get(&team.id).filter(|map| on && !map.states.is_empty());
-            let open = self.linear_status_maps.contains(&team.id);
-            let id = team.id.clone();
-            let controls = h_flex()
-                .gap_2()
-                .when(map.is_some(), |controls| {
-                    controls.child(
-                        Button::new(SharedString::from(format!("status-map-{}", team.key)))
-                            .label("Status map")
-                            .accessibility_label(format!("{} status map", team.key))
-                            .icon(icon(disclosure_icon(open), IconSize::Sm))
-                            .small()
-                            .ghost()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if !this.linear_status_maps.remove(&id) {
-                                    this.linear_status_maps.insert(id.clone());
-                                }
-                                cx.notify();
-                            })),
-                    )
-                })
-                .child(switch);
-            rows.push(row(&team.name, &team.key, controls.into_any_element(), cx).into_any_element());
-            if let Some(map) = map.filter(|_| open) {
-                rows.push(state_map(&team.id, map, cx));
-            }
-        }
-        rows
-    }
-
-    fn render_unsent(&self, cx: &mut Context<Self>) -> AnyElement {
-        let open = self.linear_unsent_open;
-        let changes = &self.connections.read(cx).get().2;
-        let disclosure = Button::new("linear-unsent")
-            .label("Unsent changes")
-            .icon(icon(disclosure_icon(open), IconSize::Sm))
-            .small()
-            .ghost()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.linear_unsent_open = !this.linear_unsent_open;
-                cx.notify();
-            }));
-        v_flex()
-            .items_start()
-            .px_3()
-            .py_2()
-            .child(disclosure)
-            .when(open, |this| {
-                this.child(
-                    v_flex()
-                        .w_full()
-                        .h(px(192.))
-                        .overflow_y_scrollbar()
-                        .when(changes.is_empty(), |list| list.child(muted("No unsent changes", cx)))
-                        .children(changes.iter().map(|(change, label)| unsent_row(change, label, cx))),
-                )
-            })
-            .into_any_element()
-    }
-
-    /// Which pull requests sync, and the repos with a github.com origin, each with a switch.
-    fn render_github_repos(connection: Option<&Connection>, cx: &App) -> Vec<AnyElement> {
-        let Some(connection) = connection else { return Vec::new() };
-        let mut rows = Vec::new();
-        let scope = connection.scope.pull_requests;
-        let items = PullRequests::ALL
-            .into_iter()
-            .map(|choice| {
-                let action: Action = Box::new(move |cx| {
-                    let action = ConnectionAction::SetPullRequests { host: Host::Github, pull_requests: choice };
-                    crate::data::apply(Actor::Operator, action, cx);
-                });
-                (choice.label().to_owned(), choice == scope, action)
-            })
-            .collect();
-        rows.push(
-            row(
-                "Pull requests",
-                "Involving me: those you wrote, were asked to review, are assigned or mentioned in",
-                menu("pull-requests-scope", scope.label().to_owned(), items).into_any_element(),
-                cx,
-            )
-            .into_any_element(),
-        );
-        if connection.repos.is_empty() {
-            rows.push(muted("None of your repos has a github.com origin.", cx).into_any_element());
-            return rows;
-        }
-        rows.push(
-            row("Repos", "Your repos whose origin is on github.com", div().into_any_element(), cx).into_any_element(),
-        );
-        for repo in &connection.repos {
-            let name = repo.name.clone();
-            let on = repo.reachable && connection.repo_on(&repo.name);
-            let switch = Switch::new(SharedString::from(format!("repo-{}", repo.name)))
-                .checked(on)
-                .disabled(!repo.reachable)
-                .when(!repo.reachable, |this| this.tooltip("This token can't see the repo on GitHub"))
-                .on_click(move |on: &bool, _, cx| {
-                    let action = ConnectionAction::SetRepo { host: Host::Github, repo: name.clone(), on: *on };
-                    crate::data::apply(Actor::Operator, action, cx);
-                });
-            rows.push(row(&repo.name, &path_name(&repo.path), switch.into_any_element(), cx).into_any_element());
-        }
-        rows
-    }
-}
-
-fn disclosure_icon(open: bool) -> IconName {
-    if open { IconName::ChevronDown } else { IconName::ChevronRight }
-}
-
-fn unsent_row(change: &Unsent, label: &str, cx: &App) -> impl IntoElement {
-    let effect = change.effect.id.clone();
-    let retry = crate::ui::linear_sync::retry_button(SharedString::from(format!("retry-{effect}")), effect.clone())
-        .disabled(!change.failed)
-        .when(!change.failed, |button| button.tooltip("This change will be sent automatically"));
-    let discard = Button::new(SharedString::from(format!("discard-{effect}")))
-        .label("Discard")
-        .small()
-        .ghost()
-        .disabled(change.running)
-        .when(change.running, |button| button.tooltip("This change is being sent"))
-        .on_click(move |_, _, cx| {
-            crate::ui::linear_sync::apply(LinearEditAction::Discard { id: effect.clone() }, cx);
-        });
-    let status = if change.running { "Sending" } else { change.error.as_deref().unwrap_or("Queued") };
-    row(label, status, h_flex().gap_1().child(retry).child(discard).into_any_element(), cx)
-}
-
-fn state_map(team: &str, map: &StateMap, cx: &App) -> AnyElement {
-    let inbound = map.states.iter().map(|state| {
-        let status = map.into.get(&state.id).copied().unwrap_or_else(|| state.default_status());
-        let choices = Status::ALL
-            .into_iter()
-            .map(|choice| {
-                let team = team.to_owned();
-                let state = state.id.clone();
-                let apply: Action = Box::new(move |cx| {
-                    crate::data::apply(
-                        Actor::Operator,
-                        ConnectionAction::SetStateIn { team: team.clone(), state: state.clone(), status: choice },
-                        cx,
-                    );
-                });
-                (choice.label().to_owned(), choice == status, apply)
-            })
-            .collect();
-        let picker = picker_menu(
-            SharedString::from(format!("{team}-in-{}", state.id)),
-            status.label().to_owned(),
-            choices,
-            Some(format!("Map Linear {}", state.name)),
-        );
-        row(&state.name, "", picker.into_any_element(), cx)
-    });
-    let outbound = Status::ALL.into_iter().map(|status| {
-        let selected = map.outgoing(status);
-        let choices = std::iter::once(("Keep local", None))
-            .chain(map.states.iter().map(|state| (state.name.as_str(), Some(state.id.as_str()))))
-            .map(|(label, state)| {
-                let checked = state == selected;
-                let team = team.to_owned();
-                let state = state.map(str::to_owned);
-                let apply: Action = Box::new(move |cx| {
-                    crate::data::apply(
-                        Actor::Operator,
-                        ConnectionAction::SetStateOut { team: team.clone(), status, state: state.clone() },
-                        cx,
-                    );
-                });
-                (label.to_owned(), checked, apply)
-            })
-            .collect();
-        let current = selected.and_then(|id| map.state(id)).map_or("Keep local", |state| &state.name);
-        let picker = picker_menu(
-            SharedString::from(format!("{team}-out-{}", status.label())),
-            current.to_owned(),
-            choices,
-            Some(format!("Send {}", status.label())),
-        );
-        row(status.label(), "", picker.into_any_element(), cx)
-    });
-    v_flex()
-        .ml_3()
-        .pl_2()
-        .border_l_1()
-        .border_color(cx.theme().border)
-        .child(muted("From Linear", cx))
-        .children(inbound)
-        .child(muted("To Linear", cx))
-        .children(outbound)
-        .into_any_element()
 }
 
 #[cfg(test)]
@@ -635,12 +369,12 @@ mod tests {
         assert_eq!(said(Some(&connection), ConnectorStatus::Synced { at: 1_000 }), "Synced just now");
         connection.viewer = Some(Account { id: "1".into(), login: Some("ada".into()), url: None });
         connection.from_cli = true;
-        assert_eq!(
-            said(Some(&connection), ConnectorStatus::Synced { at: 700 }),
-            "Synced 5m ago · ada · from the GitHub CLI"
-        );
+        assert_eq!(said(Some(&connection), ConnectorStatus::Synced { at: 700 }), "Synced 5m ago · ada · GitHub CLI");
         assert_eq!(said(Some(&connection), ConnectorStatus::NeedsSignIn), "Needs sign-in");
-        assert_eq!(said(Some(&connection), ConnectorStatus::Offline), "Offline · ada · from the GitHub CLI");
+        assert_eq!(said(Some(&connection), ConnectorStatus::Offline), "Offline · ada · GitHub CLI");
+        connection.token_error = Some("Linear didn't accept this key".into());
+        assert_eq!(said(Some(&connection), ConnectorStatus::Syncing), "Linear didn't accept this key");
+        connection.token_error = None;
         connection.on = false;
         assert_eq!(said(Some(&connection), ConnectorStatus::Offline), "Not connected");
     }

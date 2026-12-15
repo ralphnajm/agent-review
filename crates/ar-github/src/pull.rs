@@ -3,11 +3,12 @@
 //! if its list entry changed or its review is on screen.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use ar_data::sync::Context;
 use ar_http::Request;
-use ar_tasks::connection::{Connection, HostedRepo, PullRequests, connection};
+use ar_tasks::connection::{Connection, HostedRepo, PullRequests, connection, repo_sync_off};
 use ar_tasks::hosted::PulledPerson;
 use ar_tasks::hosted::reviews::{PulledReviews, by_repo, refresh_requests};
 use ar_tasks::{Account, CodeReview, ConnectionAction, Host, HostedAction, ReviewId};
@@ -197,17 +198,18 @@ impl Pull<'_, '_> {
             cursor.page_size = PAGE_SIZE;
             self.connector.list_due.set(None);
         }
+        // Each repo's own setting, read once per step.
+        let off = self.ctx.read(repo_sync_off).map_err(failed)?;
         cursor.repos.retain(|name, _| {
-            connected.repo_on(name) && connected.repos.iter().any(|repo| repo.name == *name && repo.reachable)
+            connected.repos.iter().any(|repo| repo.name == *name && repo.reachable && !off.contains(&repo.path))
         });
         let queued = cursor.jobs.len();
-        self.schedule(cursor, connected)?;
+        self.schedule(cursor, connected, &off)?;
         if cursor.jobs.len() > queued {
             return Ok(());
         }
         while let Some(job) = cursor.jobs.pop_front() {
-            let Some(repo) =
-                connected.repos.iter().find(|repo| repo.name == job.repo() && connected.repo_on(&repo.name))
+            let Some(repo) = connected.repos.iter().find(|repo| repo.name == job.repo() && !off.contains(&repo.path))
             else {
                 continue;
             };
@@ -225,10 +227,10 @@ impl Pull<'_, '_> {
         Ok(())
     }
 
-    fn schedule(&self, cursor: &mut Cursor, connected: &Connection) -> Result<(), Failure> {
+    fn schedule(&self, cursor: &mut Cursor, connected: &Connection, off: &BTreeSet<PathBuf>) -> Result<(), Failure> {
         let now = Instant::now();
         if cursor.jobs.is_empty() && self.connector.list_due.get().is_none_or(|due| due <= now) {
-            for repo in connected.repos.iter().filter(|repo| connected.repo_on(&repo.name)) {
+            for repo in connected.repos.iter().filter(|repo| !off.contains(&repo.path)) {
                 if repo.reachable {
                     cursor.jobs.push_back(Job::List { repo: repo.name.clone(), page: 0 });
                 } else {
@@ -251,7 +253,7 @@ impl Pull<'_, '_> {
             let Some((repo, number)) = review.and_then(|r| Some((r.remote?.scope?, r.request.hosted?.number))) else {
                 continue;
             };
-            if connected.repo_on(&repo) && connected.repos.iter().any(|r| r.name == repo && r.reachable) {
+            if connected.repos.iter().any(|r| r.name == repo && r.reachable && !off.contains(&r.path)) {
                 let read = Job::Read { repo, number };
                 if !cursor.jobs.contains(&read) {
                     cursor.jobs.push_front(read);

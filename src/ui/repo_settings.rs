@@ -4,15 +4,17 @@
 //! ([`ar_agents::Adapter::repo_config`]) into the data layer
 //! (`ar_data::catalog`), which this follows.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use gpui::Entity;
 use gpui::{
     AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
+use gpui::{AppContext as _, Entity};
 use gpui_component::button::Button;
 use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 
 use crate::data::{self, Live};
@@ -24,9 +26,14 @@ use ar_data::Actor;
 use ar_data::Entity as _;
 use ar_data::catalog::{Asked, CatalogAction, RepoSetup, repo_id};
 use ar_store::worktree_sweep::{self, SweepAction, SweepRequest, WorktreeSummary};
+use ar_tasks::connection::{Connection, RepoSync, repo_sync_off};
+use ar_tasks::{ConnectionAction, Host};
 
 /// The repo's worktrees as last swept, and whether a sweep waits.
 type Worktrees = (Option<WorktreeSummary>, bool);
+
+/// The GitHub connection and the repos whose pull requests are switched off.
+type Pulls = (Option<Connection>, BTreeSet<PathBuf>);
 
 /// The widest the settings read.
 const COLUMN: f32 = 760.;
@@ -41,6 +48,10 @@ pub struct RepoSettingsView {
     config: Option<RepoConfig>,
     /// The setup in the data layer, followed once asked for.
     setup: Option<Entity<Live<Option<RepoSetup>>>>,
+    /// The GitHub connection and what the repo's own setting says, followed.
+    pulls: Entity<Live<Pulls>>,
+    /// Whether its origin is on github.com, once asked.
+    on_github: Option<bool>,
     /// Drawn inside another page, which scrolls it.
     embedded: bool,
 }
@@ -55,7 +66,24 @@ impl RepoSettingsView {
             cx,
         );
         cx.observe(&worktrees, |_, _, cx| cx.notify()).detach();
-        let mut this = Self { repo, agent, worktrees, config: None, setup: None, embedded: false };
+        let pulls = Live::new(
+            &[Connection::KIND, RepoSync::KIND],
+            |read| Ok((ar_tasks::connection::connection(read, Host::Github)?, repo_sync_off(read)?)),
+            cx,
+        );
+        cx.observe(&pulls, |_, _, cx| cx.notify()).detach();
+        let path = repo.clone();
+        let hosted = cx.background_spawn(async move { ar_profiles::github_repository(&path).is_some() });
+        cx.spawn(async move |this, cx| {
+            let hosted = hosted.await;
+            let _ = this.update(cx, |this, cx| {
+                this.on_github = Some(hosted);
+                cx.notify();
+            });
+        })
+        .detach();
+        let mut this =
+            Self { repo, agent, worktrees, config: None, setup: None, pulls, on_github: None, embedded: false };
         this.reload(cx);
         this
     }
@@ -147,6 +175,45 @@ impl RepoSettingsView {
             .into_any_element()
     }
 
+    /// Whether the repo's pull requests sync from GitHub, for a repo whose origin is there. Nothing
+    /// for the others; where GitHub isn't enabled, a pointer to enabling it.
+    fn github_section(&self, cx: &App) -> Option<AnyElement> {
+        let (connection, off) = self.pulls.read(cx).get().clone();
+        let connection = connection.filter(|connection| connection.on);
+        let listed = connection.as_ref().and_then(|connection| connection.repos.iter().find(|r| r.path == self.repo));
+        let control = match listed {
+            Some(listed) => {
+                let (repo, reachable) = (self.repo.clone(), listed.reachable);
+                Switch::new("repo-github-pulls")
+                    .checked(reachable && !off.contains(&self.repo))
+                    .disabled(!reachable)
+                    .when(!reachable, |this| this.tooltip("This token can't see the repo on GitHub"))
+                    .on_click(move |on: &bool, _, cx| {
+                        data::apply(Actor::Operator, ConnectionAction::SetRepo { repo: repo.clone(), on: *on }, cx);
+                    })
+                    .into_any_element()
+            }
+            None if connection.is_none() && self.on_github == Some(true) => {
+                muted("Enable GitHub in Settings › Integrations".to_owned(), cx).into_any_element()
+            }
+            None => return None,
+        };
+        let rows = std::iter::once(
+            row(cx)
+                .child(name("Sync pull requests from GitHub"))
+                .child(div().flex_1().min_w_0())
+                .child(control)
+                .into_any_element(),
+        );
+        Some(
+            v_flex()
+                .gap_2()
+                .child(div().text(Text::Base, cx).font_weight(FontWeight::SEMIBOLD).child("GitHub"))
+                .child(list(false, rows, cx))
+                .into_any_element(),
+        )
+    }
+
     /// The agent's setup: what its files declare for the repo.
     fn setup_sections(config: &RepoConfig, cx: &App) -> Vec<AnyElement> {
         let theme = cx.theme();
@@ -236,6 +303,7 @@ impl Render for RepoSettingsView {
             .gap_8()
             .text(Text::Sm, cx)
             .child(self.worktrees_section(cx))
+            .children(self.github_section(cx))
             .children(setup.unwrap_or_default());
         if embedded {
             return sections.into_any_element();

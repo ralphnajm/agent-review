@@ -7,21 +7,23 @@
 # env: AR_TEST_SETTINGS=integrations
 window
 settled
-click 930 234
+click Enable Linear
 type lin_api_good
 key Return
 within 15 entity connection id=linear viewer.login=ada on=true
-click 1142 441
+text Done
+click 883 305
 within 30 entity task remote.key=WW-4 deleted=true
 click WW status map
 text Map Linear Todo
 shot status-map
-scroll 900 713 7
+scroll 650 300 7
 click Send To do
 click Keep local
 sql SELECT json_extract(body, '$.states."3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10".local[0]') FROM entities WHERE kind = 'connection' AND id = 'linear' => to_do
-scroll 900 435 -12
+scroll 650 300 -12
 click WW status map
+click Done
 click Tasks
 click All tickets
 click WW-1 Sync the board
@@ -45,12 +47,14 @@ sql SELECT state FROM outbox WHERE kind = 'issue.update' AND json_extract(payloa
 enabled Retry
 key ctrl+comma
 click Integrations settings
+click Manage Linear
 click Unsent changes
 enabled Discard
 shot outbox
 click Discard
 entity task remote.key=WW-1 title="Sync the board"
 sql SELECT state FROM outbox WHERE kind = 'issue.update' AND json_extract(payload, '$.field') = 'title' => discarded
+click Done
 # Retry the next title edit from the toast after Linear starts accepting writes.
 click Tasks
 click Edit title

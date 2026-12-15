@@ -24,6 +24,8 @@ mod done_ticket_plans_archived;
 mod drop_done_fold;
 #[path = "2026_12_09_general_comments_as_comments.rs"]
 mod general_comments_as_comments;
+#[path = "2026_12_15_github_repo_sync_per_repo.rs"]
+mod github_repo_sync_per_repo;
 #[path = "2026_12_09_interrupted_usage_pauses.rs"]
 mod interrupted_usage_pauses;
 #[path = "2026_12_14_linear_local_status_choices.rs"]
@@ -150,6 +152,8 @@ pub const SCRIPTS: &[Script] = &[
     bot_assignees_by_id::SCRIPT,
     // Reads connections and tickets as stored now: after the scripts that bring tickets to their current shape.
     linear_planning_state::SCRIPT,
+    // Raw connection rows: the repos switched off on GitHub become each repo's own setting.
+    github_repo_sync_per_repo::SCRIPT,
     // Last: the agents' sign-ins and MCP status mean nothing to the app's own (`crate::mcp_probe`).
     mcp_sign_in_by_the_app::SCRIPT,
 ];

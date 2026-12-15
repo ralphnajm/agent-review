@@ -269,6 +269,7 @@ fn check(def: &Def, value: Value) -> Result<Value, SetError> {
         | Kind::Info
         | Kind::AgentSwitch(_)
         | Kind::Secret { .. }
+        | Kind::Integration(_)
         | Kind::Shortcut { rebindable: false } => Err(SetError::NotStored(def.id.clone())),
         Kind::Toggle if value.is_boolean() => Ok(value),
         Kind::Toggle => invalid("expected on or off"),

@@ -4,6 +4,7 @@
 //! [`ar_data::settings::schema`].
 
 mod controls;
+mod integrations;
 pub(crate) use controls::keys_element;
 mod page;
 mod sections;

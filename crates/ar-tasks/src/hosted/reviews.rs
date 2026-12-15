@@ -8,7 +8,7 @@ use ar_store::thread_data::{StoredThread, repo_key};
 use serde::{Deserialize, Serialize};
 
 use super::{People, PulledPerson, person_actor, store_people};
-use crate::connection::{Connection, PullRequests, connection};
+use crate::connection::{Connection, PullRequests, connection, repo_sync_off};
 use crate::data::{append_history, invalid, review};
 use crate::history::{Cause, Change, Entry};
 use crate::keys::{next_hosted_review, resolve_task};
@@ -132,9 +132,10 @@ pub(super) fn store(tx: &mut Tx<'_>, pulled: &PulledReviews) -> Result<(), Refus
     if !matches!(tx.actor(), DataActor::Connector { name } if name == HOST.key()) {
         return Err(Refused::NotAllowed("Only the GitHub connector can store pull requests".into()));
     }
+    let off = repo_sync_off(&tx.read()).map_err(invalid)?;
     let Some(conn) = connection(&tx.read(), HOST).map_err(invalid)?.filter(|conn| {
         conn.on
-            && conn.repo_on(&pulled.scope)
+            && !off.contains(&pulled.repo)
             && conn.scope.pull_requests == pulled.selection
             && conn.viewer.as_ref().is_some_and(|viewer| viewer.id == pulled.viewer.id)
             && conn.repos.iter().any(|repo| {
@@ -568,6 +569,74 @@ mod tests {
         let action = TaskAction::new(Role::Operator, Op::Create(NewTask { title: title.into(), ..NewTask::default() }));
         hub.apply(&DataActor::Operator, &action).unwrap();
         action.take().unwrap().1.all().last().unwrap().id
+    }
+
+    #[test]
+    fn a_repo_whose_pull_requests_are_switched_off_stores_none() {
+        let hub = Hub::in_memory().unwrap();
+        let viewer = PulledPerson {
+            id: "ada".into(),
+            name: "Ada".into(),
+            login: Some("ada".into()),
+            email: None,
+            avatar: None,
+            url: None,
+        };
+        let repo = PathBuf::from("/demo");
+        hub.apply(
+            &connector(),
+            &ConnectionAction::Verified {
+                host: HOST,
+                viewer: Account { id: viewer.id.clone(), login: viewer.login.clone(), url: None },
+                teams: Vec::new(),
+                repos: vec![HostedRepo { name: "o/demo".into(), path: repo.clone(), reachable: true }],
+                from_cli: false,
+            },
+        )
+        .unwrap();
+        let fresh = PulledReview {
+            id: "node".into(),
+            number: 17,
+            url: "https://github.com/o/demo/pull/17".into(),
+            title: "A change".into(),
+            body: String::new(),
+            author: Some(viewer.id.clone()),
+            reviewers: Vec::new(),
+            branch: "sample".into(),
+            head: "head".into(),
+            base_branch: "main".into(),
+            base: "base".into(),
+            created: 1,
+            updated: 2,
+            open: true,
+            draft: false,
+            changes_requested: false,
+            involves_viewer: true,
+            checks: ReviewChecks::Passing,
+            merged: None,
+            rounds: Vec::new(),
+            threads: Vec::new(),
+            comments: Vec::new(),
+        };
+        let page = PulledReviews {
+            repo: repo.clone(),
+            scope: "o/demo".into(),
+            selection: PullRequests::InvolvingMe,
+            viewer,
+            people: Vec::new(),
+            reviews: vec![fresh],
+            missing: Vec::new(),
+            asked_at: 3,
+        };
+        let store = || hub.apply(&connector(), &crate::HostedAction::StoreReviews(Box::new(page.clone()))).unwrap();
+        let count = || hub.read(|read| Ok(read.all::<CodeReview>()?.len())).unwrap();
+        let set = |on| hub.apply(&DataActor::Operator, &ConnectionAction::SetRepo { repo: repo.clone(), on }).unwrap();
+        set(false);
+        store();
+        assert_eq!(count(), 0, "the repo's own switch is read where the pull is stored");
+        set(true);
+        store();
+        assert_eq!(count(), 1);
     }
 
     #[test]

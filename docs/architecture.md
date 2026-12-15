@@ -117,6 +117,16 @@ records an `OverrideNote` for each differing value. Readers query connector stat
 `Reader::connector_states` and unsent effects through `Reader::unsent`
 ([Integrations](integrations.md#2-providers-and-connections)).
 
+Settings → Integrations is the one place a service is set up, as a dialog that follows the
+`connection` entity: a token goes to the keyring and a `TokenSaved` action, and the dialog moves on
+when the connector's `Verified` (or `TokenRejected`) lands, so the UI reads local data only and never
+waits on the network. What the user chooses stays on the `connection` (teams, which pull requests,
+status maps) except what belongs to a repo: whether its pull requests sync from GitHub is a
+`repo_sync` entity (`RepoSync`, keyed by the repo's folder, no row meaning on) written by
+`ConnectionAction::SetRepo` and read by the GitHub pull and the review store, so it needs no
+connection and outlasts one. The `2026_12_15_github_repo_sync_per_repo` migration moved it from
+the connection's `scope.repos_off`.
+
 A request for the connector to read something is an entity the view writes as the app
 (`git_request`, `review_git_request`, `git_content_request`, `merge_claim`), which triggers
 the connector's worker; the connector's answer retires it in the same action that stores what

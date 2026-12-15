@@ -24,6 +24,11 @@ impl Host {
         }
     }
 
+    /// The host that is `key` (`linear`).
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|host| host.key() == key)
+    }
+
     /// How it's stored and told in tools: `linear`.
     pub fn key(self) -> &'static str {
         match self {
