@@ -280,9 +280,10 @@ mod tests {
         shell.session.write(b"sleep 30; echo after\r".to_vec());
         std::thread::sleep(Duration::from_millis(300));
         shell.session.write(vec![0x03]);
-        shell.session.write(b"echo interrupted\r".to_vec());
-        // Its own line, not the command's echo.
-        assert_eq!(shell.until("\rinterrupted\r\n"), Seen::Shown);
+        // Quoted apart, so only its output, not the command's echo, says "interrupted"
+        // (bash starts that line with \r, dash right after the prompt).
+        shell.session.write(b"echo inter''rupted\r".to_vec());
+        assert_eq!(shell.until("interrupted\r\n"), Seen::Shown);
         assert!(!shell.seen.contains("\rafter"));
         let pid = shell.session.pid();
         drop(shell.session);
