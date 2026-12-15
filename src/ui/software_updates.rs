@@ -40,8 +40,9 @@ impl SoftwareUpdates {
             Button::new("software-updates")
                 .ghost()
                 .with_size(size)
-                .w(size)
-                .icon(icon(IconName::Download, IconSize::Sm))
+                .h_full()
+                .px_2()
+                .child(icon(IconName::Download, IconSize::Sm))
                 .accessibility_label("Software updates")
                 .tooltip("Software updates")
                 .on_click(move |_, window, cx| {

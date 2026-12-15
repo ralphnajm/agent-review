@@ -5,6 +5,12 @@ All notable changes to Agent Hub are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each version's section becomes the
 notes of its GitHub release.
 
+## [Unreleased]
+
+### Fixed
+
+- The updates icon in the status bar is the size of the agent icons beside it and lines up with them.
+
 ## [2.0.0-alpha.1] - 2026-12-15
 
 Agent Review is now Agent Hub, and it changes direction: instead of a review tool beside your coding agent, it becomes
